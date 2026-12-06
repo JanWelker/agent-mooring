@@ -23,6 +23,11 @@
 #                 key fingerprint (MOORING_<NAME>_FINGERPRINT, else the file
 #                 `fingerprint` next to key.asc); then the binary (fetch.url,
 #                 fetch.platform) is checked against the manifest's sha256.
+#                 MOORING_<NAME>_EXTRA_KEY, an ASCII-armoured public key, is
+#                 imported beside key.asc, and only together with
+#                 MOORING_<NAME>_FINGERPRINT: the signature must still come
+#                 from that fingerprint. The end-to-end test signs its fake
+#                 release with such a key.
 #
 # The version is MOORING_<NAME>_VERSION when fetch.chartVersion is true (else,
 # when that is empty, the file default-version recorded at build time), and
@@ -126,11 +131,15 @@ fetch_sha256() {
 # fetch_gpg_manifest <module> <version> <dir>
 fetch_gpg_manifest() {
   local m="$1" version="$2" dir="$3" mdir fpr key gnupg status signer
-  local platform sum name url got
+  local platform sum name url got extra
   mdir="$MOORING_MODULES_DIR/$m"
   key="$mdir/key.asc"
   [ -r "$key" ] || fail "no $key; install.sh did not run"
   fpr="$(printenv "MOORING_$(upper "$m")_FINGERPRINT" || true)"
+  extra="$(printenv "MOORING_$(upper "$m")_EXTRA_KEY" || true)"
+  if [ -n "$extra" ] && [ -z "$fpr" ]; then
+    fail "MOORING_$(upper "$m")_EXTRA_KEY is set without MOORING_$(upper "$m")_FINGERPRINT"
+  fi
   [ -n "$fpr" ] || fpr="$(cat "$mdir/fingerprint" 2>/dev/null || true)"
   [ -n "$fpr" ] || fpr="$(module_field "$m" fetch.fingerprint)"
   fpr="$(printf '%s' "$fpr" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
@@ -141,12 +150,21 @@ fetch_gpg_manifest() {
 
   gnupg="$(mktemp -d)"
   status="$gnupg/status"
-  # The temporary keyring holds only the key of the image.
+  # The temporary keyring holds the key of the image, and the extra key when
+  # one is given; VALIDSIG below decides which one counts.
   GNUPGHOME="$gnupg" gpg --batch --quiet --import "$key" 2>/dev/null ||
     {
       rm -rf "$gnupg"
       fail "cannot import $key"
     }
+  if [ -n "$extra" ]; then
+    log "importing MOORING_$(upper "$m")_EXTRA_KEY; the signature must still come from $fpr"
+    printf '%s\n' "$extra" | GNUPGHOME="$gnupg" gpg --batch --quiet --import 2>/dev/null ||
+      {
+        rm -rf "$gnupg"
+        fail "cannot import MOORING_$(upper "$m")_EXTRA_KEY"
+      }
+  fi
   if ! GNUPGHOME="$gnupg" gpg --batch --status-fd 3 \
     --verify "$dir/.manifest.json.sig" "$dir/.manifest.json" 3>"$status" 2>/dev/null; then
     rm -rf "$gnupg"
