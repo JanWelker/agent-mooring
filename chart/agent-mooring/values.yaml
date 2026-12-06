@@ -81,8 +81,13 @@ secrets:
 rbac:
   # -- Create the ServiceAccount `mooring-<session>` and, for `read` and
   # `write`, a Role and RoleBinding. With `false`, create a ServiceAccount of
-  # that name yourself.
+  # that name yourself, or name an existing one in `serviceAccountName`.
   create: true
+  # -- Run the pod as this existing ServiceAccount instead of
+  # `mooring-<session>`; only with `create: false`. Its rights are whatever
+  # the cluster binds to it, for example a cluster-wide read role;
+  # `access` then only decides whether the token is mounted.
+  serviceAccountName: ""
   # -- Kubernetes access of the agent in the release namespace: `none` (no
   # token mounted), `read` or `write`. Never Secrets, never cluster-wide.
   access: none

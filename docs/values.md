@@ -64,7 +64,8 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | podAnnotations | object | `{}` | Extra pod annotations. |
 | podLabels | object | `{}` | Extra pod labels. |
 | rbac.access | string | `"none"` | Kubernetes access of the agent in the release namespace: `none` (no token mounted), `read` or `write`. Never Secrets, never cluster-wide. |
-| rbac.create | bool | `true` | Create the ServiceAccount `mooring-<session>` and, for `read` and `write`, a Role and RoleBinding. With `false`, create a ServiceAccount of that name yourself. |
+| rbac.create | bool | `true` | Create the ServiceAccount `mooring-<session>` and, for `read` and `write`, a Role and RoleBinding. With `false`, create a ServiceAccount of that name yourself, or name an existing one in `serviceAccountName`. |
+| rbac.serviceAccountName | string | `""` | Run the pod as this existing ServiceAccount instead of `mooring-<session>`; only with `create: false`. Its rights are whatever the cluster binds to it, for example a cluster-wide read role; `access` then only decides whether the token is mounted. |
 | resources.agent | object | `{"limits":{"memory":"8Gi"},"requests":{"cpu":"500m","memory":"2Gi"}}` | Resources of the `agent` container. |
 | resources.background | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Resources of the `background` sidecar. |
 | resources.fetch | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Resources of the `fetch` init container. |

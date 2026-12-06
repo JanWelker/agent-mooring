@@ -5,6 +5,18 @@ Names and labels. Every resource is named mooring-<session>.
 mooring-{{ required "session is required" .Values.session }}
 {{- end -}}
 
+{{/* The ServiceAccount the pod runs as: an existing one, or mooring-<session>. */}}
+{{- define "mooring.serviceAccountName" -}}
+{{- if .Values.rbac.serviceAccountName -}}
+{{- if .Values.rbac.create -}}
+{{- fail "rbac.serviceAccountName names an existing ServiceAccount; set rbac.create: false with it" -}}
+{{- end -}}
+{{- .Values.rbac.serviceAccountName -}}
+{{- else -}}
+{{- include "mooring.fullname" . -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "mooring.selectorLabels" -}}
 app.kubernetes.io/name: agent-mooring
 app.kubernetes.io/instance: {{ include "mooring.fullname" . }}

@@ -28,7 +28,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: {{ $name }}
+      serviceAccountName: {{ include "mooring.serviceAccountName" . }}
       automountServiceAccountToken: {{ ne .Values.rbac.access "none" }}
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
