@@ -44,6 +44,10 @@ env:
   CRDS_CATALOG_REF: 4c8dc296d32b06d15ccde9668ff136c951f4d539
   # renovate: datasource=github-releases depName=kubernetes-sigs/kind
   KIND_VERSION: v0.33.0
+  # The e2e cluster runs Kubernetes 1.29 (tests/e2e/kind-config.yaml); the
+  # client stays within one minor version of it.
+  # renovate: datasource=github-releases depName=kubernetes/kubernetes
+  KUBECTL_VERSION: v1.29.14
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
 
@@ -179,7 +183,10 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
-      - name: Install kind
+      - name: Install kind and kubectl
+        # kubectl is checked against the .sha256 file Kubernetes publishes
+        # next to the binary. The runner image provides docker, jq, gpg,
+        # openssl and the ssh client the test also calls.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -188,4 +195,10 @@ jobs:
           want="$(gh api "repos/kubernetes-sigs/kind/releases/tags/$KIND_VERSION" --jq '.assets[] | select(.name == "kind-linux-amd64") | .digest')"
           echo "${want#sha256:}  $RUNNER_TEMP/kind-linux-amd64" | sha256sum -c --strict -
           install -m 0755 "$RUNNER_TEMP/kind-linux-amd64" "$bin/kind"
+          url="https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubectl" "$url"
+          echo "$(curl -fsSL --retry 3 "$url.sha256")  $RUNNER_TEMP/kubectl" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/kubectl" "$bin/kubectl"
+          kind version
+          kubectl version --client
       - run: make e2e

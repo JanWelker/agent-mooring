@@ -1,0 +1,15 @@
+# kind cluster of the end-to-end test (tests/e2e/kind.sh): one node on
+# Kubernetes 1.29, the oldest version the chart supports (native sidecars).
+# kind's default CNI, kindnet, does not enforce NetworkPolicies, and the
+# default StorageClass is local-path.
+#
+# The node image is the 1.29 build listed in the kind v0.27.0 release notes,
+# the last release that published one; newer kind releases can still run
+# it. KIND_NODE_IMAGE overrides it. Keep it on 1.29 when updating: the point
+# is the minimum version.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    # renovate: datasource=docker depName=kindest/node
+    image: kindest/node:v1.29.14@sha256:8703bd94ee24e51b778d5556ae310c6c0fa67d761fae6379c8e0bb480e6fea29

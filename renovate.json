@@ -6,8 +6,12 @@
   "packageRules": [
     {
       "description": "The CRDs catalog moves daily; one digest bump a week is enough for CI schemas.",
-      "matchDepNames": ["https://github.com/datreeio/CRDs-catalog"],
-      "schedule": ["* 0-5 * * 1"]
+      "matchDepNames": [
+        "https://github.com/datreeio/CRDs-catalog"
+      ],
+      "schedule": [
+        "* 0-5 * * 1"
+      ]
     },
     {
       "description": "Tool pins in tools/*.yaml and modules/*/module.yaml hold the version without the v of the GitHub release tag.",
@@ -22,6 +26,14 @@
         "modules/*/module.yaml"
       ],
       "extractVersion": "^v(?<version>.*)$"
+    },
+    {
+      "description": "The end-to-end test runs on Kubernetes 1.29, the oldest version the chart supports (kubeVersion). The node image and kubectl stay on that minor.",
+      "matchDepNames": [
+        "kindest/node",
+        "kubernetes/kubernetes"
+      ],
+      "allowedVersions": "/^v?1\\.29\\./"
     }
   ],
   "customManagers": [
@@ -67,6 +79,17 @@
       "matchStrings": [
         "#\\s*renovate:\\s*datasource=(?<datasource>git-refs)\\s+depName=(?<depName>\\S+)\\s+currentValue=(?<currentValue>\\S+)\\s*\\n\\s*[A-Z0-9_]+:\\s*(?<currentDigest>[a-f0-9]{40})"
       ]
+    },
+    {
+      "description": "The kind node image of the end-to-end test.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^tests/e2e/kind-config\\.yaml$/"
+      ],
+      "matchStrings": [
+        "image:\\s*(?<depName>kindest/node):(?<currentValue>v[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "customDatasources": {
