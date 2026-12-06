@@ -47,7 +47,7 @@ env:
   # The e2e cluster runs Kubernetes 1.29 (tests/e2e/kind-config.yaml); the
   # client stays within one minor version of it.
   # renovate: datasource=github-releases depName=kubernetes/kubernetes
-  KUBECTL_VERSION: v1.29.14
+  KUBECTL_VERSION: v1.29.15
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
 
