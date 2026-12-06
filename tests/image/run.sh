@@ -443,7 +443,7 @@ check_tools() {
       for cmd in "gh --version" "git --version" "jq --version" "yq --version" "rg --version" \
         "rsync --version" "node --version" "python3 --version" "gpg --version" "tmux -V" \
         "ssh -V" "curl --version" "shfmt --version" "bats --version" "make --version" \
-        "actionlint -version" "helm-docs --version" "column --version"; do
+        "actionlint -version" "helm-docs --help" "column --version"; do
         # shellcheck disable=SC2086
         if out="$(timeout 30 $cmd 2>&1)"; then
           echo "ok    $cmd: $(head -n 1 <<<"$out")"
