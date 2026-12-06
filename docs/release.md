@@ -3,7 +3,9 @@
 agent-mooring releases itself. Every merge to `main` that changes something
 the image or the chart ships becomes a release, and a weekly run rebuilds
 the latest release when that removes known vulnerabilities. Nobody tags or
-bumps a version by hand. The workflow is
+bumps a version by hand. Because a merge is a release, Renovate does not
+automerge an update to a shipped path or to a workflow
+(`renovate.json`); those wait for a human merge. The workflow is
 [`.github/workflows/release.yml`](../.github/workflows/release.yml); the
 helpers it calls are in [`scripts/release/`](../scripts/release/).
 
