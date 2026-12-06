@@ -8,6 +8,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" MOORING_RUN_DIR="$work/run" MOORING_TOKEN_DIR="$work/tokens"
 export PATH="$work/bin:$PATH"
+# lib.sh resets PATH to the system directories; the gh stand-in stays first.
+export MOORING_SYSTEM_PATH="$PATH"
 mkdir -p "$HOME" "$MOORING_TOKEN_DIR/github" "$work/bin" "$work/origins"
 echo token >"$MOORING_TOKEN_DIR/github/token"
 for r in one two; do
