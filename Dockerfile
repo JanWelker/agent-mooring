@@ -61,11 +61,12 @@ RUN rm -f /opt/mooring/modules/.gitkeep \
 # published image. The files land in
 # $HOME/.local/share/mooring/fetch/<name>/<version>/, with a `current` link.
 # Claude Code's version comes from the chart; pass it as CLAUDE_CODE_VERSION.
-FROM modules AS verify
+FROM modules AS verify-fetch
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG CLAUDE_CODE_VERSION=""
 COPY rootfs/ /
 RUN set -e; \
+    mkdir -p /scratch; \
     if [ ! -x /usr/local/bin/mooring-fetch ]; then \
       echo "mooring-fetch is not in this tree; nothing to verify"; exit 0; \
     fi; \
@@ -79,6 +80,12 @@ RUN set -e; \
     if [ -n "$CLAUDE_CODE_VERSION" ]; then export MOORING_CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION"; fi; \
     mkdir -p "$HOME"; \
     mooring-fetch
+
+# The fetched files alone, so `--target verify --output type=local` exports
+# them for scanning. Exporting a whole root filesystem fails on its device
+# nodes.
+FROM scratch AS verify
+COPY --from=verify-fetch /scratch/ /
 
 # MOORING_BAKE: comma-separated modules whose pinned software is fetched at
 # build time into /opt/mooring/baked/<name>/ of the image, for clusters
