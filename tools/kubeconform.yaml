@@ -1,0 +1,8 @@
+# renovate: datasource=github-releases depName=yannh/kubeconform
+version: 0.8.0
+url: https://github.com/yannh/kubeconform/releases/download/v{version}/kubeconform-linux-{arch}.tar.gz
+arch: {amd64: amd64, arm64: arm64}
+verify:
+  method: checksums-txt
+  url: https://github.com/yannh/kubeconform/releases/download/v{version}/CHECKSUMS
+extract: kubeconform

@@ -288,7 +288,7 @@ flowchart TB
 | Stage | Purpose |
 | --- | --- |
 | `base` | Wolfi base image pinned by digest, the apk packages (openssh, tmux, git, gh, jq, yq, nodejs, python, gnupg, tzdata and others) and the `agent` user |
-| `tools` | Runs `tools/install.sh`, which downloads and verifies every `tools/*.yaml` into `/out`: kubectl, helm, argocd, cilium, bao |
+| `tools` | Runs `tools/install.sh`, which downloads and verifies every `tools/*.yaml` into `/out`: kubectl, helm, argocd, cilium, bao, hadolint, kubeconform, git-cliff |
 | `modules` | Runs each `modules/<name>/install.sh` in name order: Anthropic's signing key, the Rex pin, the EGM plugin, the OpenAPPA bundle |
 | `verify-fetch`, `verify` | CI only. Fetch the pinned software of every fetch module with the same code as the init container, so CI checks the pins and Trivy scans the binaries. Never copied into the image |
 | `bake`, `bake-test` | Fetch software at build time into `/opt/mooring/baked`. `bake` follows `MOORING_BAKE` and is empty by default. `bake-test` always takes `claude-code` and `rex`, for the test image |
