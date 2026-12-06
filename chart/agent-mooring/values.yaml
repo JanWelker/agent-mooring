@@ -90,6 +90,10 @@ rbac:
   serviceAccountName: ""
   # -- Kubernetes access of the agent in the release namespace: `none` (no
   # token mounted), `read` or `write`. Never Secrets, never cluster-wide.
+  # The token is mounted into the `agent` container only. `write` changes
+  # pods, workloads, Services, ConfigMaps, PVCs and Ingresses, with exec and
+  # port-forward, but only reads NetworkPolicies, Gateway API routes and
+  # ServiceAccounts.
   access: none
 
 persistence:
@@ -142,7 +146,8 @@ podAnnotations: {}
 podLabels: {}
 
 # -- Extra environment for the `fetch`, `background` and `agent` containers,
-# as a list of EnvVar.
+# as a list of EnvVar. The render fails on a name the chart sets and on any
+# name that starts with `MOORING_`.
 extraEnv: []
 
 fetch:

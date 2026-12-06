@@ -33,7 +33,9 @@
 #                 imported beside key.asc, and only together with
 #                 MOORING_<NAME>_FINGERPRINT: the signature must still come
 #                 from that fingerprint. The end-to-end test signs its fake
-#                 release with such a key.
+#                 release with such a key and sets the variable with a Helm
+#                 post-renderer: the chart refuses MOORING_ names in extraEnv,
+#                 so no values file can set it.
 #
 # The version is MOORING_<NAME>_VERSION when fetch.chartVersion is true (else,
 # when that is empty, the file default-version recorded at build time), and

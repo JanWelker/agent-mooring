@@ -27,9 +27,9 @@ tests:
       - contains:
           path: "spec.template.spec.containers[0].volumeMounts"
           content: {name: managed, mountPath: /etc/claude-code, readOnly: true}
-      - contains:
+      - equal:
           path: "spec.template.spec.initContainers[0].volumeMounts"
-          content: {name: managed, mountPath: /etc/claude-code, readOnly: true}
+          value: [{name: home, mountPath: /home/agent}, {name: tmp, mountPath: /tmp}]
   - it: repos adds the background sidecar
     template: statefulset.yaml
     set:
@@ -40,7 +40,7 @@ tests:
       - equal: {path: "spec.template.spec.initContainers[0].name", value: background}
       - equal: {path: "spec.template.spec.initContainers[0].restartPolicy", value: Always}
       - equal: {path: "spec.template.spec.initContainers[0].command", value: [/usr/local/bin/mooring-background]}
-  - it: fetch, background and agent share env and mounts
+  - it: fetch, background and agent share env; background and agent share mounts, fetch has no token
     template: statefulset.yaml
     set:
       modules.claude-code.enabled: true
@@ -72,8 +72,29 @@ tests:
             - {name: config, mountPath: /etc/mooring, readOnly: true}
             - {name: managed, mountPath: /etc/claude-code, readOnly: true}
             - {name: secrets-github, mountPath: /var/run/secrets/mooring/github, readOnly: true}
-      - equal: {path: "spec.template.spec.initContainers[0].volumeMounts", value: *mounts}
+      - equal:
+          path: "spec.template.spec.initContainers[0].volumeMounts"
+          value: [{name: home, mountPath: /home/agent}, {name: tmp, mountPath: /tmp}]
       - equal: {path: "spec.template.spec.initContainers[1].volumeMounts", value: *mounts}
+  - it: extraEnv may not set a name the chart sets
+    template: statefulset.yaml
+    set:
+      extraEnv: [{name: MOORING_KUBERNETES_ACCESS, value: write}]
+    asserts:
+      - failedTemplate: {errorMessage: "extraEnv sets MOORING_KUBERNETES_ACCESS, which the chart sets"}
+  - it: extraEnv may not set XDG_RUNTIME_DIR
+    template: statefulset.yaml
+    set:
+      extraEnv: [{name: XDG_RUNTIME_DIR, value: /tmp}]
+    asserts:
+      - failedTemplate: {errorMessage: "extraEnv sets XDG_RUNTIME_DIR, which the chart sets"}
+  - it: extraEnv may not set a MOORING_ test hook
+    template: statefulset.yaml
+    set:
+      modules.claude-code.enabled: true
+      extraEnv: [{name: MOORING_CLAUDE_CODE_EXTRA_KEY, valueFrom: {configMapKeyRef: {name: k, key: key.asc}}}]
+    asserts:
+      - failedTemplate: {errorMessage: "extraEnv sets MOORING_CLAUDE_CODE_EXTRA_KEY; MOORING_ names are reserved for the chart and its modules"}
   - it: probes and listen address use 2222 outside gateway mode
     template: statefulset.yaml
     asserts:

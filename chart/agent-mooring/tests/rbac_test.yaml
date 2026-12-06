@@ -20,6 +20,16 @@ tests:
         template: rolebinding.yaml
       - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
         template: statefulset.yaml
+      - notContains:
+          path: spec.template.spec.volumes
+          content: {name: serviceaccount-token}
+          any: true
+        template: statefulset.yaml
+      - notContains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: serviceaccount-token}
+          any: true
+        template: statefulset.yaml
       - equal: {path: spec.template.spec.serviceAccountName, value: mooring-test}
         template: statefulset.yaml
   - it: read binds a reader Role
@@ -32,12 +42,50 @@ tests:
         template: role.yaml
       - equal: {path: "rules[0].verbs", value: [get, list, watch]}
         template: role.yaml
-      - lengthEqual: {path: rules, count: 5}
+      - lengthEqual: {path: rules, count: 7}
         template: role.yaml
       - equal: {path: roleRef, value: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mooring-test}}
         template: rolebinding.yaml
-      - equal: {path: spec.template.spec.automountServiceAccountToken, value: true}
-        template: statefulset.yaml
+  - it: read projects the ServiceAccount token into the agent container only
+    set:
+      rbac.access: read
+      modules.claude-code.enabled: true
+      modules.github.enabled: true
+      ingress.mode: gateway
+      ingress.domain: ssh.example.com
+      ingress.gateway.name: gw
+      tls.certManager.issuerRef.name: le
+    template: statefulset.yaml
+    asserts:
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: serviceaccount-token
+            projected:
+              defaultMode: 420
+              sources:
+                - serviceAccountToken: {path: token, expirationSeconds: 3607}
+                - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
+                - downwardAPI: {items: [{path: namespace, fieldRef: {apiVersion: v1, fieldPath: metadata.namespace}}]}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: serviceaccount-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: fetch}
+      - equal: {path: "spec.template.spec.initContainers[1].name", value: tls}
+      - equal: {path: "spec.template.spec.initContainers[2].name", value: background}
+      - notContains:
+          path: "spec.template.spec.initContainers[0].volumeMounts"
+          content: {name: serviceaccount-token}
+          any: true
+      - notContains:
+          path: "spec.template.spec.initContainers[1].volumeMounts"
+          content: {name: serviceaccount-token}
+          any: true
+      - notContains:
+          path: "spec.template.spec.initContainers[2].volumeMounts"
+          content: {name: serviceaccount-token}
+          any: true
   - it: write adds the write verbs, exec and port-forward
     set:
       rbac.access: write
@@ -48,6 +96,25 @@ tests:
           path: rules
           content: {apiGroups: [""], resources: [pods/exec, pods/portforward], verbs: [create]}
         template: role.yaml
+  - it: write keeps NetworkPolicies, routes and ServiceAccounts read-only
+    set:
+      rbac.access: write
+    template: role.yaml
+    asserts:
+      - contains:
+          path: rules
+          content: {apiGroups: [""], resources: [serviceaccounts], verbs: [get, list, watch]}
+      - contains:
+          path: rules
+          content: {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list, watch]}
+      - contains:
+          path: rules
+          content: {apiGroups: [gateway.networking.k8s.io], resources: [httproutes, tlsroutes], verbs: [get, list, watch]}
+      - contains:
+          path: rules
+          content: {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [get, list, watch, create, update, patch, delete]}
+      - notContains: {path: "rules[0].resources", content: serviceaccounts}
+      - lengthEqual: {path: rules, count: 8}
   - it: no rule names secrets
     set:
       rbac.access: write
@@ -56,7 +123,7 @@ tests:
         template: role.yaml
       - notContains: {path: "rules[0].resources", content: secrets}
         template: role.yaml
-      - notContains: {path: "rules[5].resources", content: secrets}
+      - notContains: {path: "rules[7].resources", content: secrets}
         template: role.yaml
   - it: rbac.create false creates nothing
     set:
@@ -81,7 +148,9 @@ tests:
         template: rolebinding.yaml
       - equal: {path: spec.template.spec.serviceAccountName, value: cluster-reader}
         template: statefulset.yaml
-      - equal: {path: spec.template.spec.automountServiceAccountToken, value: true}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: serviceaccount-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
         template: statefulset.yaml
   - it: an existing ServiceAccount with rbac.create fails
     set:

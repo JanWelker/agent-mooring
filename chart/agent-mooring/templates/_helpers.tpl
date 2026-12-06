@@ -130,11 +130,19 @@ returns JSON with
 It fails on an unknown kind, a missing required module, two harnesses, and
 an env name set by two modules or by a module and the chart.
 */}}
+{{/*
+mooring.reservedEnv: JSON list of the env names the chart or the image sets,
+which neither a module fragment nor extraEnv may set.
+*/}}
+{{- define "mooring.reservedEnv" -}}
+{{- list "MOORING_SESSION" "MOORING_MODULES" "MOORING_SSHD_LISTEN" "MOORING_SSH_DOMAIN" "MOORING_FETCH_MIRROR" "MOORING_KUBERNETES_ACCESS" "MOORING_TOKEN_DIR" "MOORING_STATE_VERSION" "XDG_RUNTIME_DIR" | toJson -}}
+{{- end -}}
+
 {{- define "mooring.mergeFragments" -}}
 {{- $frags := . -}}
 {{- $names := keys $frags | sortAlpha -}}
 {{- $kinds := list "harness" "plugin" "integration" "runtime" -}}
-{{- $reserved := list "MOORING_SESSION" "MOORING_MODULES" "MOORING_SSHD_LISTEN" "MOORING_SSH_DOMAIN" "MOORING_FETCH_MIRROR" "MOORING_KUBERNETES_ACCESS" "MOORING_TOKEN_DIR" "MOORING_STATE_VERSION" "XDG_RUNTIME_DIR" -}}
+{{- $reserved := include "mooring.reservedEnv" . | fromJsonArray -}}
 {{- $harnesses := list -}}
 {{- $envOwner := dict -}}
 {{- $out := dict "fetch" false "background" false "env" dict "egress" list "files" list "secrets" list "settings" dict "ciliumEgress" list -}}
@@ -210,11 +218,22 @@ an env name set by two modules or by a module and the chart.
 {{/*
 mooring.env: the container env of fetch, background and agent (contract C3):
 the chart's variables, the merged module env by name, then extraEnv.
-Takes (list $root $modules).
+Kubernetes uses the last entry of a name, so extraEnv may not set a reserved
+name or any MOORING_ name: those are the chart's and the modules', and the
+image reads some of them as test hooks. Takes (list $root $modules).
 */}}
 {{- define "mooring.env" -}}
 {{- $root := index . 0 -}}
 {{- $m := index . 1 -}}
+{{- $reserved := include "mooring.reservedEnv" . | fromJsonArray -}}
+{{- range $e := $root.Values.extraEnv | default list -}}
+{{- if has $e.name $reserved -}}
+{{- fail (printf "extraEnv sets %s, which the chart sets" $e.name) -}}
+{{- end -}}
+{{- if hasPrefix "MOORING_" $e.name -}}
+{{- fail (printf "extraEnv sets %s; MOORING_ names are reserved for the chart and its modules" $e.name) -}}
+{{- end -}}
+{{- end -}}
 - name: MOORING_SESSION
   value: {{ $root.Values.session | quote }}
 - name: MOORING_MODULES
@@ -367,7 +386,51 @@ capabilities:
   ports: [443]
 {{- end -}}
 
-{{/* Volume mounts shared by fetch, background and agent. Takes the merged modules. */}}
+{{/*
+Volume mounts of the fetch init container: the home volume it downloads into
+and /tmp for its status files and keyring. No module token, no config.
+*/}}
+{{- define "mooring.fetchVolumeMounts" -}}
+- name: home
+  mountPath: /home/agent
+- name: tmp
+  mountPath: /tmp
+{{- end -}}
+
+{{/*
+The ServiceAccount token as a projected volume, mounted only into the agent
+container when rbac.access is not none, at the path and with the files
+(token, ca.crt, namespace) of the kubelet's automount, so in-cluster clients
+work unchanged. The pod itself sets automountServiceAccountToken: false.
+*/}}
+{{- define "mooring.serviceAccountVolume" -}}
+- name: serviceaccount-token
+  projected:
+    defaultMode: 420
+    sources:
+      - serviceAccountToken:
+          path: token
+          expirationSeconds: 3607
+      - configMap:
+          name: kube-root-ca.crt
+          items:
+            - key: ca.crt
+              path: ca.crt
+      - downwardAPI:
+          items:
+            - path: namespace
+              fieldRef:
+                apiVersion: v1
+                fieldPath: metadata.namespace
+{{- end -}}
+
+{{- define "mooring.serviceAccountMount" -}}
+- name: serviceaccount-token
+  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+  readOnly: true
+{{- end -}}
+
+{{/* Volume mounts shared by background and agent. Takes the merged modules. */}}
 {{- define "mooring.agentVolumeMounts" -}}
 - name: home
   mountPath: /home/agent

@@ -3,6 +3,7 @@
 {{- $gateway := eq .Values.ingress.mode "gateway" }}
 {{- $settings := include "mooring.settings" $m }}
 {{- $sshPort := splitList ":" (include "mooring.sshdListen" .) | last }}
+{{- $apiToken := ne .Values.rbac.access "none" }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -29,7 +30,9 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "mooring.serviceAccountName" . }}
-      automountServiceAccountToken: {{ ne .Values.rbac.access "none" }}
+      # The token, when rbac.access asks for one, is projected into the agent
+      # container only, not into fetch, tls or background.
+      automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
       securityContext:
@@ -56,7 +59,7 @@ spec:
           securityContext:
             {{- include "mooring.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
-            {{- include "mooring.agentVolumeMounts" $m | nindent 12 }}
+            {{- include "mooring.fetchVolumeMounts" $m | nindent 12 }}
         {{- end }}
         {{- if $gateway }}
         # Native sidecar: TLS from the Gateway's passthrough listener ends
@@ -154,6 +157,9 @@ spec:
             {{- include "mooring.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
             {{- include "mooring.agentVolumeMounts" $m | nindent 12 }}
+            {{- if $apiToken }}
+            {{- include "mooring.serviceAccountMount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: home
           persistentVolumeClaim:
@@ -182,6 +188,9 @@ spec:
         - name: tls
           secret:
             secretName: {{ include "mooring.tlsSecretName" . }}
+        {{- end }}
+        {{- if $apiToken }}
+        {{- include "mooring.serviceAccountVolume" . | nindent 8 }}
         {{- end }}
         {{- with include "mooring.secretVolumes" $m }}
         {{- . | trim | nindent 8 }}

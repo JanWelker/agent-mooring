@@ -171,17 +171,37 @@ namespaced Role and RoleBinding, never a ClusterRole.
 
 | `rbac.access` | Token mounted | Rights in the release namespace |
 | --- | --- | --- |
-| `none` (default) | No | None. `automountServiceAccountToken` is off |
-| `read` | Yes | `get`, `list` and `watch` on pods, pod logs, services, endpoints, configmaps, events, PVCs, ServiceAccounts, workloads (Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs), Ingresses, NetworkPolicies and Gateway API routes |
-| `write` | Yes | The same, plus `create`, `update`, `patch` and `delete` on them, and `create` on `pods/exec` and `pods/portforward` |
+| `none` (default) | No | None |
+| `read` | In the `agent` container | `get`, `list` and `watch` on pods, pod logs, services, endpoints, configmaps, events, PVCs, ServiceAccounts, workloads (Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs), Ingresses, NetworkPolicies and Gateway API routes |
+| `write` | In the `agent` container | The same, plus `create`, `update`, `patch` and `delete` on pods, pod logs, services, endpoints, configmaps, events, PVCs, workloads and Ingresses, and `create` on `pods/exec` and `pods/portforward`. NetworkPolicies, HTTPRoutes, TLSRoutes and ServiceAccounts stay read-only |
+
+The pod never automounts a token. When `rbac.access` is not `none`, the
+chart projects the ServiceAccount token, `ca.crt` and `namespace` into the
+`agent` container only, at the usual
+`/var/run/secrets/kubernetes.io/serviceaccount`, so `kubectl` in the session
+works as before. The `fetch`, `tls` and `background` containers have no token.
 
 The Role never names Secrets. Know the limits:
 
 - `read` shows ConfigMaps and pod specs, including environment values that
   other pods in the namespace set in plain text.
-- `write` can create and change workloads in the namespace. A pod it creates
-  can mount any Secret there. Treat `write` as namespace administration, and
-  give the session its own namespace.
+- `write` cannot change NetworkPolicies, routes or ServiceAccounts, but it
+  still administers the namespace's workloads. It can create pods and
+  workloads with any labels and any ServiceAccount in the namespace, and such
+  a pod can mount any Secret there and runs outside the session's network
+  policy, which selects the session pod by its labels. It can exec into and
+  port-forward to every pod in the namespace, including other sessions, and
+  read their token files. It can patch its own StatefulSet. It can create an
+  Ingress, which an ingress controller may publish.
+- So give each session with `write` its own namespace, and enforce the Pod
+  Security `restricted` level on that namespace, so the pods the agent
+  creates cannot run privileged, mount host paths or run as root:
+
+  ```bash
+  kubectl label namespace <namespace> pod-security.kubernetes.io/enforce=restricted
+  ```
+
+  The session pod meets `restricted`.
 - With `rbac.create: false`, you create a ServiceAccount named
   `mooring-<session>` yourself and own its rights.
 - With `rbac.create: false` and `rbac.serviceAccountName`, the pod runs as
@@ -251,7 +271,9 @@ not covered by this.
 Every container runs as uid 1000 with a read-only root file system, all
 capabilities dropped, no privilege escalation, `runAsNonRoot` and the
 default seccomp profile. `enableServiceLinks` is off, and the ServiceAccount
-token is not mounted unless `rbac.access` asks for it. sshd allows only
+token is mounted only into the `agent` container and only when `rbac.access`
+asks for it. The `fetch` init container mounts the home volume and `/tmp`,
+no module token. sshd allows only
 `agent`, only with the keys of `ssh.authorizedKeys` (read from the
 read-only ConfigMap mount), only local port forwarding, no agent or X11
 forwarding, and no `~/.ssh/rc`.

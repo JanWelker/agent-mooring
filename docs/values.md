@@ -16,7 +16,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 |-----|------|---------|-------------|
 | affinity | object | `{}` | Pod affinity. |
 | extraEgress | list | `[]` | Extra egress, added to what the enabled modules need: a list of `{host, ports}`. `host` is a name or a `*.` pattern; `ports` defaults to `[443]`. Cilium matches the host; a plain NetworkPolicy opens the ports only. |
-| extraEnv | list | `[]` | Extra environment for the `fetch`, `background` and `agent` containers, as a list of EnvVar. |
+| extraEnv | list | `[]` | Extra environment for the `fetch`, `background` and `agent` containers, as a list of EnvVar. The render fails on a name the chart sets and on any name that starts with `MOORING_`. |
 | fetch.mirror | string | `""` | Sets `MOORING_FETCH_MIRROR`: a URL whose scheme and host replace those of every download in the `fetch` init container; the path is kept. |
 | image.digest | string | `""` | Image digest (`sha256:...`). Wins over `image.tag`; the release sets it in the packaged chart. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
@@ -63,7 +63,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | persistence.storageClass | string | `""` | StorageClass; empty uses the cluster default. |
 | podAnnotations | object | `{}` | Extra pod annotations. |
 | podLabels | object | `{}` | Extra pod labels. |
-| rbac.access | string | `"none"` | Kubernetes access of the agent in the release namespace: `none` (no token mounted), `read` or `write`. Never Secrets, never cluster-wide. |
+| rbac.access | string | `"none"` | Kubernetes access of the agent in the release namespace: `none` (no token mounted), `read` or `write`. Never Secrets, never cluster-wide. The token is mounted into the `agent` container only. `write` changes pods, workloads, Services, ConfigMaps, PVCs and Ingresses, with exec and port-forward, but only reads NetworkPolicies, Gateway API routes and ServiceAccounts. |
 | rbac.create | bool | `true` | Create the ServiceAccount `mooring-<session>` and, for `read` and `write`, a Role and RoleBinding. With `false`, create a ServiceAccount of that name yourself, or name an existing one in `serviceAccountName`. |
 | rbac.serviceAccountName | string | `""` | Run the pod as this existing ServiceAccount instead of `mooring-<session>`; only with `create: false`. Its rights are whatever the cluster binds to it, for example a cluster-wide read role; `access` then only decides whether the token is mounted. |
 | resources.agent | object | `{"limits":{"memory":"8Gi"},"requests":{"cpu":"500m","memory":"2Gi"}}` | Resources of the `agent` container. |
