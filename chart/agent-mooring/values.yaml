@@ -78,6 +78,12 @@ tls:
     digest: ""
     pullPolicy: IfNotPresent
 
+# -- Terminal multiplexer for the main session: tmux, or rex (Rex server,
+# superlogical.com), which agent-rex-install downloads into the PVC on start
+# and which opens egress to its download host. A failed download falls back to
+# tmux. Rex clients connect over the same SSH; a plain `ssh` gets a shell.
+multiplexer: tmux
+
 acp:
   # -- Allow npm registry egress for ACP clients; claude-code-acp itself is in the image.
   enabled: false

@@ -4,6 +4,7 @@ kubernetes:
   access: write
 argocd:
   enabled: true
+multiplexer: rex
 acp:
   enabled: true
 appa:

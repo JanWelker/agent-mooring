@@ -9,7 +9,7 @@ morning, wherever you row out to it from. No knots required.
 
 A container image and Helm chart that run [Claude Code](https://code.claude.com)
 as a long-running agent on Kubernetes. One release is one session: a pod with
-Claude Code in tmux, reachable over SSH through a Gateway API `TLSRoute` and
+Claude Code in tmux or [Rex](https://www.superlogical.com/rex), reachable over SSH through a Gateway API `TLSRoute` and
 from claude.ai/code through Remote Control.
 
 ```text
@@ -92,7 +92,10 @@ every start and is idempotent:
    drops the registration and keeps the policy.
 6. Writes the container environment to `/tmp/agent/env`, which login shells
    source, since sshd does not pass it on.
-7. Starts tmux session `main` with
+7. Starts session `main` in tmux, or with `AGENT_MULTIPLEXER=rex` in a Rex
+   server (after [`agent-rex-install`](rootfs/usr/local/bin/agent-rex-install)
+   fetched the pinned build into `~/.local`; a failed download falls back to
+   tmux), with
    `claude --remote-control claude-<session> --continue`, in the repository
    directory when there is exactly one repository, otherwise in `~`.
    [`agent-claude`](rootfs/usr/local/bin/agent-claude) restarts Claude
@@ -138,6 +141,7 @@ cannot exhaust the sidecar's memory.
 | `tls.issuerRef` | `letsencrypt-prod`, `ClusterIssuer` | Issuer of the `claude-<session>-tls` certificate the sidecar serves when `tls.existingSecret` is empty |
 | `tls.image.*` | `ghcr.io/janwelker/agent-mooring-tls-proxy`, tag and digest as `image.*` | The TLS sidecar image |
 | `acp.enabled` | `false` | Opens npm registry egress for ACP clients |
+| `multiplexer` | `tmux` | `rex` runs the main session in a Rex server instead. Rex is proprietary with no redistribution terms, so the image carries only the pinned build's URL and checksum and the pod downloads it from `blob.superlogical.com` on start. Rex has no in-terminal attach: open the session from a Rex client with `rex hosts add <session> ssh://agent@<session>.<domain>`; a plain `ssh` gets a shell. Sessions are not restored across pod restarts, as with tmux |
 | `appa.enabled` | `false` | Protects the main session with [OpenAPPA](https://openappa.com): installs its Claude Code plugin on start and runs Claude under `clappa`. Only that session is gated; ACP and `claude` started by hand are not. Run `/appa-guide` in it once to tune the policy |
 | `appa.policy` | `""` | Root OpenAPPA policy (`appa.toml`). When set, it replaces `~/.config/appa/appa.toml` on start if it loads, keeping the old file as `appa.toml.bak`; one that does not load leaves the current policy. Changing it restarts the pod. Empty leaves the policy on the PVC |
 | `mcpServers` | `{}` | User-scope MCP servers, `.mcp.json` format, merged into `~/.claude.json` on start. A server removed here is removed there; servers added by hand are kept |
@@ -205,6 +209,7 @@ and lets out:
 | Claude Code's hosts from the [network requirements](https://code.claude.com/docs/en/network-config#network-access-requirements) | always |
 | `github.com`, `api.github.com`, `*.githubusercontent.com`, `ghcr.io` | `repos`, `repo` or `skills.repo` set, or `appa.enabled` |
 | `registry.npmjs.org` | `acp.enabled` or `mcpServers` set |
+| `blob.superlogical.com` | `multiplexer: rex` |
 | `kube-apiserver` entity | `kubernetes.access` not `none` |
 | `argocd.server` (FQDN, for a server outside the cluster) | `argocd.enabled` |
 | `ingress` entity, 443: every hostname on the cluster's Gateways, not only `argocd.server`, because Cilium classifies a Gateway address as `ingress` and an FQDN rule never selects it | `argocd.enabled` and `argocd.gateway` |
@@ -222,7 +227,8 @@ Host *.ssh.wlkr.ch
   ProxyCommand openssl s_client -quiet -verify_return_error -servername %h -connect %h:443
 ```
 
-Then `ssh <session>.ssh.wlkr.ch` attaches the tmux session. Detach with
+Then `ssh <session>.ssh.wlkr.ch` attaches the tmux session (with Rex, add the
+host to a Rex client instead, which uses the same SSH config). Detach with
 `C-b d`; Claude keeps running. After `/exit` Claude comes back within seconds;
 press Ctrl-C during the pause for a shell in the pane instead, or
 `touch ~/.agent-mooring-hold` to stop restarts until the file is removed and

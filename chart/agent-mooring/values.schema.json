@@ -207,6 +207,10 @@
         }
       }
     },
+    "multiplexer": {
+      "type": "string",
+      "enum": ["tmux", "rex"]
+    },
     "appa": {
       "type": "object",
       "additionalProperties": false,

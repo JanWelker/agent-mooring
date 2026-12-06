@@ -2,7 +2,7 @@
 # Container entrypoint, run by tini as uid 1000 on a read-only root.
 # Writable: $HOME (the PVC) and /tmp (an emptyDir). Safe to run on every start.
 #
-#   entrypoint.sh          prepare, start the tmux session, exec sshd
+#   entrypoint.sh          prepare, start the session (Rex or tmux), exec sshd
 #   entrypoint.sh check    prepare and validate the sshd config, then exit
 set -euo pipefail
 
@@ -267,8 +267,13 @@ elif [ -x "$CLAPPA" ]; then
     || log "could not remove OpenAPPA's Claude Code registration"
 fi
 
-# 4. The long-running Claude session.
+# 4. The long-running Claude session, in Rex when it is asked for and
+# installs; a failed download falls back to tmux for this start.
+if [ "${AGENT_MULTIPLEXER:-tmux}" = rex ]; then
+  timeout 180 /usr/local/bin/agent-rex-install \
+    || log "could not install Rex; the session runs in tmux until the next start"
+fi
 /usr/local/bin/agent-session
 
-# 5. sshd in the foreground, as PID 1's only child.
+# 5. sshd in the foreground; the tmux or Rex server runs beside it under tini.
 exec /usr/sbin/sshd -D -e -f "$SSHD_CONFIG"

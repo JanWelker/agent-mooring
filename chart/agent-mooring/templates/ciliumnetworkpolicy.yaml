@@ -61,6 +61,12 @@ spec:
         - matchName: registry.npmjs.org
       {{- include "agent-mooring.https" . | nindent 6 }}
     {{- end }}
+    {{- if eq .Values.multiplexer "rex" }}
+    # Rex's release downloads, fetched by agent-rex-install on start.
+    - toFQDNs:
+        - matchName: blob.superlogical.com
+      {{- include "agent-mooring.https" . | nindent 6 }}
+    {{- end }}
     {{- if ne .Values.kubernetes.access "none" }}
     - toEntities:
         - kube-apiserver
