@@ -43,6 +43,15 @@ and `NOTICE`, except Markdown files, module `test.sh` files and
 `chart/agent-mooring/tests/`. A merge that only changes documentation, tests
 or CI does not release.
 
+The last release is the highest semver git tag whose agent image
+(`ghcr.io/janwelker/agent-mooring:<tag>`) `cosign verify` accepts against the
+workflow's identity. The publish job signs the image before it creates the
+git tag, so every real release passes. A semver tag without such an image, for
+example one pushed by mistake, is ignored, also when git-cliff computes the
+bump. A version is used only when neither a git tag nor an image tag of it
+exists; otherwise the next patch is tried, so a published version is never
+tagged again.
+
 The version follows the conventional commit types since the last release: a
 `!` or a `BREAKING CHANGE` footer gives a major release, `feat` a minor one,
 and every other type a patch. The configuration is
@@ -115,8 +124,17 @@ Re-run the failed jobs from the run page. Every publish step first checks
 whether its result exists (signature, attestation, image tag, chart version,
 chart signature, git tag, GitHub release) and skips it, so a re-run
 finishes a release that stopped halfway. The git tag and the GitHub release
-come last; until they exist, the next push computes the same version again.
-A concurrency group runs one release at a time.
+come last. A concurrency group runs one release at a time.
+
+If a run stopped after "Tag the images" and is not re-run (or the commit was
+superseded), the next push finds the image tag without a git tag. It does not
+fail on "exists as X, not Y": the version is taken, and the release goes to
+the next free patch. The abandoned version has images and perhaps a chart but
+no git tag and no GitHub release.
+
+A semver git tag created by hand is ignored by the next run as long as its
+image does not exist. Delete it if the tag is not protected, or leave it: the
+version it names is skipped.
 
 If the cause was in the code, merge a fix instead: the next push releases.
 Close the issue once a release passes.
@@ -128,6 +146,9 @@ git fetch --tags
 make release-dry-run
 ```
 
+The dry run verifies tags with `cosign` and looks up image tags in GHCR. Set
+`VERIFY_RELEASE_TAGS=0` to run it without both.
+
 ## Rulesets
 
 The repository rulesets are stored as `gh api` request bodies in
@@ -138,7 +159,14 @@ The repository rulesets are stored as `gh api` request bodies in
   `modules`, `chart`, `go`, `image` and `e2e`.
 - `release-tags.json` protects release tags (`refs/tags/[0-9]*`) from
   deletion, update and force-push. Creating a tag stays allowed, so the
-  workflow's `GITHUB_TOKEN` can create it.
+  workflow's `GITHUB_TOKEN` can create it. A `creation` rule would stop a
+  mistaken tag at the source, but the workflow pushes the tag as
+  `GITHUB_TOKEN` (the `github-actions` app), which cannot be named as a
+  bypass actor of a ruleset, so the rule would block every release. The file
+  therefore has no `creation` rule. `next-version.sh` ignores unverified tags
+  instead (see [What triggers a release](#what-triggers-a-release)). To
+  restrict creation, push the tag with a GitHub App token and add that app as
+  a bypass actor first.
 
 ```bash
 gh api --method PUT repos/JanWelker/agent-mooring/rulesets/24467078 \
