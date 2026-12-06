@@ -117,7 +117,7 @@ RUN set -e; \
       mkdir -p "/out/mooring/baked/$m"; \
       cp -aL "$dir/." "/out/mooring/baked/$m/"; \
     done; \
-    chmod -R a-w /out/mooring/baked
+    chmod -R a+rX,a-w /out/mooring/baked
 
 # The same for the `test` target, which always bakes Claude Code and Rex.
 FROM modules AS bake-test
@@ -140,7 +140,7 @@ RUN set -e; \
       mkdir -p "/out/mooring/baked/$m"; \
       cp -aL "$dir/." "/out/mooring/baked/$m/"; \
     done; \
-    chmod -R a-w /out/mooring/baked
+    chmod -R a+rX,a-w /out/mooring/baked
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9 AS tls-proxy-build
 
