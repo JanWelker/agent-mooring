@@ -78,6 +78,38 @@ setup() {
   not_logged_re '^tmux new-session'
 }
 
+@test "rex: the session's ID is recorded after it is created" {
+  enable h rex
+  export STUB_REX_OUT_session_inspect='{"session_id":"session:abc","label":"main"}'
+  run "$sess"
+  [ "$status" -eq 0 ]
+  logged "rex new main --cwd $HOME -- $pane"
+  [ "$(cat "$MOORING_RUN_DIR/session.rex-id")" = session:abc ]
+}
+
+@test "rex: a renamed session is found by its recorded ID and left alone" {
+  enable h rex
+  mkdir -p "$MOORING_RUN_DIR"
+  echo session:abc >"$MOORING_RUN_DIR/session.rex-id"
+  echo session:abc >"$STUB_STATE/rex-session"
+  run "$sess"
+  [ "$status" -eq 0 ]
+  logged 'rex --autostart=false session inspect session:abc'
+  not_logged_re '^rex new'
+  not_logged_re '^tmux new-session'
+}
+
+@test "rex: a recorded ID of a session that is gone starts a new session" {
+  enable h rex
+  mkdir -p "$MOORING_RUN_DIR"
+  echo session:old >"$MOORING_RUN_DIR/session.rex-id"
+  export STUB_REX_OUT_session_inspect='{"session_id":"session:new","label":"main"}'
+  run "$sess"
+  [ "$status" -eq 0 ]
+  logged "rex new main --cwd $HOME -- $pane"
+  [ "$(cat "$MOORING_RUN_DIR/session.rex-id")" = session:new ]
+}
+
 @test "rex failure falls back to tmux" {
   enable h rex
   export STUB_REX_EXIT_server_start=1

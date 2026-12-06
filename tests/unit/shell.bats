@@ -77,6 +77,19 @@ setup() {
   not_logged_re '^tmux new'
 }
 
+@test "a renamed session in Rex is found by its ID and named in the hint" {
+  enable rex
+  export MOORING_SSH_DOMAIN=demo.example.com
+  mkdir -p "$MOORING_RUN_DIR"
+  echo session:abc >"$MOORING_RUN_DIR/session.rex-id"
+  echo session:abc >"$STUB_STATE/rex-session"
+  export STUB_REX_OUT_session_inspect='{"session_id":"session:abc","label":"fix-login"}'
+  run "$msh" </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'The session "fix-login" runs in Rex.'* ]]
+  [[ "$output" == *"rex attach ssh://agent@demo.example.com fix-login"* ]]
+}
+
 @test "Rex enabled without a session prints no hint" {
   enable rex
   run "$msh" </dev/null
