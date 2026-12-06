@@ -163,10 +163,11 @@ fragments_json() {
 fragments_helm() {
   local tmp out
   tmp="$(mktemp -d)"
-  mkdir -p "$tmp/c/templates"
-  cp -R "$CHART/modules" "$tmp/c/modules"
-  [ ! -f "$CHART/values.yaml" ] || cp "$CHART/values.yaml" "$tmp/c/values.yaml"
-  printf 'apiVersion: v2\nname: check\nversion: 0.0.0\n' >"$tmp/c/Chart.yaml"
+  # A copy of the chart with only its helpers, so fragments see the same
+  # context (.Name, .Module, the mooring.* helpers) as in mooring.modules.
+  cp -R "$CHART" "$tmp/c"
+  find "$tmp/c/templates" -type f ! -name '_helpers.tpl' -delete
+  rm -f "$tmp/c/values.schema.json"
   cat >"$tmp/c/templates/fragments.yaml" <<'TPL'
 apiVersion: v1
 kind: ConfigMap
@@ -174,7 +175,10 @@ metadata:
   name: fragments
 data:
 {{- range $path, $_ := .Files.Glob "modules/*.yaml" }}
-  {{ base $path | trimSuffix ".yaml" }}: {{ tpl ($.Files.Get $path) $ | fromYaml | toJson | quote }}
+{{- $name := base $path | trimSuffix ".yaml" }}
+{{- $mod := (index $.Values.modules $name) | default dict }}
+{{- $ctx := dict "Values" $.Values "Release" $.Release "Chart" $.Chart "Capabilities" $.Capabilities "Files" $.Files "Template" $.Template "Name" $name "Module" $mod }}
+  {{ $name }}: {{ tpl ($.Files.Get $path) $ctx | fromYaml | toJson | quote }}
 {{- end }}
 TPL
   if ! out="$(helm template check "$tmp/c" --set session=check 2>&1)"; then
