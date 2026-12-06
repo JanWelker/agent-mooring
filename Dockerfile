@@ -17,7 +17,7 @@ ARG WOLFI_REFRESH
 RUN sed -i 's/[=~<>].*//' /etc/apk/world \
  && apk upgrade --no-cache \
  && apk add --no-cache \
-      bash ca-certificates-bundle coreutils curl gh git gnupg jq less nodejs-24 npm \
+      bash ca-certificates-bundle coreutils curl gh git gpg gpg-agent jq less nodejs-24 npm \
       openssh-client openssh-keygen openssh-server openssh-sftp-server procps \
       python-3.14 ripgrep rsync shadow tini tmux tzdata yq \
  && rm -f /etc/ssh/ssh_host_* \
@@ -49,7 +49,7 @@ RUN rm -f /opt/mooring/modules/.gitkeep \
  && for script in /opt/mooring/modules/*/install.sh; do \
       [ -e "$script" ] || continue; \
       echo "install: $script"; \
-      bash "$script"; \
+      bash "$script" || exit 1; \
     done \
  && mkdir -p /opt/mooring/modules /opt/mooring/plugins /export/opt /export/usr/local/bin \
  && cp -a /opt/mooring /export/opt/ \
