@@ -1,0 +1,112 @@
+suite: values schema
+values:
+  - fixtures/base-values.yaml
+templates:
+  - statefulset.yaml
+  - configmap.yaml
+tests:
+  - it: accepts the minimal values
+    template: statefulset.yaml
+    asserts:
+      - isKind: {of: StatefulSet}
+  - it: rejects a session name that is not a DNS label
+    template: statefulset.yaml
+    set:
+      session: Bad_Name
+    asserts:
+      - failedTemplate: {errorPattern: "session"}
+  - it: rejects a missing session
+    template: statefulset.yaml
+    set:
+      session: ""
+    asserts:
+      - failedTemplate: {errorPattern: "session"}
+  - it: rejects no authorized key
+    template: statefulset.yaml
+    set:
+      ssh.authorizedKeys: []
+    asserts:
+      - failedTemplate: {errorPattern: "authorizedKeys"}
+  - it: rejects a bad enum
+    template: statefulset.yaml
+    set:
+      networkPolicy.type: calico
+    asserts:
+      - failedTemplate: {errorPattern: "networkPolicy.type"}
+  - it: rejects gateway mode without a domain
+    template: statefulset.yaml
+    set:
+      ingress.mode: gateway
+      ingress.gateway.name: gw
+      tls.certManager.issuerRef.name: le
+    asserts:
+      - failedTemplate: {errorPattern: "ingress.domain"}
+  - it: rejects gateway mode without a gateway name
+    template: statefulset.yaml
+    set:
+      ingress.mode: gateway
+      ingress.domain: ssh.example.com
+      tls.certManager.issuerRef.name: le
+    asserts:
+      - failedTemplate: {errorPattern: "ingress.gateway.name"}
+  - it: rejects gateway mode with certManager and no issuer
+    template: statefulset.yaml
+    set:
+      ingress.mode: gateway
+      ingress.domain: ssh.example.com
+      ingress.gateway.name: gw
+    asserts:
+      - failedTemplate: {errorPattern: "issuerRef.name"}
+  - it: rejects gateway mode with existingSecret and no Secret name
+    template: statefulset.yaml
+    set:
+      ingress.mode: gateway
+      ingress.domain: ssh.example.com
+      ingress.gateway.name: gw
+      tls.source: existingSecret
+    asserts:
+      - failedTemplate: {errorPattern: "tls.existingSecret"}
+  - it: rejects externalSecrets without a store
+    template: statefulset.yaml
+    set:
+      secrets.source: externalSecrets
+    asserts:
+      - failedTemplate: {errorPattern: "store.name"}
+  - it: rejects a 0.x key
+    template: statefulset.yaml
+    set:
+      repos: [example/one]
+    asserts:
+      - failedTemplate: {errorPattern: "additional properties 'repos' not allowed"}
+  - it: rejects a 0.x key under a module
+    template: statefulset.yaml
+    set:
+      modules.argocd: {enabled: false, gateway: true}
+    asserts:
+      - failedTemplate: {errorPattern: "additional properties 'gateway' not allowed"}
+  - it: rejects an unknown module
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "additional properties 'opencode' not allowed"}
+  - it: rejects argocd without a server
+    template: statefulset.yaml
+    set:
+      modules.argocd.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "modules.argocd.server"}
+  - it: rejects skills without a repository
+    template: statefulset.yaml
+    set:
+      modules.github.enabled: true
+      modules.skills.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "modules.skills.repo"}
+  - it: rejects a repository that is not owner/name
+    template: statefulset.yaml
+    set:
+      modules.github.enabled: true
+      modules.repos: {enabled: true, list: [{repo: "https://github.com/a/b"}]}
+    asserts:
+      - failedTemplate: {errorPattern: "modules.repos.list"}

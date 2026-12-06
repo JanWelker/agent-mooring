@@ -1,0 +1,123 @@
+suite: network policies
+values:
+  - fixtures/base-values.yaml
+templates:
+  - networkpolicy.yaml
+  - ciliumnetworkpolicy.yaml
+tests:
+  - it: kubernetes (the default) renders a plain NetworkPolicy only
+    asserts:
+      - isKind: {of: NetworkPolicy}
+        template: networkpolicy.yaml
+      - hasDocuments: {count: 0}
+        template: ciliumnetworkpolicy.yaml
+      - equal:
+          path: spec.ingress
+          value: [{ports: [{port: 2222, protocol: TCP}]}]
+        template: networkpolicy.yaml
+      - equal:
+          path: "spec.egress[1].ports"
+          value: [{port: 22, protocol: TCP}, {port: 443, protocol: TCP}]
+        template: networkpolicy.yaml
+  - it: kubernetes adds 6443 when the agent has cluster access
+    set:
+      rbac.access: read
+    asserts:
+      - contains: {path: "spec.egress[1].ports", content: {port: 6443, protocol: TCP}}
+        template: networkpolicy.yaml
+  - it: kubernetes adds the ports of extraEgress
+    set:
+      extraEgress: [{host: db.example.com, ports: [5432]}]
+    asserts:
+      - contains: {path: "spec.egress[1].ports", content: {port: 5432, protocol: TCP}}
+        template: networkpolicy.yaml
+  - it: none renders no policy
+    set:
+      networkPolicy.type: none
+    asserts:
+      - hasDocuments: {count: 0}
+        template: networkpolicy.yaml
+      - hasDocuments: {count: 0}
+        template: ciliumnetworkpolicy.yaml
+  - it: cilium with no module allows DNS only, and SSH from the cluster in none mode
+    set:
+      networkPolicy.type: cilium
+    asserts:
+      - hasDocuments: {count: 0}
+        template: networkpolicy.yaml
+      - lengthEqual: {path: spec.egress, count: 1}
+        template: ciliumnetworkpolicy.yaml
+      - equal: {path: "spec.ingress[0].fromEntities", value: [cluster]}
+        template: ciliumnetworkpolicy.yaml
+  - it: cilium takes SSH from world in loadBalancer mode
+    set:
+      networkPolicy.type: cilium
+      ingress.mode: loadBalancer
+    asserts:
+      - equal: {path: "spec.ingress[0].fromEntities", value: [world]}
+        template: ciliumnetworkpolicy.yaml
+  - it: cilium takes SSH from the ingress entity (and the probing host) in gateway mode
+    set:
+      networkPolicy.type: cilium
+      ingress.mode: gateway
+      ingress.domain: ssh.example.com
+      ingress.gateway.name: gw
+      tls.certManager.issuerRef.name: le
+    asserts:
+      - equal: {path: "spec.ingress[0].fromEntities", value: [ingress, host]}
+        template: ciliumnetworkpolicy.yaml
+  - it: cilium merges the egress of two modules and extraEgress
+    set:
+      networkPolicy.type: cilium
+      modules.github.enabled: true
+      modules.rex.enabled: true
+      extraEgress: [{host: "*.pypi.org"}, {host: github.com, ports: [443]}]
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            toFQDNs: [{matchName: github.com}]
+            toPorts: [{ports: [{port: "22", protocol: TCP}, {port: "443", protocol: TCP}]}]
+        template: ciliumnetworkpolicy.yaml
+      - contains:
+          path: "spec.egress[2].toFQDNs"
+          content: {matchName: blob.superlogical.com}
+        template: ciliumnetworkpolicy.yaml
+      - contains:
+          path: "spec.egress[2].toFQDNs"
+          content: {matchPattern: "*.pypi.org"}
+        template: ciliumnetworkpolicy.yaml
+      - contains:
+          path: "spec.egress[2].toFQDNs"
+          content: {matchName: api.github.com}
+        template: ciliumnetworkpolicy.yaml
+  - it: cilium adds the kube-apiserver rule with rbac.access read
+    set:
+      networkPolicy.type: cilium
+      rbac.access: read
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            toEntities: [kube-apiserver]
+            toPorts: [{ports: [{port: "6443", protocol: TCP}, {port: "443", protocol: TCP}]}]
+        template: ciliumnetworkpolicy.yaml
+  - it: cilium adds the Argo CD ingress entity and backend rules
+    set:
+      networkPolicy.type: cilium
+      modules.argocd: {enabled: true, server: argocd.example.com, backend: {namespace: argocd, podLabels: {app.kubernetes.io/name: argocd-server}}}
+    asserts:
+      - contains:
+          path: spec.egress
+          content: {toEntities: [ingress], toPorts: [{ports: [{port: "443", protocol: TCP}]}]}
+        template: ciliumnetworkpolicy.yaml
+      - contains:
+          path: spec.egress
+          content:
+            toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": argocd, "k8s:app.kubernetes.io/name": argocd-server}}]
+            toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+        template: ciliumnetworkpolicy.yaml
+      - contains:
+          path: "spec.egress[1].toFQDNs"
+          content: {matchName: argocd.example.com}
+        template: ciliumnetworkpolicy.yaml

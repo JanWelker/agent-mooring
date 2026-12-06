@@ -1,0 +1,7 @@
+{{- /* Integration: the GitHub token for gh and git, and the git identity. */ -}}
+kind: integration
+background: true
+egress:
+  {{- include "mooring.githubEgress" . | nindent 2 }}
+secrets:
+  - {{ include "mooring.moduleSecret" . }}

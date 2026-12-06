@@ -1,0 +1,6 @@
+{{- /* Runtime: the Rex server, downloaded and verified by the fetch init container. */ -}}
+kind: runtime
+fetch: true
+egress:
+  - host: blob.superlogical.com
+    ports: [443]

@@ -1,25 +1,35 @@
-{{- $name := include "agent-mooring.fullname" . }}
+{{- $name := include "mooring.fullname" . }}
+{{- $m := include "mooring.modules" . | fromJson }}
+{{- $gateway := eq .Values.ingress.mode "gateway" }}
+{{- $settings := include "mooring.settings" $m }}
+{{- $sshPort := splitList ":" (include "mooring.sshdListen" .) | last }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ $name }}
   labels:
-    {{- include "agent-mooring.labels" . | nindent 4 }}
+    {{- include "mooring.labels" . | nindent 4 }}
 spec:
   replicas: 1
   serviceName: {{ $name }}
   selector:
     matchLabels:
-      {{- include "agent-mooring.selectorLabels" . | nindent 6 }}
+      {{- include "mooring.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "agent-mooring.labels" . | nindent 8 }}
+        {{- include "mooring.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
-      serviceAccountName: {{ include "agent-mooring.serviceAccountName" . }}
-      automountServiceAccountToken: {{ ne .Values.kubernetes.access "none" }}
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: {{ ne .Values.rbac.access "none" }}
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
       securityContext:
@@ -30,11 +40,29 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
+      {{- if or $m.fetch $gateway $m.background }}
       initContainers:
+        {{- if $m.fetch }}
+        # Phase 1: download and verify the pinned software of the enabled
+        # modules into the home volume. A failure keeps the pod in Init.
+        - name: fetch
+          image: {{ include "mooring.image" (list . .Values.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/mooring-fetch"]
+          env:
+            {{- include "mooring.env" (list . $m) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.fetch | nindent 12 }}
+          securityContext:
+            {{- include "mooring.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "mooring.agentVolumeMounts" $m | nindent 12 }}
+        {{- end }}
+        {{- if $gateway }}
         # Native sidecar: TLS from the Gateway's passthrough listener ends
         # here and goes on to sshd on loopback.
         - name: tls
-          image: {{ include "agent-mooring.tlsImage" . | quote }}
+          image: {{ include "mooring.image" (list . .Values.tls.image) | quote }}
           imagePullPolicy: {{ .Values.tls.image.pullPolicy }}
           restartPolicy: Always
           ports:
@@ -48,161 +76,106 @@ spec:
             periodSeconds: 2
             failureThreshold: 30
           resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              memory: 128Mi
+            {{- toYaml .Values.resources.tls | nindent 12 }}
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            runAsNonRoot: true
-            capabilities:
-              drop:
-                - ALL
+            {{- include "mooring.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: tls
               mountPath: /tls
               readOnly: true
-      containers:
-        - name: agent
-          image: {{ include "agent-mooring.image" . | quote }}
+        {{- end }}
+        {{- if $m.background }}
+        # Phase 3 as a native sidecar: clones, skills, GitHub identity; it
+        # writes status files and then idles until the pod stops.
+        - name: background
+          image: {{ include "mooring.image" (list . .Values.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          restartPolicy: Always
+          command: ["/usr/local/bin/mooring-background"]
           env:
-            - name: AGENT_SESSION
-              value: {{ .Values.session | quote }}
-            - name: AGENT_REPOS
-              value: {{ include "agent-mooring.repos" . | quote }}
-            - name: AGENT_KUBERNETES_ACCESS
-              value: {{ .Values.kubernetes.access | quote }}
-            - name: AGENT_SKILLS_REPO
-              value: {{ .Values.skills.repo | quote }}
-            - name: AGENT_SKILLS_REF
-              value: {{ .Values.skills.ref | quote }}
-            - name: AGENT_APPA
-              value: {{ .Values.appa.enabled | quote }}
-            - name: AGENT_MULTIPLEXER
-              value: {{ .Values.multiplexer | quote }}
-            - name: AGENT_SSH_DOMAIN
-              value: {{ .Values.ssh.domain | quote }}
-            - name: AGENT_EGM
-              value: {{ .Values.egm.enabled | quote }}
-            {{- if .Values.argocd.enabled }}
-            - name: ARGOCD_SERVER
-              value: {{ printf "%s:443" .Values.argocd.server | quote }}
-            - name: ARGOCD_OPTS
-              value: --grpc-web
-            # The Gateway offers no ALPN; gRPC refuses TLS without it otherwise.
-            - name: GRPC_ENFORCE_ALPN_ENABLED
-              value: "false"
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-          # sshd listens on 127.0.0.1:2223 only, out of reach of the kubelet's
-          # TCP probes; the probes connect from inside the container.
+            {{- include "mooring.env" (list . $m) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.background | nindent 12 }}
+          securityContext:
+            {{- include "mooring.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "mooring.agentVolumeMounts" $m | nindent 12 }}
+        {{- end }}
+      {{- end }}
+      containers:
+        # Phase 2, then the harness session in the background and sshd in
+        # the foreground (the image entrypoint).
+        - name: agent
+          image: {{ include "mooring.image" (list . .Values.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if not $gateway }}
+          ports:
+            - name: ssh
+              containerPort: 2222
+              protocol: TCP
+          {{- end }}
+          env:
+            {{- include "mooring.env" (list . $m) | nindent 12 }}
+          # The probes connect from inside the container: in gateway mode sshd
+          # listens on loopback only, out of reach of kubelet TCP probes.
           startupProbe:
             exec:
-              command: ["bash", "-c", "</dev/tcp/127.0.0.1/2223"]
+              command: ["bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
             periodSeconds: 5
             failureThreshold: 60
           livenessProbe:
             exec:
-              command: ["bash", "-c", "</dev/tcp/127.0.0.1/2223"]
+              command: ["bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
             periodSeconds: 20
             timeoutSeconds: 5
           readinessProbe:
             exec:
-              command: ["bash", "-c", "</dev/tcp/127.0.0.1/2223"]
+              command: ["bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
             periodSeconds: 10
             timeoutSeconds: 5
           lifecycle:
             preStop:
               exec:
-                # Claude exits on SIGHUP and flushes the conversation, so
-                # --continue picks it up after the restart. Both servers send
-                # it; the env file holds XDG_RUNTIME_DIR, where Rex listens.
-                command: ["bash", "-c", ". /tmp/agent/env; rex server stop >/dev/null 2>&1; tmux kill-server 2>/dev/null; true"]
-          {{- with .Values.resources }}
+                # Stops the Rex server and tmux, so the harness gets SIGHUP and
+                # saves its conversation before the pod goes.
+                command: ["/usr/local/bin/mooring-session", "--stop"]
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml .Values.resources.agent | nindent 12 }}
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            runAsNonRoot: true
-            capabilities:
-              drop:
-                - ALL
+            {{- include "mooring.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
-            - name: home
-              mountPath: /home/agent
-            - name: tmp
-              mountPath: /tmp
-            - name: managed
-              mountPath: /etc/claude-code
-              readOnly: true
-            - name: agent-config
-              mountPath: /etc/agent-mooring
-              readOnly: true
-            {{- if include "agent-mooring.tokens" . }}
-            # Files, not env: the kubelet updates them when the ExternalSecret
-            # refreshes, and the gh, git and argocd wrappers read them per call.
-            - name: tokens
-              mountPath: /var/run/secrets/agent-mooring
-              readOnly: true
-            {{- end }}
+            {{- include "mooring.agentVolumeMounts" $m | nindent 12 }}
       volumes:
         - name: home
           persistentVolumeClaim:
-            claimName: {{ include "agent-mooring.claimName" . }}
-        - name: tls
-          secret:
-            secretName: {{ include "agent-mooring.tlsSecretName" . }}
+            claimName: {{ include "mooring.claimName" . }}
         - name: tmp
           emptyDir:
             sizeLimit: 4Gi
+        # Runtime links, such as the Claude Code plugin directory.
+        - name: run
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: config
+          configMap:
+            name: {{ $name }}
+            items:
+              {{- include "mooring.files" $m | nindent 14 }}
+        {{- if $settings }}
         - name: managed
           configMap:
             name: {{ $name }}
             items:
               - key: managed-settings.json
                 path: managed-settings.json
-              {{- if .Values.claudeMd }}
-              - key: CLAUDE.md
-                path: CLAUDE.md
-              {{- end }}
-        - name: agent-config
-          configMap:
-            name: {{ $name }}
-            items:
-              - key: authorized_keys
-                path: authorized_keys
-              - key: mcp.json
-                path: mcp.json
-              {{- if .Values.appa.policy }}
-              - key: appa.toml
-                path: appa.toml
-              {{- end }}
-        {{- if include "agent-mooring.tokens" . }}
-        - name: tokens
-          projected:
-            defaultMode: 0440
-            sources:
-              {{- if include "agent-mooring.github" . }}
-              - secret:
-                  name: {{ $name }}-github
-                  items:
-                    - key: token
-                      path: github-token
-              {{- end }}
-              {{- if .Values.argocd.enabled }}
-              - secret:
-                  name: {{ $name }}-argocd
-                  items:
-                    - key: token
-                      path: argocd-token
-              {{- end }}
+        {{- end }}
+        {{- if $gateway }}
+        - name: tls
+          secret:
+            secretName: {{ include "mooring.tlsSecretName" . }}
+        {{- end }}
+        {{- with include "mooring.secretVolumes" $m }}
+        {{- . | trim | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

@@ -1,0 +1,45 @@
+# Checks of mooring.modules that need fragments the chart does not ship.
+# helm-unittest sees only the chart's files and .helmignore drops tests/, so
+# this suite runs against a scratch copy with the fixtures added as modules
+# and without the values schema (which rejects unknown modules):
+#
+#   tmp="$(mktemp -d)" && cp -r chart/agent-mooring "$tmp/c"
+#   cp "$tmp/c/tests/fixtures/second-harness.yaml" "$tmp/c/tests/fixtures/env-conflict.yaml" "$tmp/c/modules/"
+#   helm unittest --skip-schema-validation -f 'tests/fixtures/*_test.yaml' "$tmp/c"
+suite: module fragment checks
+values:
+  - base-values.yaml
+templates:
+  - statefulset.yaml
+  - configmap.yaml
+tests:
+  - it: one harness alone renders
+    template: statefulset.yaml
+    set:
+      modules.second-harness.enabled: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_MODULES, value: second-harness}}
+  - it: two harnesses fail
+    template: statefulset.yaml
+    set:
+      modules.claude-code.enabled: true
+      modules.second-harness.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "at most one harness module may be enabled; enabled: claude-code, second-harness"
+  - it: the same env name from two modules fails
+    template: statefulset.yaml
+    set:
+      modules.github.enabled: true
+      modules.skills: {enabled: true, repo: example/skills}
+      modules.env-conflict.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "env MOORING_SKILLS_REPO is set by modules.env-conflict and modules.skills"
+  - it: an env name the chart sets fails
+    template: statefulset.yaml
+    set:
+      modules.env-conflict: {enabled: true, reserved: true}
+    asserts:
+      - failedTemplate:
+          errorMessage: "modules.env-conflict sets env MOORING_SESSION, which the chart sets"

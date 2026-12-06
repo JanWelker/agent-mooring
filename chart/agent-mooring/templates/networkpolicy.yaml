@@ -1,0 +1,36 @@
+{{- if eq .Values.networkPolicy.type "kubernetes" }}
+{{- $m := include "mooring.modules" . | fromJson }}
+{{- $ports := include "mooring.egressPorts" (list . $m) | fromJsonArray }}
+{{- $ports = concat $ports (list 443 22) }}
+{{- if ne .Values.rbac.access "none" }}
+{{- $ports = concat $ports (list 443 6443) }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mooring.fullname" . }}
+  labels:
+    {{- include "mooring.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mooring.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - port: 2222
+          protocol: TCP
+  # A plain NetworkPolicy cannot match host names: the module egress opens
+  # its ports to any address. Use networkPolicy.type cilium for host names.
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        {{- range $p := include "mooring.sortPorts" $ports | fromJsonArray }}
+        - port: {{ $p }}
+          protocol: TCP
+        {{- end }}
+{{- end }}

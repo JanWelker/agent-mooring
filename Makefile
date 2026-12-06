@@ -121,6 +121,16 @@ chart:
 	fi
 	if [ -d $(CHART)/tests ]; then
 	  helm unittest $(CHART)
+	  # The fragment checks (two harnesses, env conflict) need extra module
+	  # fragments. .helmignore hides tests/ from the chart's files, so they
+	  # run on a copy with the fixtures placed in modules/.
+	  if [ -f $(CHART)/tests/fixtures/fragments_test.yaml ]; then
+	    tmp="$$(mktemp -d)"
+	    trap 'rm -rf "$$tmp"' EXIT
+	    cp -R $(CHART) "$$tmp/chart"
+	    cp "$$tmp"/chart/tests/fixtures/second-harness.yaml "$$tmp"/chart/tests/fixtures/env-conflict.yaml "$$tmp/chart/modules/"
+	    helm unittest --skip-schema-validation -f 'tests/fixtures/*_test.yaml' "$$tmp/chart"
+	  fi
 	else
 	  echo "skip: $(CHART)/tests does not exist"
 	fi
@@ -153,18 +163,22 @@ go:
 # verify stage's file system is exported and scanned: a fixable CRITICAL fails.
 image:
 	@has_stage() { grep -qiE "^FROM[[:space:]].*[[:space:]]AS[[:space:]]+$$1[[:space:]]*$$" Dockerfile; }
+	# The test and verify stages fetch the Claude Code version the chart pins,
+	# so a Renovate bump of it is checked here.
+	cc_version="$$(sed -n '/^  claude-code:/,/^  [a-z]/s/^    version: *"\{0,1\}\([^"]*\)"\{0,1\} *$$/\1/p' $(CHART)/values.yaml | head -n 1)"
+	echo "Claude Code version for test and verify: $${cc_version:-image default}"
 	docker buildx build --platform $(PLATFORM) --sbom=true --push -t $(AGENT_IMAGE) .
 	docker buildx build --platform $(PLATFORM) --push --target tls-proxy -t $(TLS_IMAGE) .
 	docker pull -q $(AGENT_IMAGE)
 	docker pull -q $(TLS_IMAGE)
 	if has_stage test; then
-	  docker buildx build --platform $(PLATFORM) --load --target test -t $(TEST_IMAGE) .
+	  docker buildx build --platform $(PLATFORM) --load --target test --build-arg CLAUDE_CODE_VERSION="$$cc_version" -t $(TEST_IMAGE) .
 	else
 	  echo "skip: no test stage in the Dockerfile"
 	fi
 	if has_stage verify; then
 	  rm -rf dist/verify
-	  docker buildx build --platform $(PLATFORM) --target verify --output type=local,dest=dist/verify .
+	  docker buildx build --platform $(PLATFORM) --target verify --build-arg CLAUDE_CODE_VERSION="$$cc_version" --output type=local,dest=dist/verify .
 	  trivy rootfs --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 dist/verify
 	else
 	  echo "skip: no verify stage in the Dockerfile"

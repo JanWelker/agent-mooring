@@ -1,0 +1,18 @@
+session: gw
+ssh:
+  authorizedKeys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample user@laptop
+ingress:
+  mode: gateway
+  domain: ssh.example.com
+  gateway:
+    name: apps-gateway
+    namespace: kube-system
+    sectionName: ssh
+tls:
+  source: certManager
+  certManager:
+    issuerRef:
+      name: letsencrypt-prod
+networkPolicy:
+  type: cilium

@@ -1,20 +1,33 @@
+{{- if eq .Values.networkPolicy.type "cilium" }}
+{{- $m := include "mooring.modules" . | fromJson }}
+{{- $hosts := include "mooring.egress" (list . $m) | fromJson }}
+{{- /* Group hosts by their port set, one toFQDNs rule per set. */}}
+{{- $groups := dict }}
+{{- range $h := keys $hosts | sortAlpha }}
+{{- $key := join "," (index $hosts $h) }}
+{{- $_ := set $groups $key (append (index $groups $key | default list) $h) }}
+{{- end }}
+{{- $from := dict "gateway" "ingress" "loadBalancer" "world" "none" "cluster" }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ include "agent-mooring.fullname" . }}
+  name: {{ include "mooring.fullname" . }}
   labels:
-    {{- include "agent-mooring.labels" . | nindent 4 }}
+    {{- include "mooring.labels" . | nindent 4 }}
 spec:
   description: >-
-    SSH from the Gateway and the node's probes in; out, only Claude Code's
-    own hosts plus what the session's toggles add.
+    SSH in on 2222; out, DNS and only the hosts the enabled modules and
+    extraEgress name.
   endpointSelector:
     matchLabels:
-      {{- include "agent-mooring.selectorLabels" . | nindent 6 }}
+      {{- include "mooring.selectorLabels" . | nindent 6 }}
   ingress:
     - fromEntities:
-        - ingress
+        - {{ index $from .Values.ingress.mode }}
+        {{- if eq .Values.ingress.mode "gateway" }}
+        # The kubelet's TCP startup probe of the tls sidecar.
         - host
+        {{- end }}
       toPorts:
         - ports:
             - port: "2222"
@@ -31,43 +44,23 @@ spec:
           rules:
             dns:
               - matchPattern: "*"
-    # Claude Code: API, sign-in, Remote Control, connectors, docs, changelog,
-    # feature flags and telemetry (code.claude.com/docs/en/network-config).
+    {{- range $key := keys $groups | sortAlpha }}
     - toFQDNs:
-        - matchName: api.anthropic.com
-        - matchName: claude.ai
-        - matchName: claude.com
-        - matchName: platform.claude.com
-        - matchName: downloads.claude.ai
-        - matchName: statsig.anthropic.com
-        - matchName: mcp-proxy.anthropic.com
-        - matchName: code.claude.com
-        - matchName: raw.githubusercontent.com
-        - matchPattern: "*.frame.claudeusercontent.com"
-        - matchName: http-intake.logs.us5.datadoghq.com
-        - matchName: browser-intake-us5-datadoghq.com
-      {{- include "agent-mooring.https" . | nindent 6 }}
-    {{- if or (include "agent-mooring.github" .) .Values.appa.enabled .Values.egm.enabled }}
-    - toFQDNs:
-        - matchName: github.com
-        - matchName: api.github.com
-        - matchPattern: "*.githubusercontent.com"
-        - matchName: ghcr.io
-        - matchName: pkg-containers.githubusercontent.com
-      {{- include "agent-mooring.https" . | nindent 6 }}
+        {{- range $h := index $groups $key }}
+        {{- if hasPrefix "*" $h }}
+        - matchPattern: {{ $h | quote }}
+        {{- else }}
+        - matchName: {{ $h | quote }}
+        {{- end }}
+        {{- end }}
+      toPorts:
+        - ports:
+            {{- range $p := splitList "," $key }}
+            - port: {{ $p | quote }}
+              protocol: TCP
+            {{- end }}
     {{- end }}
-    {{- if or .Values.acp.enabled .Values.mcpServers }}
-    - toFQDNs:
-        - matchName: registry.npmjs.org
-      {{- include "agent-mooring.https" . | nindent 6 }}
-    {{- end }}
-    {{- if eq .Values.multiplexer "rex" }}
-    # Rex's release downloads, fetched by agent-rex-install on start.
-    - toFQDNs:
-        - matchName: blob.superlogical.com
-      {{- include "agent-mooring.https" . | nindent 6 }}
-    {{- end }}
-    {{- if ne .Values.kubernetes.access "none" }}
+    {{- if ne .Values.rbac.access "none" }}
     - toEntities:
         - kube-apiserver
       toPorts:
@@ -77,37 +70,7 @@ spec:
             - port: "443"
               protocol: TCP
     {{- end }}
-    {{- if .Values.argocd.enabled }}
-    - toFQDNs:
-        - matchName: {{ .Values.argocd.server }}
-      {{- include "agent-mooring.https" . | nindent 6 }}
-    {{- if .Values.argocd.gateway }}
-    - toEntities:
-        - ingress
-      {{- include "agent-mooring.https" . | nindent 6 }}
+    {{- with $m.ciliumEgress }}
+    {{- toYaml . | nindent 4 }}
     {{- end }}
-    {{- if .Values.argocd.backend.namespace }}
-    - toEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: {{ .Values.argocd.backend.namespace | quote }}
-            {{- range $k, $v := .Values.argocd.backend.labels }}
-            {{ printf "k8s:%s" $k | quote }}: {{ $v | quote }}
-            {{- end }}
-      toPorts:
-        - ports:
-            - port: {{ .Values.argocd.backend.port | toString | quote }}
-              protocol: TCP
-    {{- end }}
-    {{- end }}
-    {{- range .Values.extraEgressFQDNs }}
-    - toFQDNs:
-        {{- if .matchName }}
-        - matchName: {{ .matchName | quote }}
-        {{- else }}
-        - matchPattern: {{ .matchPattern | quote }}
-        {{- end }}
-      toPorts:
-        - ports:
-            - port: {{ .port | default 443 | toString | quote }}
-              protocol: TCP
-    {{- end }}
+{{- end }}

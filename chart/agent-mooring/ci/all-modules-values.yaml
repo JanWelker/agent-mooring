@@ -1,0 +1,80 @@
+session: all
+ssh:
+  authorizedKeys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample user@laptop
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAnotherAnotherAnotherAnotherAnotherAnoth user@phone
+ingress:
+  mode: loadBalancer
+  loadBalancer:
+    annotations:
+      example.com/pool: ssh
+networkPolicy:
+  type: kubernetes
+rbac:
+  access: write
+secrets:
+  source: externalSecrets
+  externalSecrets:
+    store:
+      name: vault
+extraEgress:
+  - host: mcp.context7.com
+  - host: "*.pypi.org"
+    ports: [443]
+extraEnv:
+  - name: EXAMPLE
+    value: "1"
+fetch:
+  mirror: https://mirror.example.com
+image:
+  digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+persistence:
+  existingClaim: mooring-all-old
+modules:
+  claude-code:
+    enabled: true
+    settings:
+      permissions:
+        defaultMode: auto
+    claudeMd: |
+      # Rules
+      - No emojis in commit messages.
+  egm:
+    enabled: true
+  openappa:
+    enabled: true
+    policy: |
+      include = ["batteries/claude-code/appa.toml"]
+
+      [policy]
+      version = 2
+  mcp:
+    enabled: true
+    servers:
+      context7:
+        type: http
+        url: https://mcp.context7.com/mcp
+  skills:
+    enabled: true
+    repo: example/skills
+  repos:
+    enabled: true
+    list:
+      - repo: example/one
+      - repo: example/two
+        path: ~/src/two
+  github:
+    enabled: true
+    secret:
+      remoteKey: mooring-all/github
+  argocd:
+    enabled: true
+    server: argocd.example.com
+    backend:
+      namespace: argocd
+      podLabels:
+        app.kubernetes.io/name: argocd-server
+    secret:
+      remoteKey: mooring-all/argocd
+  rex:
+    enabled: true

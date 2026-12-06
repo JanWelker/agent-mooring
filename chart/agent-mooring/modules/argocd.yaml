@@ -1,0 +1,33 @@
+{{- /* Integration: the argocd CLI with a token, over gRPC-Web on 443. */ -}}
+kind: integration
+env:
+  MOORING_ARGOCD_SERVER: {{ .Module.server | quote }}
+egress:
+  - host: {{ .Module.server | quote }}
+    ports: [443]
+secrets:
+  - {{ include "mooring.moduleSecret" . }}
+# Cilium only. A server behind a Cilium Gateway in this cluster is reached at
+# the `ingress` entity, which an FQDN rule never selects; this admits every
+# host name on the cluster's Gateways. Cilium also checks the caller's egress
+# against the backend pod, so that rule names the Argo CD server pods.
+ciliumEgress:
+  - toEntities: [ingress]
+    toPorts:
+      - ports:
+          - port: "443"
+            protocol: TCP
+  {{- with .Module.backend }}
+  {{- if .namespace }}
+  - toEndpoints:
+      - matchLabels:
+          k8s:io.kubernetes.pod.namespace: {{ .namespace | quote }}
+          {{- range $k, $v := .podLabels }}
+          {{ printf "k8s:%s" $k | quote }}: {{ $v | quote }}
+          {{- end }}
+    toPorts:
+      - ports:
+          - port: "8080"
+            protocol: TCP
+  {{- end }}
+  {{- end }}
