@@ -99,16 +99,20 @@ k() {
 # diagnose <label selector>: everything about the selected pods, for a
 # failed check.
 diagnose() {
-  local sel="$1" pod
+  local sel="$1" pod c
   section "pods, services, PVCs ($sel)"
   k get pods,svc,pvc,statefulsets,deployments -o wide 2>&1 || true
   for pod in $(k get pods -l "$sel" -o name 2>/dev/null); do
     section "kubectl describe $pod"
     k describe "$pod" 2>&1 | tail -n 120 || true
-    section "kubectl logs $pod --all-containers"
-    k logs "$pod" --all-containers --prefix --tail=300 2>&1 || true
-    section "kubectl logs $pod --all-containers --previous"
-    k logs "$pod" --all-containers --prefix --previous --tail=100 2>&1 || true
+    # One container at a time: --all-containers stops at the first container
+    # that has no log yet, which hides a failing init container.
+    for c in $(k get "$pod" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' 2>/dev/null); do
+      section "kubectl logs $pod -c $c"
+      k logs "$pod" -c "$c" --tail=300 2>&1 || true
+      section "kubectl logs $pod -c $c --previous"
+      k logs "$pod" -c "$c" --previous --tail=100 2>&1 || true
+    done
     if [ "$(k get "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="agent")].ready}' 2>/dev/null)" = true ]; then
       section "mooring-status and status files in $pod"
       k exec "${pod#pod/}" -c agent -- bash -c 'mooring-status; for f in /tmp/mooring/status/*.json; do [ -e "$f" ] && { echo "$f:"; cat "$f"; }; done' 2>&1 || true
@@ -435,6 +439,9 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   name: tlsroutes.gateway.networking.k8s.io
+  annotations:
+    # The API server refuses a CRD in a *.k8s.io group without it.
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/3328
 spec:
   group: gateway.networking.k8s.io
   scope: Namespaced

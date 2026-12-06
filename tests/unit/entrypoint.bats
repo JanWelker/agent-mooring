@@ -77,11 +77,11 @@ wait_for_log() {
 }
 
 @test "the env file quotes values and leaves out HOME, tokens and phase variables" {
-  export GH_TOKEN=secret-token ARGOCD_AUTH_TOKEN=argo FOO="a'b c" MOORING_MODULES=""
+  export GH_TOKEN=secret-token ARGOCD_AUTH_TOKEN=argo-secret FOO="a'b c" MOORING_MODULES=""
   run "$entry"
   [ "$status" -eq 0 ]
   [ "$(stat -c %a "$MOORING_RUN_DIR/env")" = 600 ]
-  run grep -q 'secret-token\|argo\|^export HOME=\|MOORING_PHASE' "$MOORING_RUN_DIR/env"
+  run grep -q 'secret-token\|argo-secret\|^export HOME=\|MOORING_PHASE' "$MOORING_RUN_DIR/env"
   [ "$status" -eq 1 ]
   grep -q '^export MOORING_SESSION=' "$MOORING_RUN_DIR/env"
   [ "$(bash -c '. "$1"; printf %s "$FOO"' _ "$MOORING_RUN_DIR/env")" = "a'b c" ]
