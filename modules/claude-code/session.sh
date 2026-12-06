@@ -24,6 +24,8 @@ module_enabled openappa && claude="$HOME/.local/bin/clappa"
 
 while [ ! -e "$hold" ]; do
   start=$SECONDS
+  # modules.mcp.secretEnv: exported to Claude Code only, read at every start.
+  export_mcp_secrets
   if [ "$claude" != claude ] && [ ! -x "$claude" ]; then
     echo "OpenAPPA is on but $claude is missing; see mooring-status."
   # --continue fails on the first start, when there is no conversation yet.

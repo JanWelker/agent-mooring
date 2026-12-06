@@ -6,6 +6,8 @@
 # Start-up steps:
 #   empty PVC                                    exit 0; state-version 1 written; host keys, env, sshd_config, ready; sshd -D -e started
 #   host keys exist                              not generated again
+#   host keys Secret mounted                     keys copied 0600 to $MOORING_HOST_KEYS_DIR, none generated, none on the PVC, sshd_config points there;
+#                                                a missing key: exit 1
 #   authorized_keys                              sshd reads the ConfigMap file; PermitUserRC no; an old ~/.ssh/authorized_keys removed
 #   authorized_keys source missing               warning; sshd still starts
 #   env file                                     exports with quoting; no HOME, tokens or MOORING_PHASE; mode 0600
@@ -103,6 +105,33 @@ wait_for_log() {
   grep -q '^export MOORING_SESSION=' "$MOORING_RUN_DIR/env"
   [ "$(bash -c '. "$1"; printf %s "$FOO"' _ "$MOORING_RUN_DIR/env")" = "a'b c" ]
   [ "$(bash -c '. "$1"; printf %s "$XDG_RUNTIME_DIR"' _ "$MOORING_RUN_DIR/env")" = "$XDG_RUNTIME_DIR" ]
+}
+
+@test "host keys from a Secret are copied 0600 off the PVC and nothing is generated" {
+  src="$BATS_TEST_TMPDIR/hostkeys"
+  mkdir -p "$src"
+  echo ed >"$src/ssh_host_ed25519_key"
+  echo ec >"$src/ssh_host_ecdsa_key"
+  chmod 0440 "$src"/*
+  export MOORING_HOST_KEYS_SRC="$src" MOORING_HOST_KEYS_DIR="$BATS_TEST_TMPDIR/shm/host-keys"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(call_count ssh-keygen)" -eq 0 ]
+  [ "$(stat -c %a "$MOORING_HOST_KEYS_DIR/ssh_host_ed25519_key")" = 600 ]
+  [ "$(cat "$MOORING_HOST_KEYS_DIR/ssh_host_ecdsa_key")" = ec ]
+  [ ! -e "$HOME/.ssh/host" ]
+  grep -qx "HostKey $MOORING_HOST_KEYS_DIR/ssh_host_ed25519_key" "$MOORING_RUN_DIR/sshd_config"
+  grep -qx "HostKey $MOORING_HOST_KEYS_DIR/ssh_host_ecdsa_key" "$MOORING_RUN_DIR/sshd_config"
+}
+
+@test "a host keys Secret without both keys fails the start" {
+  src="$BATS_TEST_TMPDIR/hostkeys"
+  mkdir -p "$src"
+  echo ed >"$src/ssh_host_ed25519_key"
+  export MOORING_HOST_KEYS_SRC="$src" MOORING_HOST_KEYS_DIR="$BATS_TEST_TMPDIR/shm/host-keys"
+  run "$entry"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ssh_host_ecdsa_key is missing or empty"* ]]
 }
 
 @test "existing host keys are kept" {

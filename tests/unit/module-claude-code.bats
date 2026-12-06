@@ -14,6 +14,7 @@
 # session.sh:
 #   first start                                  claude --remote-control mooring-<session> --name mooring-<session> --continue
 #   --continue fails (no conversation yet)       the same command without --continue
+#   mcp secretEnv files                          exported to claude only, not written to the env file
 #   hold file ~/.mooring-hold                    claude not started, message
 #   openappa enabled                             ~/.local/bin/clappa runs instead of claude; missing clappa: message, claude not started
 # statusline.sh:
@@ -125,6 +126,16 @@ setup() {
   [ "$status" -eq 0 ]
   logged 'claude --remote-control mooring-agent --name mooring-agent --continue'
   logged 'claude --remote-control mooring-agent --name mooring-agent'
+}
+
+@test "session: modules.mcp.secretEnv files are exported to Claude Code only" {
+  mkdir -p "$MOORING_TOKEN_DIR/mcp"
+  printf 'Bearer s3cret\n' >"$MOORING_TOKEN_DIR/mcp/DOCS_AUTH"
+  export STUB_CLAUDE_TOUCH="$HOME/.mooring-hold" STUB_ENV_VARS=DOCS_AUTH
+  run "$mod/session.sh" </dev/null
+  [ "$status" -eq 0 ]
+  logged 'env DOCS_AUTH=Bearer s3cret'
+  [ ! -e "$MOORING_ENV_FILE" ] || ! grep -q s3cret "$MOORING_ENV_FILE"
 }
 
 @test "session: the hold file keeps Claude from starting" {

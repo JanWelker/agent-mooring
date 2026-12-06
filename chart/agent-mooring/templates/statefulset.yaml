@@ -160,6 +160,11 @@ spec:
             {{- if $apiToken }}
             {{- include "mooring.serviceAccountMount" . | nindent 12 }}
             {{- end }}
+            {{- if .Values.ssh.hostKeys.existingSecret }}
+            - name: ssh-host-keys
+              mountPath: /var/run/secrets/mooring-ssh-host-keys
+              readOnly: true
+            {{- end }}
       volumes:
         - name: home
           persistentVolumeClaim:
@@ -191,6 +196,14 @@ spec:
         {{- end }}
         {{- if $apiToken }}
         {{- include "mooring.serviceAccountVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.ssh.hostKeys.existingSecret }}
+        - name: ssh-host-keys
+          secret:
+            secretName: {{ .Values.ssh.hostKeys.existingSecret | quote }}
+            # 0440: group-readable through fsGroup 1000; the entrypoint copies
+            # the keys to a 0600 tmpfs path for sshd.
+            defaultMode: 288
         {{- end }}
         {{- with include "mooring.secretVolumes" $m }}
         {{- . | trim | nindent 8 }}

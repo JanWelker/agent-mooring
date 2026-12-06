@@ -1,0 +1,44 @@
+suite: ssh host keys
+values:
+  - fixtures/base-values.yaml
+templates:
+  - statefulset.yaml
+  - configmap.yaml
+tests:
+  - it: by default no host key volume is mounted
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content: {name: ssh-host-keys}
+          any: true
+        template: statefulset.yaml
+      - notContains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: ssh-host-keys}
+          any: true
+        template: statefulset.yaml
+  - it: hostKeys.existingSecret mounts the Secret read-only into the agent container only
+    set:
+      ssh.hostKeys.existingSecret: my-host-keys
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ssh-host-keys
+            secret: {secretName: my-host-keys, defaultMode: 288}
+        template: statefulset.yaml
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: ssh-host-keys, mountPath: /var/run/secrets/mooring-ssh-host-keys, readOnly: true}
+        template: statefulset.yaml
+      - notContains:
+          path: "spec.template.spec.initContainers[0].volumeMounts"
+          content: {name: ssh-host-keys}
+          any: true
+        template: statefulset.yaml
+  - it: hostKeys.existingSecret must be a Secret name
+    set:
+      ssh.hostKeys.existingSecret: Bad_Name
+    asserts:
+      - failedTemplate: {}
+        template: statefulset.yaml

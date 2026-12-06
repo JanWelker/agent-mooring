@@ -171,7 +171,7 @@ offline: it only writes files. In order:
    status says why. Missing or older, it runs the upgrade steps (version 1
    has none) and writes the current version.
 2. Create the status directory and `XDG_RUNTIME_DIR` (`/dev/shm/mooring`).
-3. Create the SSH host keys once, under `~/.ssh/host`.
+3. Create the SSH host keys once, under `~/.ssh/host`, or, with `ssh.hostKeys.existingSecret`, copy the Secret's keys to a 0600 tmpfs path.
 4. Remove a `~/.ssh/authorized_keys` left by an older image. sshd reads
    the keys from the ConfigMap's read-only `/etc/mooring/ssh/authorized_keys`.
 5. Write the env file `/tmp/mooring/env`: the container environment, for

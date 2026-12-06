@@ -17,7 +17,8 @@ module's status is `failed`.
 | Key | Meaning |
 | --- | --- |
 | `modules.mcp.enabled` | Turns the module on; needs `claude-code` |
-| `modules.mcp.servers` | Map of server name to Claude Code's MCP server definition |
+| `modules.mcp.servers` | Map of server name to Claude Code's MCP server definition. Stored in a plain ConfigMap: no secrets in it |
+| `modules.mcp.secretEnv` | Names of variables whose values come from the module's Secret (`modules.mcp.secret`); files under `/var/run/secrets/mooring/mcp/`, exported to the Claude Code session only. Use `${NAME}` in `servers`. Default: none |
 
 ## Egress
 
