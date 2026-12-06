@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Phase 3, the background sidecar: network-bound, best-effort work. Waits up
+# to $MOORING_READY_TIMEOUT seconds (default 120) for phase 2's ready marker,
+# sources the env file, then runs every enabled module's background.sh in
+# parallel, each under its background.timeout (default 180 s), with output
+# prefixed `[background] [<module>]` and status in
+# $MOORING_STATUS_DIR/<module>.json. A failed step is not retried until the
+# next pod start. Then it idles until the pod stops, because Kubernetes
+# restarts a native sidecar that exits.
+#
+#   mooring-background         as above
+#   mooring-background --once  no idling: exit 0 when every step passed,
+#                              else 1 (for tests)
+#
+# SIGTERM stops the running steps and exits.
+set -euo pipefail
+
+: "${HOME:=/home/agent}"
+: "${MOORING_READY_TIMEOUT:=120}"
+export MOORING_PHASE=background MOORING_MODULE=""
+# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
+. "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+
+once=false
+case "${1:-}" in
+  "") ;;
+  --once) once=true ;;
+  *) fail "usage: mooring-background [--once]" ;;
+esac
+
+# The whole process group: the steps, their timeouts and the idle sleep.
+trap 'trap - TERM INT; log "stopping"; kill 0 2>/dev/null; exit 143' TERM INT
+
+idle() {
+  if [ "$once" = true ]; then
+    exit "$1"
+  fi
+  sleep infinity &
+  wait $! || true
+}
+
+steps=()
+for m in $(enabled_modules); do
+  [ -f "$MOORING_MODULES_DIR/$m/background.sh" ] && steps+=("$m")
+done
+
+waited=0
+while [ ! -e "$MOORING_RUN_DIR/ready" ]; do
+  if [ "$waited" -ge "$MOORING_READY_TIMEOUT" ]; then
+    warn "phase 2 did not finish within ${MOORING_READY_TIMEOUT}s; no background step runs"
+    for m in "${steps[@]}"; do
+      status_end "$m" failed 1 "phase 2 did not finish"
+    done
+    idle 1
+    exit 1
+  fi
+  sleep 1
+  waited=$((waited + 1))
+done
+
+if [ -r "$MOORING_ENV_FILE" ]; then
+  # shellcheck source=/dev/null
+  . "$MOORING_ENV_FILE"
+fi
+
+declare -A pids=()
+for m in "${steps[@]}"; do
+  secs="$(module_field "$m" background.timeout)"
+  run_step "$m" background "${secs:-180}" "$MOORING_MODULES_DIR/$m/background.sh" &
+  pids[$m]=$!
+done
+failed=0
+for m in "${!pids[@]}"; do
+  wait "${pids[$m]}" || failed=$((failed + 1))
+done
+if [ "$failed" -gt 0 ]; then
+  log "done; $failed step(s) failed (see mooring-status)"
+else
+  log "done"
+fi
+idle "$((failed > 0 ? 1 : 0))"

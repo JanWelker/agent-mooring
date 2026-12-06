@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Claude Code SessionStart hook (managed settings, 30 s). Runs each enabled
+# module's session-start.sh (10 s each, output discarded unless it prints
+# for the agent), then prints what this agent can reach, which Claude Code
+# adds to the session context. Makes no network call itself. Always exits 0.
+set -uo pipefail
+
+: "${HOME:=/home/agent}"
+: "${MOORING_SERVICEACCOUNT_DIR:=/var/run/secrets/kubernetes.io/serviceaccount}"
+export MOORING_PHASE=session MOORING_MODULE=""
+# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
+. "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}" || exit 0
+
+for m in $(enabled_modules); do
+  script="$MOORING_MODULES_DIR/$m/session-start.sh"
+  [ -f "$script" ] || continue
+  MOORING_MODULE="$m" timeout -k 2 10 bash "$script" </dev/null 2>/dev/null || true
+done
+
+state_of() {
+  jq -r '.state // empty' "$MOORING_STATUS_DIR/$1.json" 2>/dev/null || true
+}
+
+echo "Agent environment (mooring-${MOORING_SESSION:-agent}):"
+if module_enabled github && mooring-token github >/dev/null 2>&1; then
+  echo "- GitHub: a token is mounted; gh and git push use it"
+else
+  echo "- GitHub: no token; no pushes or PRs"
+fi
+
+if module_enabled repos; then
+  entries="$(repo_entries)"
+  if [ -n "$entries" ]; then
+    echo "- Repositories you own (cloned once; never pulled or reset at start-up):"
+    while IFS=$'\t' read -r repo dir; do
+      if [ -d "$dir/.git" ]; then
+        echo "  - $repo at $dir"
+      elif [ "$(state_of repos)" = running ]; then
+        echo "  - $repo: clone still running"
+      else
+        echo "  - $repo: not cloned (see mooring-status)"
+      fi
+    done <<<"$entries"
+  fi
+fi
+
+if module_enabled skills && [ -n "${MOORING_SKILLS_REPO:-}" ]; then
+  sdir="$(expand_home "${MOORING_SKILLS_PATH:-~/.claude/skills}")"
+  if [ -e "$sdir/.git" ]; then
+    head="$(git -C "$sdir" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    echo "- Skills: $MOORING_SKILLS_REPO at $head in $sdir"
+  else
+    echo "- Skills: $MOORING_SKILLS_REPO not cloned into $sdir (see mooring-status)"
+  fi
+fi
+
+if [ -r "$MOORING_SERVICEACCOUNT_DIR/token" ]; then
+  echo "- Kubernetes: in-cluster service account (access: ${MOORING_KUBERNETES_ACCESS:-unknown}); check with kubectl auth can-i"
+else
+  echo "- Kubernetes: no service account token; no cluster access"
+fi
+
+if module_enabled argocd; then
+  if mooring-token argocd >/dev/null 2>&1; then
+    echo "- Argo CD: argocd CLI configured for ${ARGOCD_SERVER:-${MOORING_ARGOCD_SERVER:-?}}"
+  else
+    echo "- Argo CD: no token mounted"
+  fi
+fi
+
+failed=""
+for f in "$MOORING_STATUS_DIR"/*.json; do
+  [ -e "$f" ] || continue
+  if [ "$(jq -r '.state // empty' "$f" 2>/dev/null)" = failed ]; then
+    name="${f##*/}"
+    failed="${failed:+$failed, }${name%.json}"
+  fi
+done
+if [ -n "$failed" ]; then
+  echo "- Failed start-up steps: $failed (run mooring-status)"
+fi
+exit 0

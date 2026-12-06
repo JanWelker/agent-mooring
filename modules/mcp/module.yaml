@@ -1,0 +1,4 @@
+name: mcp
+description: User-scope MCP servers for Claude Code from the chart, merged into ~/.claude.json
+kind: integration
+requires: [claude-code]

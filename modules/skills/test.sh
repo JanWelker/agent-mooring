@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Image test (uid 1000, no network): background.sh clones from a local
+# repository (a `gh` stand-in runs git clone), fast-forwards, refuses to
+# switch a dirty checkout, and session-start.sh pulls.
+set -euo pipefail
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export HOME="$work/home" MOORING_RUN_DIR="$work/run" MOORING_TOKEN_DIR="$work/tokens"
+# shellcheck disable=SC2088 # the literal tilde is what the chart passes
+export MOORING_SKILLS_REPO=octo/skills MOORING_SKILLS_REF=main MOORING_SKILLS_PATH="~/.claude/skills"
+export GIT_CONFIG_GLOBAL="$work/gitconfig" PATH="$work/bin:$PATH"
+mkdir -p "$HOME" "$MOORING_TOKEN_DIR/github" "$work/bin"
+echo token >"$MOORING_TOKEN_DIR/github/token"
+git config --global user.email t@example.com
+git config --global user.name test
+git init -q -b main "$work/origin"
+git -C "$work/origin" commit -q --allow-empty -m one
+cat >"$work/bin/gh" <<SH
+#!/usr/bin/env bash
+# gh repo clone <repo> <dir> -- <git args>
+shift 2
+dst="\$2"
+shift 3
+exec git clone -q "\$@" "$work/origin" "\$dst"
+SH
+chmod +x "$work/bin/gh"
+dir="$HOME/.claude/skills"
+bg=/opt/mooring/modules/skills/background.sh
+
+bash "$bg"
+test -d "$dir/.git"
+git -C "$work/origin" commit -q --allow-empty -m two
+bash "$bg"
+[ "$(git -C "$dir" rev-parse HEAD)" = "$(git -C "$work/origin" rev-parse HEAD)" ]
+git -C "$work/origin" commit -q --allow-empty -m three
+bash /opt/mooring/modules/skills/session-start.sh
+[ "$(git -C "$dir" rev-parse HEAD)" = "$(git -C "$work/origin" rev-parse HEAD)" ]
+touch "$dir/dirty"
+git -C "$work/origin" branch -q other
+if MOORING_SKILLS_REF=other bash "$bg"; then
+  echo "FAIL  switched a dirty checkout" >&2
+  exit 1
+fi
+[ "$(git -C "$dir" symbolic-ref --short HEAD)" = main ]
+echo "ok    skills clone, fast-forward, dirty checkout kept"

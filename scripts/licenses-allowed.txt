@@ -1,0 +1,45 @@
+# SPDX license identifiers allowed in the agent image, one per line; read by
+# scripts/check-licenses.sh. Lines starting with # are comments.
+MIT
+Apache-2.0
+BSD-2-Clause
+BSD-3-Clause
+ISC
+MPL-2.0
+GPL-2.0-only
+GPL-2.0-or-later
+GPL-3.0-or-later
+LGPL-2.1-or-later
+Zlib
+curl
+OpenSSL
+PSF-2.0
+Unlicense
+# Added after the first full image scan (2026-12-06). Each line names the
+# packages that brought the license in; review a new entry before adding it.
+# Weak copyleft, other versions of families already allowed above
+# (libcom_err, libidn2, libsemanage, libsepol, npth, libuuid, git).
+LGPL-2.0-or-later
+LGPL-2.1-only
+LGPL-3.0-or-later
+GPL-1.0-only
+GPL-1.0-or-later
+# GCC runtime libraries with the runtime library exception (libgcc,
+# libstdc++), as Wolfi spells it.
+LicenseRef--GPL-3.0-or-later-WITH-GCC-exception-3.1-
+# Permissive (npm and its dependencies, node-gyp, qrcode-terminal).
+Artistic-2.0
+BlueOak-1.0.0
+LicenseRef-Apache-2.0
+# Permissive (libbz2, OpenLDAP libraries and lmdb, libuuid parts).
+bzip2-1.0.6
+OLDAP-2.8
+BSD-1-Clause
+BSD-4-Clause-UC
+# Public domain dedications (libmd, tzdata, libselinux, sqlite,
+# spdx-license-ids) and attribution-only data (spdx-exceptions).
+CC-PDDC
+CC0-1.0
+CC-BY-3.0
+blessing
+libselinux-1.0

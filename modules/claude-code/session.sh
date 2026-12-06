@@ -1,10 +1,16 @@
-#!/bin/bash
-# The command in the tmux pane "main": Claude Code with Remote Control,
-# restarted whenever it exits, so the session never silently drops out of
-# the Claude apps. Ctrl-C during the pause, or the file ~/.agent-mooring-hold,
-# leaves a shell in the pane instead.
-name="claude-${AGENT_SESSION:-agent}"
-hold="$HOME/.agent-mooring-hold"
+#!/usr/bin/env bash
+# The command of session "main": Claude Code with Remote Control, restarted
+# whenever it exits, so the session never silently drops out of the Claude
+# apps. Ctrl-C during the pause, or the file ~/.mooring-hold, leaves a shell
+# in the pane instead.
+set -uo pipefail
+
+: "${HOME:=/home/agent}"
+# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
+. "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+
+name="mooring-${MOORING_SESSION:-agent}"
+hold="$HOME/.mooring-hold"
 delay=5
 
 trap 'echo; exec bash -l' INT
@@ -12,13 +18,12 @@ trap 'echo; exec bash -l' INT
 # With OpenAPPA on, the session runs under clappa, which turns its hooks on.
 # Without clappa it does not start unprotected.
 claude=claude
-[ "${AGENT_APPA:-false}" = true ] && claude="$HOME/.local/bin/clappa"
+module_enabled openappa && claude="$HOME/.local/bin/clappa"
 
 while [ ! -e "$hold" ]; do
   start=$SECONDS
   if [ "$claude" != claude ] && [ ! -x "$claude" ]; then
-    echo "OpenAPPA is on but $claude is missing; see /tmp/agent/appa-install.log."
-    echo "Run: appa plugin install claude-code --revision v$(appa --version | awk '{print $2}')"
+    echo "OpenAPPA is on but $claude is missing; see mooring-status."
   # --continue fails on the first start, when there is no conversation yet.
   elif ! "$claude" --remote-control "$name" --name "$name" --continue; then
     "$claude" --remote-control "$name" --name "$name"
@@ -34,5 +39,5 @@ while [ ! -e "$hold" ]; do
   sleep "$delay"
 done
 
-echo "$hold exists; not restarting Claude. Remove it and run agent-claude."
+echo "$hold exists; not restarting Claude. Remove it and run $0."
 exec bash -l

@@ -1,0 +1,307 @@
+#!/usr/bin/env bash
+# Phase 1, the fetch init container: downloads and verifies the pinned
+# software of every enabled module with a `fetch` section in its module.yaml,
+# in parallel, each under its fetch.timeout (default 300 s).
+#
+#   mooring-fetch                  every enabled module (MOORING_MODULES)
+#   mooring-fetch --module <name>  one module, without the timeout and status
+#                                  (run by the first form)
+#
+# Files land in ~/.local/share/mooring/fetch/<name>/<version>/, complete when
+# `.complete` exists (written last); `current` links to the active version,
+# other versions are deleted, and every fetch.bin entry is linked into
+# ~/.local/bin/. A baked copy in $MOORING_BAKED_DIR/<name>/ (image built with
+# MOORING_BAKE) is used instead of a download.
+#
+# Methods (fetch.method):
+#   sha256        URL and checksum per architecture from
+#                 $MOORING_MODULES_DIR/<name>/fetch.env (URL_AMD64, SHA256_AMD64,
+#                 URL_ARM64, SHA256_ARM64, VERSION), written by install.sh.
+#                 fetch.extract names the file inside a .tar.gz.
+#   gpg-manifest  manifest.json and its signature (fetch.manifest,
+#                 fetch.signature) are verified with key.asc and the primary
+#                 key fingerprint (MOORING_<NAME>_FINGERPRINT, else the file
+#                 `fingerprint` next to key.asc); then the binary (fetch.url,
+#                 fetch.platform) is checked against the manifest's sha256.
+#
+# The version is MOORING_<NAME>_VERSION when fetch.chartVersion is true (else,
+# when that is empty, the file default-version recorded at build time), and
+# the module.yaml `version` otherwise. MOORING_FETCH_MIRROR replaces scheme
+# and host of every URL.
+#
+# Exit 0 when every module ended with a `current` link, else 1.
+set -euo pipefail
+
+: "${HOME:=/home/agent}"
+: "${MOORING_BAKED_DIR:=/opt/mooring/baked}"
+export MOORING_PHASE=fetch MOORING_MODULE=""
+# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
+. "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+
+FETCH_ROOT="$HOME/.local/share/mooring/fetch"
+BIN_DIR="$HOME/.local/bin"
+
+# upper <name>: MOORING_<NAME>_ suffix form, `-` to `_`.
+upper() {
+  local s="${1^^}"
+  printf '%s' "${s//-/_}"
+}
+
+# arch: Docker architecture of this machine, or $TARGETARCH.
+arch() {
+  if [ -n "${TARGETARCH:-}" ]; then
+    printf '%s' "$TARGETARCH"
+    return
+  fi
+  case "$(uname -m)" in
+    x86_64) printf amd64 ;;
+    aarch64 | arm64) printf arm64 ;;
+    *) fail "unsupported machine $(uname -m)" ;;
+  esac
+}
+
+# mirror <url>: the URL with scheme and host from MOORING_FETCH_MIRROR.
+mirror() {
+  local url="$1" rest
+  if [ -z "${MOORING_FETCH_MIRROR:-}" ]; then
+    printf '%s' "$url"
+    return
+  fi
+  rest="${url#*://}"
+  case "$rest" in
+    */*) printf '%s/%s' "${MOORING_FETCH_MIRROR%/}" "${rest#*/}" ;;
+    *) printf '%s' "${MOORING_FETCH_MIRROR%/}" ;;
+  esac
+}
+
+# expand <template> <version> [platform]
+expand() {
+  local s="$1"
+  s="${s//\{version\}/$2}"
+  s="${s//\{platform\}/${3:-}}"
+  printf '%s' "$s"
+}
+
+download() {
+  local url
+  url="$(mirror "$1")"
+  log "download $url"
+  curl -fsSL --retry 3 --connect-timeout 20 -o "$2" "$url" || fail "download of $url failed"
+}
+
+sha256_of() {
+  sha256sum "$1" | awk '{ print $1 }'
+}
+
+# env_value <file> <KEY>: the value of KEY=value in a fetch.env file.
+env_value() {
+  sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d "\"'"
+}
+
+# fetch_sha256 <module> <version> <dir>
+fetch_sha256() {
+  local m="$1" version="$2" dir="$3" pin a url want got extract file bin
+  pin="$MOORING_MODULES_DIR/$m/fetch.env"
+  [ -r "$pin" ] || fail "no $pin; install.sh did not run"
+  [ "$(env_value "$pin" VERSION)" = "$version" ] ||
+    fail "$pin is for version $(env_value "$pin" VERSION), not $version"
+  a="$(upper "$(arch)")"
+  url="$(env_value "$pin" "URL_$a")"
+  want="$(env_value "$pin" "SHA256_$a")"
+  [ -n "$url" ] && [ -n "$want" ] || fail "$pin has no URL_$a or SHA256_$a"
+  file="$dir/.download"
+  download "$url" "$file"
+  got="$(sha256_of "$file")"
+  [ "$got" = "$want" ] || fail "sha256 mismatch for $url: want $want, got $got"
+  extract="$(module_field "$m" fetch.extract)"
+  bin="$(module_field "$m" 'fetch.bin[0]')"
+  if [ -n "$extract" ]; then
+    tar -xzf "$file" -C "$dir" "$extract" || fail "$extract not found in $url"
+  else
+    mv "$file" "$dir/$bin"
+  fi
+  rm -f "$file"
+}
+
+# fetch_gpg_manifest <module> <version> <dir>
+fetch_gpg_manifest() {
+  local m="$1" version="$2" dir="$3" mdir fpr key gnupg status signer
+  local platform sum name url got
+  mdir="$MOORING_MODULES_DIR/$m"
+  key="$mdir/key.asc"
+  [ -r "$key" ] || fail "no $key; install.sh did not run"
+  fpr="$(printenv "MOORING_$(upper "$m")_FINGERPRINT" || true)"
+  [ -n "$fpr" ] || fpr="$(cat "$mdir/fingerprint" 2>/dev/null || true)"
+  [ -n "$fpr" ] || fpr="$(module_field "$m" fetch.fingerprint)"
+  fpr="$(printf '%s' "$fpr" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+  [[ "$fpr" =~ ^[0-9A-F]{40}$ ]] || fail "the signing key fingerprint '$fpr' is not 40 hex digits"
+
+  download "$(expand "$(module_field "$m" fetch.manifest)" "$version")" "$dir/.manifest.json"
+  download "$(expand "$(module_field "$m" fetch.signature)" "$version")" "$dir/.manifest.json.sig"
+
+  gnupg="$(mktemp -d)"
+  status="$gnupg/status"
+  # The temporary keyring holds only the key of the image.
+  GNUPGHOME="$gnupg" gpg --batch --quiet --import "$key" 2>/dev/null ||
+    {
+      rm -rf "$gnupg"
+      fail "cannot import $key"
+    }
+  if ! GNUPGHOME="$gnupg" gpg --batch --status-fd 3 \
+    --verify "$dir/.manifest.json.sig" "$dir/.manifest.json" 3>"$status" 2>/dev/null; then
+    rm -rf "$gnupg"
+    fail "the manifest signature of $m $version does not verify"
+  fi
+  # VALIDSIG <fpr> <date> <ts> <expire> <ver> <res> <pk> <hash> <class> [<primary fpr>]
+  signer="$(awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" { print (NF >= 12 ? $12 : $3) }' "$status" | head -n 1)"
+  rm -rf "$gnupg"
+  [ "$signer" = "$fpr" ] || fail "the manifest of $m $version is signed by '${signer:-nobody}', not $fpr"
+
+  [ "$(jq -r '.version // empty' "$dir/.manifest.json")" = "$version" ] ||
+    fail "the manifest is for version $(jq -r '.version // empty' "$dir/.manifest.json"), not $version"
+  platform="$(A="$(arch)" yq -r '.fetch.platform[strenv(A)] // ""' "$mdir/module.yaml")"
+  [ -n "$platform" ] || fail "no fetch.platform entry for $(arch)"
+  sum="$(jq -r --arg p "$platform" '.platforms[$p].checksum // empty' "$dir/.manifest.json")"
+  name="$(jq -r --arg p "$platform" '.platforms[$p].binary // empty' "$dir/.manifest.json")"
+  [ -n "$sum" ] && [ -n "$name" ] || fail "the manifest has no entry for $platform"
+  [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || fail "unexpected binary name '$name' in the manifest"
+  url="$(expand "$(module_field "$m" fetch.url)" "$version" "$platform")"
+  download "$url" "$dir/$name"
+  got="$(sha256_of "$dir/$name")"
+  [ "$got" = "$sum" ] || fail "sha256 mismatch for $url: want $sum, got $got"
+  mv "$dir/.manifest.json" "$dir/manifest.json"
+  rm -f "$dir/.manifest.json.sig"
+}
+
+# link_bins <module> <dir>: ~/.local/bin/<bin> -> <dir>/<bin>.
+link_bins() {
+  local m="$1" dir="$2" b
+  mkdir -p "$BIN_DIR"
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    [ -x "$dir/$b" ] || fail "$dir/$b is missing or not executable"
+    ln -sfn "$dir/$b" "$BIN_DIR/$b"
+  done < <(module_field "$m" 'fetch.bin[]')
+}
+
+# set_current <module> <target>: atomic replace of the `current` link.
+set_current() {
+  local root="$FETCH_ROOT/$1"
+  ln -sfn "$2" "$root/.current.new"
+  mv -fT "$root/.current.new" "$root/current"
+}
+
+# prune <module> <keep>: deletes every other entry of the module's directory.
+prune() {
+  local root="$FETCH_ROOT/$1" keep="$2" e
+  for e in "$root"/* "$root"/.tmp.*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    case "${e##*/}" in
+      current | "$keep") ;;
+      *)
+        log "delete ${e##*/}"
+        chmod -R u+w "$e" 2>/dev/null || true
+        rm -rf "$e"
+        ;;
+    esac
+  done
+}
+
+# fetch_one <module>: the whole fetch of one module.
+fetch_one() {
+  local m="$1" method version var baked root dir tmp
+  export MOORING_MODULE="$m"
+  root="$FETCH_ROOT/$m"
+  mkdir -p "$root"
+  method="$(module_field "$m" fetch.method)"
+
+  baked="$MOORING_BAKED_DIR/$m"
+  if [ -f "$baked/.complete" ]; then
+    log "using the copy baked into the image ($(cat "$baked/.version" 2>/dev/null || echo unknown version))"
+    set_current "$m" "$baked"
+    link_bins "$m" "$root/current"
+    prune "$m" ""
+    return 0
+  fi
+
+  if [ "$(module_field "$m" fetch.chartVersion)" = true ]; then
+    var="MOORING_$(upper "$m")_VERSION"
+    version="$(printenv "$var" || true)"
+    if [ -z "$version" ]; then
+      version="$(cat "$MOORING_MODULES_DIR/$m/default-version" 2>/dev/null || true)"
+      [ -n "$version" ] || fail "$var is not set and the image records no default version"
+      log "$var is not set; using the version recorded at build time"
+    fi
+  else
+    version="$(module_field "$m" version)"
+  fi
+  [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || fail "invalid version '$version'"
+
+  dir="$root/$version"
+  if [ -f "$dir/.complete" ]; then
+    log "$version is cached"
+  else
+    tmp="$(mktemp -d "$root/.tmp.XXXXXX")"
+    # This process fetches one module; a failure leaves no partial download.
+    trap 'rm -rf "$tmp"' EXIT
+    log "fetching $version ($method)"
+    case "$method" in
+      sha256) fetch_sha256 "$m" "$version" "$tmp" ;;
+      gpg-manifest) fetch_gpg_manifest "$m" "$version" "$tmp" ;;
+      *) fail "unknown fetch.method '$method'" ;;
+    esac
+    while IFS= read -r b; do
+      [ -z "$b" ] || chmod 0755 "$tmp/$b" 2>/dev/null || true
+    done < <(module_field "$m" 'fetch.bin[]')
+    printf '%s\n' "$version" >"$tmp/.version"
+    date -u +%Y-%m-%dT%H:%M:%SZ >"$tmp/.complete"
+    rm -rf "$dir"
+    mv "$tmp" "$dir"
+    trap - EXIT
+    log "$version verified"
+  fi
+  set_current "$m" "$version"
+  link_bins "$m" "$dir"
+  prune "$m" "$version"
+}
+
+if [ "${1:-}" = --module ]; then
+  [ -n "${2:-}" ] || fail "usage: mooring-fetch --module <name>"
+  fetch_one "$2"
+  exit 0
+fi
+[ "$#" -eq 0 ] || fail "usage: mooring-fetch [--module <name>]"
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+umask 022
+declare -A pids=()
+for m in $(enabled_modules); do
+  if [ ! -f "$MOORING_MODULES_DIR/$m/module.yaml" ]; then
+    MOORING_PHASE=fetch status_end "$m" failed 1 "unknown module: no $MOORING_MODULES_DIR/$m/module.yaml"
+    warn "unknown module $m"
+    pids[$m]=""
+    continue
+  fi
+  [ -n "$(module_field "$m" fetch.method)" ] || continue
+  secs="$(module_field "$m" fetch.timeout)"
+  run_step "$m" fetch "${secs:-300}" "$self" --module "$m" &
+  pids[$m]=$!
+done
+
+failed=0
+for m in "${!pids[@]}"; do
+  rc=1
+  if [ -n "${pids[$m]}" ]; then
+    rc=0
+    wait "${pids[$m]}" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ] || [ ! -e "$FETCH_ROOT/$m/current/.complete" ]; then
+    warn "$m failed"
+    failed=$((failed + 1))
+  fi
+done
+if [ "$failed" -gt 0 ]; then
+  warn "$failed module(s) failed; the pod stays in Init"
+  exit 1
+fi
+log "done"

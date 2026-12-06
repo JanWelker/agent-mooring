@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Starts the harness session "main", unless it runs already: in Rex when the
+# rex module is enabled and `rex version` works, in tmux otherwise or when
+# Rex fails. The pane command is the harness module's session.sh. Called by
+# mooring-entrypoint (in the background) and by mooring-shell at every login,
+# which restarts a session that has ended.
+#
+#   mooring-session          start the session if needed
+#   mooring-session --stop   stop Rex and tmux (the pod's preStop hook);
+#                            errors are ignored, done within 20 s
+#
+# Before starting it waits up to $MOORING_SESSION_WAIT seconds (default 120)
+# while the repos module's clone is running, so the session can start in the
+# single cloned repository; otherwise it starts in $HOME.
+set -euo pipefail
+
+: "${HOME:=/home/agent}"
+: "${MOORING_SESSION_WAIT:=120}"
+export MOORING_PHASE=session MOORING_MODULE=""
+# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
+. "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+
+# The env file holds XDG_RUNTIME_DIR (where Rex and Claude Code keep their
+# sockets) and what the modules' configure.sh added; the session inherits it.
+if [ -r "$MOORING_ENV_FILE" ]; then
+  # shellcheck source=/dev/null
+  . "$MOORING_ENV_FILE"
+fi
+
+rex_usable() {
+  module_enabled rex && rex version >/dev/null 2>&1
+}
+
+if [ "${1:-}" = --stop ]; then
+  if module_enabled rex && command -v rex >/dev/null 2>&1; then
+    timeout -k 2 10 rex --autostart=false server stop >/dev/null 2>&1 || true
+  fi
+  timeout -k 2 5 tmux kill-server >/dev/null 2>&1 || true
+  exit 0
+fi
+[ "$#" -eq 0 ] || fail "usage: mooring-session [--stop]"
+
+harness="$(harness_module || true)"
+if [ -z "$harness" ]; then
+  exit 0
+fi
+export MOORING_MODULE="$harness"
+pane="$MOORING_MODULES_DIR/$harness/session.sh"
+[ -x "$pane" ] || fail "$pane is missing or not executable"
+
+running() {
+  tmux has-session -t main 2>/dev/null && return 0
+  rex_usable && rex --autostart=false session inspect main >/dev/null 2>&1 && return 0
+  return 1
+}
+
+# One starter at a time: the entrypoint's and a login's could overlap.
+lock="$MOORING_RUN_DIR/session.lock"
+mkdir -p "$MOORING_RUN_DIR"
+tries=0
+while ! mkdir "$lock" 2>/dev/null; do
+  holder="$(cat "$lock/pid" 2>/dev/null || true)"
+  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+    rm -rf "$lock"
+    continue
+  fi
+  tries=$((tries + 1))
+  if [ "$tries" -eq 1 ]; then
+    log "another mooring-session is starting the session; waiting"
+  fi
+  [ "$tries" -lt $((MOORING_SESSION_WAIT + 30)) ] || fail "the session lock $lock is held by ${holder:-?}"
+  sleep 1
+done
+echo "$$" >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+
+if running; then
+  exit 0
+fi
+
+# Wait while the repository clones run (status written by phase 3).
+if module_enabled repos; then
+  waited=0
+  repos_status="$MOORING_STATUS_DIR/repos.json"
+  while [ "$waited" -lt "$MOORING_SESSION_WAIT" ]; do
+    state="$(jq -r '.state // empty' "$repos_status" 2>/dev/null || true)"
+    if [ -n "$state" ] && [ "$state" != running ]; then
+      break
+    fi
+    [ "$waited" -gt 0 ] || log "waiting for the repository clones (at most ${MOORING_SESSION_WAIT}s)"
+    sleep 1
+    waited=$((waited + 1))
+  done
+fi
+
+# One repository, cloned: start in it. Otherwise $HOME.
+workdir="$HOME"
+mapfile -t repos < <(repo_entries)
+if [ "${#repos[@]}" -eq 1 ]; then
+  dir="${repos[0]#*$'\t'}"
+  [ ! -d "$dir/.git" ] || workdir="$dir"
+fi
+
+# Sessions are not restored after a restart: a restored pane would hold a
+# shell, not session.sh.
+if rex_usable; then
+  if rex server start --restore=false >/dev/null &&
+    {
+      rex session inspect main >/dev/null 2>&1 ||
+        rex new main --cwd "$workdir" -- "$pane" >/dev/null
+    }; then
+    log "session main runs in Rex ($workdir)"
+    exit 0
+  fi
+  warn "Rex failed; starting the session in tmux"
+fi
+if tmux has-session -t main 2>/dev/null; then
+  exit 0
+fi
+tmux new-session -d -s main -c "$workdir" "$pane"
+log "session main runs in tmux ($workdir)"

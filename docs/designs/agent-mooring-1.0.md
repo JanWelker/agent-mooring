@@ -1585,9 +1585,12 @@ inline plugin directories work in a real Claude Code session, and
         (Remote Control name `mooring-<session>`, renamed on purpose from
         `claude-<session>`; hold file `~/.mooring-hold`; backoff;
         `clappa` launcher when `openappa` is enabled).
+    *   `statusline.sh`: Claude Code's status line (model, context,
+        session and week limits, cost), the managed-settings default
+        `statusLine` set by the chart's fragment; it needs only `jq`.
     *   `test.sh`: in the `test` image, checks the link, the plugin
-        directory list, trust entries and `claude doctor` on the managed
-        settings.
+        directory list, trust entries, the status line output and `claude
+        doctor` on the managed settings.
 
 #### 35. `modules/egm/` (Create): `module.yaml`, `install.sh`, `test.sh`, `README.md`
 
@@ -1672,7 +1675,10 @@ inline plugin directories work in a real Claude Code session, and
     --autostart=false skill setup --agent claude`, which writes the skill
     `~/.claude/skills/rex/` and a `SessionStart` hook into
     `~/.claude/settings.json` (offline and safe to repeat; measured with
-    Rex 1.0.1), and adds `/rex/` to the skills clone's `.git/info/exclude`
+    Rex 1.0.1). It passes `--session-naming` on the first setup in a
+    `HOME` (when `rex skill status --json` reports the Claude skill as
+    `missing`) and omits it afterwards, so the installed choice is kept.
+    It adds `/rex/` to the skills clone's `.git/info/exclude`
     when `skills` is enabled. With `claude-code` disabled, or the binary
     not fetched, it logs that and does nothing. `test.sh` (in the `test`
     image): `rex version`, then `mooring-session` creates and `--stop`

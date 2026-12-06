@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Prints the token of a module, read from the Secret the chart mounts at
+# $MOORING_TOKEN_DIR/<module>/token, with all whitespace removed. The kubelet
+# refreshes the file when the Secret changes, so every call sees the current
+# token and a rotation needs no restart.
+#
+# Usage: mooring-token <module>
+# Exit 0 with the token on stdout; exit 1 with `no token for <module>` on
+# stderr and nothing on stdout when the file is missing, empty or blank;
+# exit 2 on a usage error.
+set -euo pipefail
+
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+  echo "usage: mooring-token <module>" >&2
+  exit 2
+fi
+file="${MOORING_TOKEN_DIR:-/var/run/secrets/mooring}/$1/token"
+token=""
+if [ -r "$file" ]; then
+  token="$(tr -d '[:space:]' <"$file")"
+fi
+if [ -z "$token" ]; then
+  echo "no token for $1" >&2
+  exit 1
+fi
+printf '%s\n' "$token"

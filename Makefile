@@ -27,19 +27,6 @@ CRDS_CATALOG_REF ?= main
 MERMAID_CLI_VERSION ?= latest
 CRDS_SCHEMA := https://raw.githubusercontent.com/datreeio/CRDs-catalog/$(CRDS_CATALOG_REF)/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 
-# 0.x scripts that are not linted, because they predate the shfmt and
-# shellcheck settings. Removed with the 0.x scripts in PR 4.
-LINT_EXCLUDE := \
-	rootfs/etc/profile.d/agent-env.sh \
-	rootfs/usr/local/bin/agent-claude \
-	rootfs/usr/local/bin/agent-multiplexer \
-	rootfs/usr/local/bin/agent-rex-install \
-	rootfs/usr/local/bin/agent-session \
-	rootfs/usr/local/bin/agent-session-start \
-	rootfs/usr/local/bin/agent-shell \
-	rootfs/usr/local/bin/agent-token \
-	rootfs/usr/local/bin/entrypoint.sh
-
 .PHONY: all lint unit modules chart go image e2e docs release-dry-run
 
 all: lint unit modules chart go
@@ -50,7 +37,6 @@ lint:
 	@mapfile -t files < <(
 	  git ls-files --cached --others --exclude-standard | while IFS= read -r f; do
 	    [ -f "$$f" ] || continue
-	    case " $(LINT_EXCLUDE) " in *" $$f "*) continue ;; esac
 	    case "$$f" in
 	      *.sh | *.bash | *.bats) echo "$$f" ;;
 	      *.md | *.yaml | *.yml | *.json | *.toml) ;;
