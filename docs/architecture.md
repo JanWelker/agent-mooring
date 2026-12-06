@@ -91,6 +91,9 @@ sshd allows user `agent` with public keys only. Its `ForceCommand` is
 - A login with a command runs that command. `scp`, `rsync` and `sftp` work.
 
 The probes check one thing: that sshd accepts a TCP connection on its port.
+The `tls` sidecar's liveness probe runs `/tls-proxy probe`, which completes a
+TLS handshake on loopback. It fails when every connection slot is taken, and
+the sidecar restarts.
 
 ## Start-up phases
 

@@ -5,6 +5,9 @@
 // the certificate they started with. At most TLS_MAX_CONNECTIONS connections
 // are served at once and the rest are closed on accept: the listener is public
 // and a handshake costs memory before anyone has authenticated.
+//
+// `tls-proxy probe` is the liveness check: it completes a TLS handshake with
+// the proxy on loopback and fails when the proxy has no free slot.
 package main
 
 import (
@@ -29,6 +32,12 @@ func main() {
 	certFile := env("TLS_CERT", "/tls/tls.crt")
 	keyFile := env("TLS_KEY", "/tls/tls.key")
 	port := env("TLS_PORT", "2222")
+	if len(os.Args) == 2 && os.Args[1] == "probe" {
+		if err := probe("127.0.0.1:" + port); err != nil {
+			log.Fatalf("probe: %v", err)
+		}
+		return
+	}
 	target := env("SSHD_ADDRESS", "127.0.0.1:2223")
 	interval, err := strconv.Atoi(env("TLS_RELOAD_INTERVAL", "60"))
 	if err != nil || interval < 1 {
@@ -62,6 +71,21 @@ func main() {
 	}()
 
 	serve(ln, target, limit)
+}
+
+// probe completes a TLS handshake with the proxy at addr. A connection over
+// the limit is closed before the handshake, so a proxy with every slot taken
+// fails the probe. The certificate is not checked: this is about liveness.
+func probe(addr string) error {
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	c, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+	})
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }
 
 func env(name, fallback string) string {
@@ -98,9 +122,15 @@ func serve(ln net.Listener, target string, limit int) {
 	}
 }
 
+// closeGrace is how long the other side gets once one direction has ended.
+const closeGrace = 5 * time.Second
+
 // forward completes the handshake, then copies both ways and passes a
-// half-close on, as ssh expects. A probe or a failed handshake never reaches
-// sshd.
+// half-close on, as ssh expects. A TCP probe or a failed handshake never
+// reaches sshd. There is no idle timeout: sshd's ClientAlive ends a dead
+// session. Once one direction has ended, both connections get closeGrace to
+// finish, so a client that stays silent after sshd closed cannot hold its
+// slot.
 func forward(c net.Conn, target string) {
 	defer c.Close()
 	if t, ok := c.(*tls.Conn); ok {
@@ -117,21 +147,24 @@ func forward(c net.Conn, target string) {
 	}
 	defer b.Close()
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	done := make(chan struct{}, 2)
 	go func() {
-		defer wg.Done()
 		_, _ = io.Copy(b, c)
 		_ = b.(*net.TCPConn).CloseWrite()
+		done <- struct{}{}
 	}()
 	go func() {
-		defer wg.Done()
 		_, _ = io.Copy(c, b)
 		if t, ok := c.(*tls.Conn); ok {
 			_ = t.CloseWrite()
 		}
+		done <- struct{}{}
 	}()
-	wg.Wait()
+	<-done
+	deadline := time.Now().Add(closeGrace)
+	_ = c.SetDeadline(deadline)
+	_ = b.SetDeadline(deadline)
+	<-done
 }
 
 type certStore struct {

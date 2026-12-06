@@ -10,6 +10,7 @@
 #   authorized_keys source missing               warning; sshd still starts
 #   env file                                     exports with quoting; no HOME, tokens or MOORING_PHASE; mode 0600
 #   MOORING_SSHD_LISTEN                          host and port in sshd_config; a value without a port: exit 1
+#   source penalties                             loopback exempt on any listen address, nothing else
 #   stale ready marker                           removed before the modules run
 #   commands planted in ~/.local/bin, first on PATH  none runs; the env file's PATH is the system PATH
 # State version:
@@ -143,6 +144,15 @@ wait_for_log() {
   MOORING_SSHD_LISTEN=2223 run "$entry"
   [ "$status" -eq 1 ]
   [[ "$output" == *"must be host:port"* ]]
+}
+
+@test "loopback is exempt from source penalties, and only loopback" {
+  for listen in 127.0.0.1:2223 0.0.0.0:2222; do
+    MOORING_SSHD_LISTEN=$listen run "$entry"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^PerSourcePenalt' "$MOORING_RUN_DIR/sshd_config")" -eq 1 ]
+    grep -qx 'PerSourcePenaltyExemptList 127.0.0.1/32,::1/128' "$MOORING_RUN_DIR/sshd_config"
+  done
 }
 
 @test "a stale ready marker is removed before the modules run" {

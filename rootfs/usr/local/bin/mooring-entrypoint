@@ -141,6 +141,9 @@ PermitTunnel no
 PrintMotd no
 ClientAliveInterval 30
 ClientAliveCountMax 4
+# Loopback is never a remote client: it is the tls sidecar (every gateway
+# client), kubectl port-forward and the probes. A penalty on it locks out all.
+PerSourcePenaltyExemptList 127.0.0.1/32,::1/128
 AcceptEnv LANG LC_* COLORTERM
 Subsystem sftp /usr/lib/ssh/sftp-server
 ForceCommand /usr/local/bin/mooring-shell
