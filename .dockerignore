@@ -1,0 +1,7 @@
+.git
+docs/
+tests/
+examples/
+chart/
+scripts/
+**/*.md
