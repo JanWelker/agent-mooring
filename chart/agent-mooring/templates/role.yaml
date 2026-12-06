@@ -1,9 +1,12 @@
 {{- if and .Values.rbac.create (ne .Values.rbac.access "none") }}
-{{- $verbs := list "get" "list" "watch" }}
+{{- $read := list "get" "list" "watch" }}
+{{- $verbs := $read }}
 {{- if eq .Values.rbac.access "write" }}
-{{- $verbs = concat $verbs (list "create" "update" "patch" "delete") }}
+{{- $verbs = concat $read (list "create" "update" "patch" "delete") }}
 {{- end }}
-# Namespaced only, and never Secrets.
+# Namespaced only, and never Secrets. Even with write, NetworkPolicies,
+# routes and ServiceAccounts stay read-only: changing them would lift the
+# pod's network policy or publish a route on a shared Gateway.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -12,7 +15,7 @@ metadata:
     {{- include "mooring.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: [pods, pods/log, services, endpoints, configmaps, events, persistentvolumeclaims, serviceaccounts]
+    resources: [pods, pods/log, services, endpoints, configmaps, events, persistentvolumeclaims]
     verbs: {{ toJson $verbs }}
   - apiGroups: [apps]
     resources: [deployments, statefulsets, daemonsets, replicasets]
@@ -21,11 +24,17 @@ rules:
     resources: [jobs, cronjobs]
     verbs: {{ toJson $verbs }}
   - apiGroups: [networking.k8s.io]
-    resources: [ingresses, networkpolicies]
+    resources: [ingresses]
     verbs: {{ toJson $verbs }}
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: {{ toJson $read }}
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: {{ toJson $read }}
   - apiGroups: [gateway.networking.k8s.io]
     resources: [httproutes, tlsroutes]
-    verbs: {{ toJson $verbs }}
+    verbs: {{ toJson $read }}
   {{- if eq .Values.rbac.access "write" }}
   - apiGroups: [""]
     resources: [pods/exec, pods/portforward]

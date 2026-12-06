@@ -185,7 +185,7 @@ jobs:
           version: ${{ env.HELM_VERSION }}
       - name: Install kind and kubectl
         # kubectl is checked against the .sha256 file Kubernetes publishes
-        # next to the binary. The runner image provides docker, jq, gpg,
+        # next to the binary. The runner image provides docker, jq, yq, gpg,
         # openssl and the ssh client the test also calls.
         env:
           GH_TOKEN: ${{ github.token }}

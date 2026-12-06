@@ -188,10 +188,23 @@ ssh_tls() {
     "agent@$GW_HOST" "$@"
 }
 
-# install <session> <values file>: helm upgrade --install, no wait.
+# install <session> <values file> [helm flags...]: helm upgrade --install,
+# no wait.
 install() {
   step "helm upgrade --install $1"
-  helm upgrade --install "$1" "$chart" -n "$NS" -f "$2" --timeout 5m
+  helm upgrade --install "$1" "$chart" -n "$NS" -f "$2" --timeout 5m "${@:3}"
+}
+
+# install_extra_key <session> <values file>: install with the e2e-extra-key
+# post-renderer (tests/e2e/extra-key), which gives the fetch init container
+# MOORING_CLAUDE_CODE_EXTRA_KEY from ConfigMap fake-downloads-key. The chart
+# refuses MOORING_ names in extraEnv, so the test hook cannot come from values.
+install_extra_key() {
+  mkdir -p "$work/helm-plugins"
+  rm -rf "$work/helm-plugins/e2e-extra-key"
+  cp -R "$here/extra-key" "$work/helm-plugins/e2e-extra-key"
+  HELM_PLUGINS="$work/helm-plugins" install "$1" "$2" \
+    --post-renderer e2e-extra-key --post-renderer-args fake-downloads-key --post-renderer-args key.asc
 }
 
 # values_common <session>: the values every install shares.
@@ -291,14 +304,6 @@ fetch:
 extraEgress:
   - host: fake-downloads.$NS.svc.cluster.local
     ports: [8080]
-# mooring-fetch imports this key beside Anthropic's; the signature must
-# still come from signingKeyFingerprint.
-extraEnv:
-  - name: MOORING_CLAUDE_CODE_EXTRA_KEY
-    valueFrom:
-      configMapKeyRef:
-        name: fake-downloads-key
-        key: key.asc
 modules:
   claude-code:
     enabled: true
@@ -308,7 +313,7 @@ YAML
   }
 
   values_claude "$V1" >"$work/values-$s.yaml"
-  install "$s" "$work/values-$s.yaml"
+  install_extra_key "$s" "$work/values-$s.yaml"
   wait_ready "$pod" 420
 
   step "the fetch init container downloaded from the mirror and verified $V1"
@@ -353,7 +358,7 @@ YAML
   k rollout restart deploy/fake-downloads
   k rollout status deploy/fake-downloads --timeout=180s
   values_claude "$V2" >"$work/values-$s.yaml"
-  install "$s" "$work/values-$s.yaml"
+  install_extra_key "$s" "$work/values-$s.yaml"
 
   step "waiting for the new pod's fetch init container to fail (at most 300 s)"
   deadline=$((SECONDS + 300))
@@ -579,7 +584,7 @@ run_check() {
 
 preflight() {
   local t missing=()
-  for t in docker kind kubectl helm jq openssl ssh ssh-keygen gpg gpgconf sha256sum timeout; do
+  for t in docker kind kubectl helm jq yq openssl ssh ssh-keygen gpg gpgconf sha256sum timeout; do
     command -v "$t" >/dev/null || missing+=("$t")
   done
   if [ "${#missing[@]}" -gt 0 ]; then

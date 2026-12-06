@@ -1,0 +1,13 @@
+# A Helm post-renderer plugin for the end-to-end test only. It adds
+# MOORING_CLAUDE_CODE_EXTRA_KEY, from a ConfigMap, to the fetch init
+# container. The chart refuses MOORING_ names in extraEnv, so a test hook of
+# the image cannot be set through values; kind.sh puts this directory on
+# HELM_PLUGINS for the install that needs the hook.
+apiVersion: v1
+type: postrenderer/v1
+name: e2e-extra-key
+version: 0.1.0
+runtime: subprocess
+runtimeConfig:
+  platformCommand:
+    - command: ${HELM_PLUGIN_DIR}/render.sh

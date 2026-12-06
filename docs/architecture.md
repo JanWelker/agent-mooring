@@ -41,12 +41,12 @@ flowchart LR
   cfg[/"ConfigMap<br/>/etc/mooring"/]
   sec[/"Secrets<br/>/var/run/secrets/mooring/MODULE"/]
   fetch --> pvc
+  fetch --> tmp
   bg --> pvc
   bg --> tmp
   agent --> pvc
   agent --> tmp
   agent --> run
-  cfg -.-> fetch
   cfg -.-> bg
   cfg -.-> agent
   sec -.-> bg
@@ -54,7 +54,8 @@ flowchart LR
   tls -- "TCP" --> agent
 ```
 
-`fetch`, `background` and `agent` mount the same volumes:
+`background` and `agent` mount the same volumes; `fetch` mounts only
+`/home/agent` and `/tmp`:
 
 | Mount | Source | Holds |
 | --- | --- | --- |
@@ -65,7 +66,10 @@ flowchart LR
 | `/etc/claude-code` | ConfigMap, read-only | Claude Code's managed settings, when a module contributes any |
 | `/var/run/secrets/mooring/<module>/` | Secret, read-only | The module's token, as the file `token` |
 
-The `tls` container mounts only the certificate Secret at `/tls`.
+The `tls` container mounts only the certificate Secret at `/tls`. With
+`rbac.access` not `none`, the `agent` container also gets the projected
+ServiceAccount token at `/var/run/secrets/kubernetes.io/serviceaccount`; no
+other container has it.
 
 ### How SSH reaches sshd
 
