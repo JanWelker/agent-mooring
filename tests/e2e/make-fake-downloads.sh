@@ -128,8 +128,10 @@ generate() {
       stub "$version" >"$out/files/${version}_${p}_claude"
     done
     manifest "$version" "$out/files" >"$out/files/${version}_manifest.json"
+    # Armoured: the files travel in a ConfigMap's text data, which would
+    # corrupt a binary signature.
     GNUPGHOME="$gnupg" gpg --batch --yes --quiet --pinentry-mode loopback --passphrase '' \
-      --local-user "$fpr" --detach-sign \
+      --local-user "$fpr" --armor --detach-sign \
       --output "$out/files/${version}_manifest.json.sig" "$out/files/${version}_manifest.json"
   done
 
