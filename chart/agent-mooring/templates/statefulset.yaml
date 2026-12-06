@@ -85,6 +85,8 @@ spec:
               value: {{ .Values.multiplexer | quote }}
             - name: AGENT_SSH_DOMAIN
               value: {{ .Values.ssh.domain | quote }}
+            - name: AGENT_EGM
+              value: {{ .Values.egm.enabled | quote }}
             {{- if .Values.argocd.enabled }}
             - name: ARGOCD_SERVER
               value: {{ printf "%s:443" .Values.argocd.server | quote }}

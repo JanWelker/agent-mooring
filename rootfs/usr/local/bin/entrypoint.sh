@@ -267,6 +267,41 @@ elif [ -x "$CLAPPA" ]; then
     || log "could not remove OpenAPPA's Claude Code registration"
 fi
 
+# 3d. The Elephant-Goldfish Model plugin (https://egm.dev), at the release the
+# image pins. A marketplace cannot change its ref in place, so a new version
+# removes the marketplace, which uninstalls the plugin, and adds it again.
+# ~/.claude/agent-egm records the version the chart installed, so turning it
+# off removes only what the chart added; a hand-added egm stays.
+EGM_MARKER="$HOME/.claude/agent-egm"
+EGM_SOURCE=google/elephant-goldfish-model
+egm_installed() {
+  claude plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "egm@egm")' >/dev/null
+}
+if [ "${AGENT_EGM:-false}" = true ] && [ -n "${AGENT_EGM_VERSION:-}" ]; then
+  want="v$AGENT_EGM_VERSION"
+  if [ "$(cat "$EGM_MARKER" 2>/dev/null || true)" != "$want" ] || ! egm_installed; then
+    log "installing the EGM plugin $want"
+    mkdir -p "$HOME/.claude"
+    timeout 60 claude plugin marketplace remove egm >/dev/null 2>&1 || true
+    if timeout 180 claude plugin marketplace add "$EGM_SOURCE#$want" \
+        > "$RUNTIME_DIR/egm-install.log" 2>&1 \
+      && timeout 180 claude plugin install egm@egm >> "$RUNTIME_DIR/egm-install.log" 2>&1; then
+      echo "$want" > "$EGM_MARKER"
+      log "EGM plugin $want installed"
+    else
+      rm -f "$EGM_MARKER"
+      log "EGM plugin install failed; see $RUNTIME_DIR/egm-install.log"
+    fi
+  fi
+elif [ -f "$EGM_MARKER" ]; then
+  log "removing the EGM plugin"
+  if timeout 60 claude plugin marketplace remove egm >/dev/null 2>&1; then
+    rm -f "$EGM_MARKER"
+  else
+    log "could not remove the EGM plugin"
+  fi
+fi
+
 # 4. The long-running Claude session, in Rex when it is asked for and
 # installs; a failed download falls back to tmux for this start.
 if [ "${AGENT_MULTIPLEXER:-tmux}" = rex ]; then
