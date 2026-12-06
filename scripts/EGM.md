@@ -14,7 +14,7 @@ Each is bash with `set -euo pipefail` and documents its usage in its header.
 | `check-modules.sh [--docs]` | `make modules` | Checks every `modules/<name>/` against contracts C2 and C4; `--docs` rewrites the tables in `tools/README.md` and `docs/modules.md` [check-modules.sh] |
 | `check-licenses.sh <image>` | `make image` | Fails on an SBOM license outside `licenses-allowed.txt` and on `/opt/mooring/baked` in the image [check-licenses.sh] |
 | `licenses-allowed.txt` | `check-licenses.sh` | SPDX identifiers allowed in the image, one per line |
-| `release/next-version.sh push\|schedule` | release workflow | Version to release or `skip` [release/next-version.sh] |
+| `release/next-version.sh push\|schedule` | release workflow | Version to release or `skip`; the last release is the highest tag whose image `cosign verify` accepts [release/next-version.sh] |
 | `release/cve-improved.sh <image> <last>` | release workflow, weekly | Whether a rebuild has fewer fixable HIGH and CRITICAL findings [release/cve-improved.sh] |
 | `release/package-diff.sh <image> <last>` | release workflow | Package changes between SBOMs, for the notes [release/package-diff.sh] |
 | `release/open-issue.sh <url> <trigger> <jobs>` | release workflow | Opens or updates the "Release failed" issue [release/open-issue.sh] |

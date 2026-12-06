@@ -55,6 +55,7 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+      packages: read
     outputs:
       version: ${{ steps.next.outputs.version }}
       last: ${{ steps.next.outputs.last }}
@@ -76,6 +77,17 @@ jobs:
           want="$(gh api "repos/orhun/git-cliff/releases/tags/$GIT_CLIFF_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
           echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
           tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/$asset" "git-cliff-${v}/git-cliff"
+      # next-version.sh counts a tag as a release only when cosign verifies
+      # the image of that tag, and looks for existing image tags.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
       - id: next
         env:
           EVENT: ${{ github.event_name }}
@@ -91,12 +103,6 @@ jobs:
         with:
           ref: ${{ steps.next.outputs.last }}
           path: rebuild
-      - if: github.event_name == 'schedule' && steps.next.outputs.version != 'skip'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: github.event_name == 'schedule' && steps.next.outputs.version != 'skip'
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
       - id: cve
         if: github.event_name == 'schedule' && steps.next.outputs.version != 'skip'
         env:
