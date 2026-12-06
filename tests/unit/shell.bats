@@ -11,6 +11,7 @@
 #   rex enabled, no session in Rex               no hint
 #   mooring-session fails                        message on stderr, login shell still opens
 #   nothing failed                               nothing printed by mooring-status
+#   PATH                                         the env file's, then ~/.local/bin
 
 load helpers
 
@@ -26,6 +27,12 @@ setup() {
   [ "$status" -eq 0 ]
   [ "$output" = $'hi\nthere' ]
   [ "$(call_count mooring-session)" -eq 0 ]
+}
+
+@test "~/.local/bin comes after the env file's PATH" {
+  printf "export PATH='%s'\n" "$MOORING_SYSTEM_PATH" >"$MOORING_RUN_DIR/env"
+  PATH="$HOME/.local/bin:$PATH" SSH_ORIGINAL_COMMAND='echo "$PATH"' run "$msh" </dev/null
+  [ "$output" = "$MOORING_SYSTEM_PATH:$HOME/.local/bin" ]
 }
 
 @test "the exit status of a command is passed on" {

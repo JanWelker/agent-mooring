@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # shellcheck disable=SC2016 # jq programs and literal dollar signs
 # Image test, run in the `test` image (Claude Code baked in) as uid 1000,
 # read-only root, no network: phase 1 from the baked copy, then

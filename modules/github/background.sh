@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 3. Sets git's user.name and user.email from `gh api user` (the
 # noreply address) when user.email is not set yet.
 set -euo pipefail

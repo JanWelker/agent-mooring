@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 1, the fetch init container: downloads and verifies the pinned
 # software of every enabled module with a `fetch` section in its module.yaml,
 # in parallel, each under its fetch.timeout (default 300 s).
@@ -12,6 +12,12 @@
 # other versions are deleted, and every fetch.bin entry is linked into
 # ~/.local/bin/. A baked copy in $MOORING_BAKED_DIR/<name>/ (image built with
 # MOORING_BAKE) is used instead of a download.
+#
+# The home volume is writable by the agent, so a complete version directory
+# is checked again on every start, offline, against what the image pins: the
+# kept archive (sha256) or the kept manifest and its signature (gpg-manifest)
+# must verify and the binary must match them. A directory that does not is
+# deleted and fetched again.
 #
 # Methods (fetch.method):
 #   sha256        URL and checksum per architecture from
@@ -103,17 +109,28 @@ env_value() {
   sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d "\"'"
 }
 
-# fetch_sha256 <module> <version> <dir>
-fetch_sha256() {
-  local m="$1" version="$2" dir="$3" pin a url want got extract file bin
+# sha256_pin <module> <version>: "<url> <sha256>" of this architecture from
+# the fetch.env install.sh wrote into the read-only image.
+sha256_pin() {
+  local m="$1" version="$2" pin a url want
   pin="$MOORING_MODULES_DIR/$m/fetch.env"
   [ -r "$pin" ] || fail "no $pin; install.sh did not run"
   [ "$(env_value "$pin" VERSION)" = "$version" ] ||
     fail "$pin is for version $(env_value "$pin" VERSION), not $version"
-  a="$(upper "$(arch)")"
+  a="$(upper "$(arch)")" || exit 1
   url="$(env_value "$pin" "URL_$a")"
   want="$(env_value "$pin" "SHA256_$a")"
   [ -n "$url" ] && [ -n "$want" ] || fail "$pin has no URL_$a or SHA256_$a"
+  printf '%s %s\n' "$url" "$want"
+}
+
+# fetch_sha256 <module> <version> <dir>: with fetch.extract, the archive is
+# kept as <dir>/.archive, so verify_sha256 can check the binary again on
+# every start.
+fetch_sha256() {
+  local m="$1" version="$2" dir="$3" pin url want got extract file bin
+  pin="$(sha256_pin "$m" "$version")" || exit 1
+  read -r url want <<<"$pin"
   file="$dir/.download"
   download "$url" "$file"
   got="$(sha256_of "$file")"
@@ -122,33 +139,64 @@ fetch_sha256() {
   bin="$(module_field "$m" 'fetch.bin[0]')"
   if [ -n "$extract" ]; then
     tar -xzf "$file" -C "$dir" "$extract" || fail "$extract not found in $url"
+    mv "$file" "$dir/.archive"
   else
     mv "$file" "$dir/$bin"
   fi
-  rm -f "$file"
 }
 
-# fetch_gpg_manifest <module> <version> <dir>
-fetch_gpg_manifest() {
-  local m="$1" version="$2" dir="$3" mdir fpr key gnupg status signer
-  local platform sum name url got extra
-  mdir="$MOORING_MODULES_DIR/$m"
-  key="$mdir/key.asc"
-  [ -r "$key" ] || fail "no $key; install.sh did not run"
+# verify_sha256 <module> <version> <dir>: a fetched directory still holds
+# what fetch_sha256 verified: the archive (or, without fetch.extract, the
+# binary) matches fetch.env, and the binary is the archive's file.
+verify_sha256() {
+  local m="$1" version="$2" dir="$3" pin url want got extract bin
+  pin="$(sha256_pin "$m" "$version")" || exit 1
+  read -r url want <<<"$pin"
+  extract="$(module_field "$m" fetch.extract)"
+  bin="$(module_field "$m" 'fetch.bin[0]')"
+  regular_file "$dir/$bin"
+  if [ -n "$extract" ]; then
+    regular_file "$dir/.archive"
+    got="$(sha256_of "$dir/.archive")"
+    [ "$got" = "$want" ] || fail "the archive's sha256 $got is not $want"
+    want="$(tar -xzOf "$dir/.archive" "$extract" | sha256sum | awk '{ print $1 }')" ||
+      fail "$extract not found in the archive"
+  fi
+  got="$(sha256_of "$dir/$bin")"
+  [ "$got" = "$want" ] || fail "the sha256 of $bin, $got, is not $want"
+}
+
+# regular_file <path>: fails unless <path> is a regular file, not a link.
+regular_file() {
+  [ -f "$1" ] && [ ! -L "$1" ] || fail "${1##*/} is missing or not a regular file"
+}
+
+# pinned_fingerprint <module>: the primary key fingerprint the manifest must
+# be signed with: MOORING_<NAME>_FINGERPRINT, else the image's `fingerprint`
+# file, else fetch.fingerprint.
+pinned_fingerprint() {
+  local m="$1" fpr extra
   fpr="$(printenv "MOORING_$(upper "$m")_FINGERPRINT" || true)"
   extra="$(printenv "MOORING_$(upper "$m")_EXTRA_KEY" || true)"
   if [ -n "$extra" ] && [ -z "$fpr" ]; then
     fail "MOORING_$(upper "$m")_EXTRA_KEY is set without MOORING_$(upper "$m")_FINGERPRINT"
   fi
-  [ -n "$fpr" ] || fpr="$(cat "$mdir/fingerprint" 2>/dev/null || true)"
+  [ -n "$fpr" ] || fpr="$(cat "$MOORING_MODULES_DIR/$m/fingerprint" 2>/dev/null || true)"
   [ -n "$fpr" ] || fpr="$(module_field "$m" fetch.fingerprint)"
   fpr="$(printf '%s' "$fpr" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
   [[ "$fpr" =~ ^[0-9A-F]{40}$ ]] || fail "the signing key fingerprint '$fpr' is not 40 hex digits"
+  printf '%s\n' "$fpr"
+}
 
-  download "$(expand "$(module_field "$m" fetch.manifest)" "$version")" "$dir/.manifest.json"
-  download "$(expand "$(module_field "$m" fetch.signature)" "$version")" "$dir/.manifest.json.sig"
-
-  gnupg="$(mktemp -d)"
+# verify_manifest <module> <version> <fpr> <manifest> <signature>: the
+# signature verifies with key.asc of the image (and MOORING_<NAME>_EXTRA_KEY)
+# and comes from <fpr>, and the manifest is for <version>.
+verify_manifest() {
+  local m="$1" version="$2" fpr="$3" manifest="$4" sig="$5" key gnupg status signer extra
+  key="$MOORING_MODULES_DIR/$m/key.asc"
+  [ -r "$key" ] || fail "no $key; install.sh did not run"
+  extra="$(printenv "MOORING_$(upper "$m")_EXTRA_KEY" || true)"
+  gnupg="$(mktemp -d)" || fail "cannot create a temporary keyring"
   status="$gnupg/status"
   # The temporary keyring holds the key of the image, and the extra key when
   # one is given; VALIDSIG below decides which one counts.
@@ -166,7 +214,7 @@ fetch_gpg_manifest() {
       }
   fi
   if ! GNUPGHOME="$gnupg" gpg --batch --status-fd 3 \
-    --verify "$dir/.manifest.json.sig" "$dir/.manifest.json" 3>"$status" 2>/dev/null; then
+    --verify "$sig" "$manifest" 3>"$status" 2>/dev/null; then
     rm -rf "$gnupg"
     fail "the manifest signature of $m $version does not verify"
   fi
@@ -174,21 +222,80 @@ fetch_gpg_manifest() {
   signer="$(awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" { print (NF >= 12 ? $12 : $3) }' "$status" | head -n 1)"
   rm -rf "$gnupg"
   [ "$signer" = "$fpr" ] || fail "the manifest of $m $version is signed by '${signer:-nobody}', not $fpr"
+  [ "$(jq -r '.version // empty' "$manifest")" = "$version" ] ||
+    fail "the manifest is for version $(jq -r '.version // empty' "$manifest"), not $version"
+}
 
-  [ "$(jq -r '.version // empty' "$dir/.manifest.json")" = "$version" ] ||
-    fail "the manifest is for version $(jq -r '.version // empty' "$dir/.manifest.json"), not $version"
-  platform="$(A="$(arch)" yq -r '.fetch.platform[strenv(A)] // ""' "$mdir/module.yaml")"
+# manifest_binary <module> <manifest>: "<platform> <sha256> <name>" of this
+# architecture's binary in a verified manifest.
+manifest_binary() {
+  local m="$1" manifest="$2" platform sum name
+  platform="$(A="$(arch)" yq -r '.fetch.platform[strenv(A)] // ""' "$MOORING_MODULES_DIR/$m/module.yaml")"
   [ -n "$platform" ] || fail "no fetch.platform entry for $(arch)"
-  sum="$(jq -r --arg p "$platform" '.platforms[$p].checksum // empty' "$dir/.manifest.json")"
-  name="$(jq -r --arg p "$platform" '.platforms[$p].binary // empty' "$dir/.manifest.json")"
+  sum="$(jq -r --arg p "$platform" '.platforms[$p].checksum // empty' "$manifest")"
+  name="$(jq -r --arg p "$platform" '.platforms[$p].binary // empty' "$manifest")"
   [ -n "$sum" ] && [ -n "$name" ] || fail "the manifest has no entry for $platform"
   [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || fail "unexpected binary name '$name' in the manifest"
+  printf '%s %s %s\n' "$platform" "$sum" "$name"
+}
+
+# fetch_gpg_manifest <module> <version> <dir>: manifest.json and
+# manifest.json.sig are kept, so verify_gpg_manifest can check the binary
+# again on every start.
+fetch_gpg_manifest() {
+  local m="$1" version="$2" dir="$3" fpr entry platform sum name url got
+  [ -r "$MOORING_MODULES_DIR/$m/key.asc" ] || fail "no $MOORING_MODULES_DIR/$m/key.asc; install.sh did not run"
+  fpr="$(pinned_fingerprint "$m")" || exit 1
+
+  download "$(expand "$(module_field "$m" fetch.manifest)" "$version")" "$dir/.manifest.json"
+  download "$(expand "$(module_field "$m" fetch.signature)" "$version")" "$dir/.manifest.json.sig"
+  verify_manifest "$m" "$version" "$fpr" "$dir/.manifest.json" "$dir/.manifest.json.sig"
+
+  entry="$(manifest_binary "$m" "$dir/.manifest.json")" || exit 1
+  read -r platform sum name <<<"$entry"
   url="$(expand "$(module_field "$m" fetch.url)" "$version" "$platform")"
   download "$url" "$dir/$name"
   got="$(sha256_of "$dir/$name")"
   [ "$got" = "$sum" ] || fail "sha256 mismatch for $url: want $sum, got $got"
   mv "$dir/.manifest.json" "$dir/manifest.json"
-  rm -f "$dir/.manifest.json.sig"
+  mv "$dir/.manifest.json.sig" "$dir/manifest.json.sig"
+}
+
+# verify_gpg_manifest <module> <version> <dir>: a fetched directory still
+# holds what fetch_gpg_manifest verified: the stored manifest's signature,
+# from the pinned key, and the binary's sha256 in it. A manifest written by
+# anyone else fails the signature.
+verify_gpg_manifest() {
+  local m="$1" version="$2" dir="$3" fpr entry platform sum name got
+  fpr="$(pinned_fingerprint "$m")" || exit 1
+  regular_file "$dir/manifest.json"
+  regular_file "$dir/manifest.json.sig"
+  verify_manifest "$m" "$version" "$fpr" "$dir/manifest.json" "$dir/manifest.json.sig"
+  entry="$(manifest_binary "$m" "$dir/manifest.json")" || exit 1
+  read -r platform sum name <<<"$entry"
+  regular_file "$dir/$name"
+  got="$(sha256_of "$dir/$name")"
+  [ "$got" = "$sum" ] || fail "the sha256 of $name, $got, is not $sum"
+}
+
+# cache_verifies <module> <method> <version> <dir>: true when the directory
+# of an earlier fetch still verifies. The home volume is writable by the
+# agent, so `.complete` alone proves nothing. The checks run in a subshell,
+# because a failed check exits.
+cache_verifies() {
+  local m="$1" method="$2" version="$3" dir="$4" out
+  if out="$(
+    case "$method" in
+      sha256) verify_sha256 "$m" "$version" "$dir" ;;
+      gpg-manifest) verify_gpg_manifest "$m" "$version" "$dir" ;;
+      *) fail "unknown fetch.method '$method'" ;;
+    esac 2>&1 >/dev/null
+  )"; then
+    return 0
+  fi
+  out="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1)"
+  warn "the cached $version does not verify (${out#*error: }); fetching it again"
+  return 1
 }
 
 # link_bins <module> <dir>: ~/.local/bin/<bin> -> <dir>/<bin>.
@@ -256,9 +363,16 @@ fetch_one() {
   [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || fail "invalid version '$version'"
 
   dir="$root/$version"
-  if [ -f "$dir/.complete" ]; then
-    log "$version is cached"
+  if [ -f "$dir/.complete" ] && cache_verifies "$m" "$method" "$version" "$dir"; then
+    log "$version is cached and verifies"
   else
+    # Nothing of a directory that does not verify stays, even when the new
+    # download fails.
+    if [ -e "$dir" ] || [ -L "$dir" ]; then
+      chmod -R u+w "$dir" 2>/dev/null || true
+      rm -rf "$dir"
+      [ ! -e "$dir" ] && [ ! -L "$dir" ] || fail "cannot delete $dir"
+    fi
     tmp="$(mktemp -d "$root/.tmp.XXXXXX")"
     # This process fetches one module; a failure leaves no partial download.
     trap 'rm -rf "$tmp"' EXIT
@@ -273,7 +387,6 @@ fetch_one() {
     done < <(module_field "$m" 'fetch.bin[]')
     printf '%s\n' "$version" >"$tmp/.version"
     date -u +%Y-%m-%dT%H:%M:%SZ >"$tmp/.complete"
-    rm -rf "$dir"
     mv "$tmp" "$dir"
     trap - EXIT
     log "$version verified"

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 2, offline. With a GitHub token mounted: git's credential helper for
 # github.com and gist.github.com is the gh wrapper (what `gh auth setup-git`
 # writes, but through /usr/local/bin/gh, which reads the token per call).

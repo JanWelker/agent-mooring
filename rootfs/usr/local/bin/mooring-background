@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 3, the background sidecar: network-bound, best-effort work. Waits up
 # to $MOORING_READY_TIMEOUT seconds (default 120) for phase 2's ready marker,
 # sources the env file, then runs every enabled module's background.sh in
@@ -62,6 +62,10 @@ if [ -r "$MOORING_ENV_FILE" ]; then
   # shellcheck source=/dev/null
   . "$MOORING_ENV_FILE"
 fi
+# The env file is on an emptyDir the agent can write; the steps keep the
+# system PATH whatever it says.
+PATH="$MOORING_SYSTEM_PATH"
+export PATH
 
 declare -A pids=()
 for m in "${steps[@]}"; do

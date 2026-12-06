@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 2, offline. Merges the chart's MCP servers
 # ($MOORING_ETC_DIR/mcp/servers.json, {"mcpServers": {...}}) into
 # ~/.claude.json as user-scope servers, before Claude Code starts. The names

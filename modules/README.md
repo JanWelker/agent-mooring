@@ -67,8 +67,10 @@ and the last output line go to `/tmp/mooring/status/<name>.json`, which
     A pinned upstream version is a `version:` line with
     `# renovate: datasource=... depName=...` directly above it, optionally
     followed by `digest:`. GitHub release pins have no leading `v`.
-2.  Add the scripts you need, executable, with `#!/usr/bin/env bash`. Keep
-    `configure.sh` offline; put network work in `background.sh`.
+2.  Add the scripts you need, executable, with `#!/bin/bash`. Keep
+    `configure.sh` offline; put network work in `background.sh`. `lib.sh`
+    sets `PATH` to the system directories; call `user_bin_path` first when
+    a script runs a fetched binary such as `claude` or `rex`.
 3.  Add `test.sh` and `README.md`.
 4.  Add `chart/agent-mooring/modules/<name>.yaml`, `modules.<name>` in
     `values.yaml` and its entry in `values.schema.json`.

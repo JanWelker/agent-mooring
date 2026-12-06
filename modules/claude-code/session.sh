@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # The command of session "main": Claude Code with Remote Control, restarted
 # whenever it exits, so the session never silently drops out of the Claude
 # apps. Ctrl-C during the pause, or the file ~/.mooring-hold, leaves a shell
@@ -8,6 +8,8 @@ set -uo pipefail
 : "${HOME:=/home/agent}"
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+# claude and clappa live in ~/.local/bin, after the system directories.
+user_bin_path
 
 name="mooring-${MOORING_SESSION:-agent}"
 hold="$HOME/.mooring-hold"

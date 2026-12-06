@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 2, offline. Links ~/.local/bin/claude to the fetched binary, marks
 # $HOME and every MOORING_REPOS directory trusted in ~/.claude.json, writes
 # ~/.claude/CLAUDE.md from the chart, and links each enabled Claude Code

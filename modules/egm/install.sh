@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Build time: downloads the source archive of the pinned tag, checks that the
 # archive was made from the pinned commit (`digest`), and unpacks the plugin
 # into $DESTDIR/opt/mooring/plugins/egm/, which must hold

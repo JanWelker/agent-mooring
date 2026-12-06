@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Image test (`test` image, Rex and Claude Code baked in, uid 1000, no
 # network): rex runs, mooring-session starts session "main" in Rex and
 # --stop ends it, and configure.sh sets up the skill and hook with session

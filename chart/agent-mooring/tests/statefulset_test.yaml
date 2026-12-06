@@ -77,9 +77,9 @@ tests:
   - it: probes and listen address use 2222 outside gateway mode
     template: statefulset.yaml
     asserts:
-      - equal: {path: "spec.template.spec.containers[0].startupProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2222"]}
-      - equal: {path: "spec.template.spec.containers[0].livenessProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2222"]}
-      - equal: {path: "spec.template.spec.containers[0].readinessProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2222"]}
+      - equal: {path: "spec.template.spec.containers[0].startupProbe.exec.command", value: [/bin/bash, -c, "</dev/tcp/127.0.0.1/2222"]}
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.exec.command", value: [/bin/bash, -c, "</dev/tcp/127.0.0.1/2222"]}
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.exec.command", value: [/bin/bash, -c, "</dev/tcp/127.0.0.1/2222"]}
   - it: probes and listen address use loopback 2223 in gateway mode
     template: statefulset.yaml
     set:
@@ -88,8 +88,8 @@ tests:
       ingress.gateway.name: gw
       tls.certManager.issuerRef.name: le
     asserts:
-      - equal: {path: "spec.template.spec.containers[0].startupProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2223"]}
-      - equal: {path: "spec.template.spec.containers[0].readinessProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2223"]}
+      - equal: {path: "spec.template.spec.containers[0].startupProbe.exec.command", value: [/bin/bash, -c, "</dev/tcp/127.0.0.1/2223"]}
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.exec.command", value: [/bin/bash, -c, "</dev/tcp/127.0.0.1/2223"]}
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSHD_LISTEN, value: "127.0.0.1:2223"}}
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSH_DOMAIN, value: test.ssh.example.com}}
   - it: keeps the 0.x pod settings

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Image test (uid 1000, no network): background.sh clones each entry once
 # (a `gh` stand-in runs git clone from local repositories), honours paths,
 # leaves existing directories alone and reports a failed clone.
@@ -8,6 +8,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" MOORING_RUN_DIR="$work/run" MOORING_TOKEN_DIR="$work/tokens"
 export PATH="$work/bin:$PATH"
+# lib.sh resets PATH to the system directories; the gh stand-in stays first.
+export MOORING_SYSTEM_PATH="$PATH"
 mkdir -p "$HOME" "$MOORING_TOKEN_DIR/github" "$work/bin" "$work/origins"
 echo token >"$MOORING_TOKEN_DIR/github/token"
 for r in one two; do

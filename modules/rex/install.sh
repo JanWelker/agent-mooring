@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Build time: Rex is proprietary and publishes no redistribution terms, so
 # the image holds only the pinned build's URLs and checksums; mooring-fetch
 # downloads the binary into the PVC. Writes

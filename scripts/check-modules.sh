@@ -7,7 +7,7 @@
 #
 # Checks per module: module.yaml valid (name, one-line description, kind,
 # plugin.for, requires, fetch, background.timeout, `# renovate:` line above
-# `version:`); every *.sh is executable with a bash shebang;
+# `version:`); every *.sh is executable with a `#!/bin/bash` shebang;
 # harness modules have session.sh; test.sh and README.md present; no network
 # command in configure.sh. When chart/agent-mooring/modules/ exists: one
 # fragment per module and none without a module, fragment kind, requires,
@@ -133,12 +133,14 @@ check_manifest() {
 check_files() {
   local name="$1" d="$MODULES/$1" s f
   # The scripts of the layout and any extra script (for example
-  # claude-code's statusline.sh) are executable bash scripts.
+  # claude-code's statusline.sh) are executable bash scripts. The
+  # interpreter is named by its path: /usr/bin/env would look bash up on a
+  # PATH that may reach the agent-writable home volume.
   for f in "$d"/*.sh; do
     [ -e "$f" ] || continue
     s="${f##*/}"
     [ -x "$f" ] || err "$name: $s is not executable"
-    [ "$(head -n 1 "$f")" = '#!/usr/bin/env bash' ] || err "$name: $s does not start with #!/usr/bin/env bash"
+    [ "$(head -n 1 "$f")" = '#!/bin/bash' ] || err "$name: $s does not start with #!/bin/bash"
   done
   [ -f "$d/test.sh" ] || err "$name: test.sh is missing"
   [ -f "$d/README.md" ] || err "$name: README.md is missing"

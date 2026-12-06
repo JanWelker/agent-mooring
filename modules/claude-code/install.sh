@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Build time: stores Anthropic's release signing key and its primary-key
 # fingerprint in $DESTDIR/opt/mooring/modules/claude-code/ (key.asc,
 # fingerprint) for mooring-fetch's manifest check, after checking that the

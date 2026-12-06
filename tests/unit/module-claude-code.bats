@@ -152,7 +152,7 @@ setup() {
   mkdir -p "$BATS_TEST_TMPDIR/fakebin"
   printf '#!/bin/sh\ntouch "$HOME/.mooring-hold"\n' >"$BATS_TEST_TMPDIR/fakebin/sleep"
   chmod +x "$BATS_TEST_TMPDIR/fakebin/sleep"
-  PATH="$BATS_TEST_TMPDIR/fakebin:$PATH" run "$mod/session.sh" </dev/null
+  MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/fakebin:$MOORING_SYSTEM_PATH" run "$mod/session.sh" </dev/null
   [[ "$output" == *"OpenAPPA is on but $HOME/.local/bin/clappa is missing"* ]]
   [ "$(call_count claude)" -eq 0 ]
 }

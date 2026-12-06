@@ -9,7 +9,7 @@ whenever it exits.
 | Phase | Script | Effect |
 | --- | --- | --- |
 | build | `install.sh` | Stores Anthropic's release signing key (`key.asc`), its fingerprint and the stable version at build time (`default-version`) in `/opt/mooring/modules/claude-code/` |
-| 1, fetch | `mooring-fetch` | Downloads `manifest.json` and its signature for `modules.claude-code.version`, checks that the signature's primary key is the pinned fingerprint, then checks the binary against the manifest's sha256 |
+| 1, fetch | `mooring-fetch` | Downloads `manifest.json` and its signature for `modules.claude-code.version`, checks that the signature's primary key is the pinned fingerprint, then checks the binary against the manifest's sha256. On later starts it checks the stored manifest's signature and the cached binary again, and downloads again when either fails |
 | 2, configure | `configure.sh` | Links `~/.local/bin/claude`, marks `$HOME` and every repository directory trusted in `~/.claude.json`, writes `~/.claude/CLAUDE.md` from `claudeMd`, links the enabled plugin modules into `/run/mooring/plugins/` and sets `CLAUDE_CODE_PLUGIN_DIRS` |
 | session | `statusline.sh` | Claude Code's status line (the chart's managed-settings default `statusLine`) |
 | session | `session.sh` | `claude --remote-control mooring-<session> --continue` in a restart loop with backoff (5 s doubling to 5 min); under `clappa` when `openappa` is enabled |
@@ -72,7 +72,7 @@ and Claude Code's telemetry hosts, all TCP 443.
 
 | Path | Content |
 | --- | --- |
-| `~/.local/share/mooring/fetch/claude-code/<version>/` | The verified binary and manifest; `current` links to it |
+| `~/.local/share/mooring/fetch/claude-code/<version>/` | The verified binary, the manifest and its signature, checked again on every start; `current` links to it |
 | `~/.local/bin/claude` | Link to the binary |
 | `~/.claude.json`, `~/.claude/` | Claude Code's own state, login and conversations; trust entries |
 | `~/.mooring-hold` | Created by you: `session.sh` stops restarting Claude and leaves a shell |

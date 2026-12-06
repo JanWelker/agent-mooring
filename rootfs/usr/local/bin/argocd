@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # argocd with the current Argo CD token, read on every call through
 # mooring-token. Without a token, an inherited ARGOCD_AUTH_TOKEN is dropped.
 set -euo pipefail

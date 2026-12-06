@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 2, the agent container's entrypoint (under tini). Offline: it only
 # writes files on the PVC, the /tmp emptyDir and /run/mooring.
 #
@@ -160,7 +160,9 @@ fi
 date -u +%Y-%m-%dT%H:%M:%SZ >"$MOORING_RUN_DIR/ready"
 chmod 0644 "$MOORING_RUN_DIR/ready"
 
-sshd_bin="$(command -v sshd || echo /usr/sbin/sshd)"
+# By its path, never looked up: PATH is the system directories (lib.sh), and
+# MOORING_SSHD exists for the tests.
+sshd_bin="${MOORING_SSHD:-/usr/sbin/sshd}"
 if [ "$mode" = check ]; then
   exec "$sshd_bin" -t -f "$sshd_config"
 fi

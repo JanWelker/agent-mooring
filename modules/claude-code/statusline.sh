@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Claude Code status line:
 #   Model: Opus 5.5 | Context: 36% | Session: 17% (resets 19:50) | Week: 9% (resets Thu 18:00) | Cost: $3.22
 # Reads the status JSON from stdin. A part whose data is absent is left out:

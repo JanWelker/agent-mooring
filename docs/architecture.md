@@ -140,8 +140,13 @@ Two methods exist:
 Verified files go to `~/.local/share/mooring/fetch/<module>/<version>/`.
 `.complete` is written last. The link `current` points at the active
 version, other versions are deleted, and each declared binary is linked into
-`~/.local/bin/`. A cached, complete version is not downloaded again, so later
-restarts take seconds. `fetch.mirror` replaces the scheme and host of every
+`~/.local/bin/`. The init container keeps what it verified with: the
+archive for `sha256`, the manifest and its signature for `gpg-manifest`. The
+home volume is writable by the agent, so a cached version is verified again
+on every start, offline, against the hash or key in the image: the archive's
+sha256, or the stored manifest's signature, and then the binary. One that
+verifies is not downloaded again, so later restarts take seconds. One that
+does not is deleted and downloaded again. `fetch.mirror` replaces the scheme and host of every
 download URL, for clusters without internet access. An image built with
 `MOORING_BAKE` carries the files and downloads nothing. Both are described
 in [Operations](operations.md#offline-mirror-and-baking).

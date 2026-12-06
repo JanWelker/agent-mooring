@@ -71,6 +71,12 @@ only by tests: `MOORING_RUN_DIR` (`/tmp/mooring`), `MOORING_STATUS_DIR`
 `MOORING_PLUGINS_DIR` (`/opt/mooring/plugins`), `MOORING_PLUGIN_LINK_DIR`
 (`/run/mooring/plugins`), `MOORING_LIB` (`/usr/local/lib/mooring/lib.sh`).
 
+`PATH`: sourcing `lib.sh` sets it to the system directories
+(`MOORING_SYSTEM_PATH`, overridden only by tests), so nothing on the
+agent-writable home volume is looked up; `user_bin_path` appends
+`~/.local/bin`, for scripts that run a fetched binary (`claude-code`'s
+`session.sh`, `rex` and `openappa`'s `configure.sh`).
+
 Tokens: `mooring-token <module>` prints `$MOORING_TOKEN_DIR/<module>/token`;
 scripts never write a token to the PVC or the env file.
 
@@ -88,5 +94,5 @@ scripts never write a token to the PVC or the env file.
 - Only plugin modules with `plugin.for: claude-code` and a
   `.claude-plugin/plugin.json` are linked into `/run/mooring/plugins/`.
 - Every `*.sh` in a module directory is executable and starts with
-  `#!/usr/bin/env bash`; every module has `test.sh` and `README.md`
+  `#!/bin/bash`; every module has `test.sh` and `README.md`
   [scripts/check-modules.sh].

@@ -319,7 +319,9 @@ YAML
   grep -qF "$V1 verified" <<<"$out"
 
   step "claude is the fetched stand-in"
-  out="$(k exec "$pod" -c agent -- claude --version)"
+  # A login shell: the container PATH holds the system directories only, and
+  # profile.d adds ~/.local/bin after them.
+  out="$(k exec "$pod" -c agent -- bash -lc 'claude --version')"
   echo "claude --version: $out"
   grep -qF "$V1 (Claude Code e2e stub)" <<<"$out"
   [ "$(k exec "$pod" -c agent -- readlink /home/agent/.local/share/mooring/fetch/claude-code/current)" = "$V1" ]

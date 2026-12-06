@@ -117,6 +117,7 @@ RUN set -e; \
       [ -d "$dir" ] || { echo "no fetched files for $m" >&2; exit 1; }; \
       mkdir -p "/out/mooring/baked/$m"; \
       cp -aL "$dir/." "/out/mooring/baked/$m/"; \
+      rm -f "/out/mooring/baked/$m/.archive"; \
     done; \
     chmod -R a+rX,a-w /out/mooring/baked
 
@@ -140,6 +141,7 @@ RUN set -e; \
       [ -d "$dir" ] || { echo "no fetched files for $m" >&2; exit 1; }; \
       mkdir -p "/out/mooring/baked/$m"; \
       cp -aL "$dir/." "/out/mooring/baked/$m/"; \
+      rm -f "/out/mooring/baked/$m/.archive"; \
     done; \
     chmod -R a+rX,a-w /out/mooring/baked
 
@@ -184,9 +186,13 @@ COPY rootfs/ /
 RUN echo 'if [ -r /etc/profile.d/mooring-env.sh ]; then . /etc/profile.d/mooring-env.sh; fi' >> /etc/bash.bashrc \
  && chmod -R a-w /opt/mooring
 
+# PATH holds the system directories only: the home volume, ~/.local/bin
+# included, is writable by the agent. Interactive shells and the harness
+# session add ~/.local/bin after them (profile.d, mooring-shell,
+# mooring-session).
 ENV HOME=/home/agent \
     LANG=C.UTF-8 \
-    PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     DISABLE_AUTOUPDATER=1 \
     NPM_CONFIG_PREFIX=/home/agent/.local \
     NPM_CONFIG_UPDATE_NOTIFIER=false \

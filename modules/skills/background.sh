@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 3. Clones MOORING_SKILLS_REPO at MOORING_SKILLS_REF into
 # MOORING_SKILLS_PATH (default ~/.claude/skills), or, when the clone exists,
 # follows a changed ref (only on a clean checkout) and fast-forwards. It

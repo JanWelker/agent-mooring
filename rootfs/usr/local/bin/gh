@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # gh with the current GitHub token, read on every call through mooring-token,
 # so a rotated token needs no restart. git's credential helper calls this
 # wrapper too. Without a token, an inherited GH_TOKEN is dropped.

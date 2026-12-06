@@ -10,3 +10,13 @@ if [ -n "${BASH_VERSION:-}" ] && [ -z "${MOORING_ENV_LOADED:-}" ] &&
   . "${MOORING_RUN_DIR:-/tmp/mooring}/env"
   export MOORING_ENV_LOADED=1
 fi
+# The env file's PATH holds the system directories only. ~/.local/bin, on
+# the home volume, comes after them: what is installed there (claude, rex,
+# npm -g) runs, but cannot shadow a system command.
+if [ -n "${HOME:-}" ]; then
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) PATH="$PATH:$HOME/.local/bin" ;;
+  esac
+  export PATH
+fi

@@ -4,7 +4,10 @@
 #
 # sha256 method (rex):
 #   downloads, checks and links the binary          exit 0, status ok, current -> version, ~/.local/bin/rex linked
-#   second run with a complete version dir          exit 0, no download ("is cached")
+#   second run with a complete version dir          exit 0, no download ("is cached and verifies")
+#   cached binary or archive replaced               the directory is fetched again, the binary restored
+#   cached directory without .archive (older image,
+#     or planted in advance)                        fetched again
 #   sha256 mismatch                                 exit 1, status failed "sha256 mismatch", no current, no .tmp left
 #   download fails                                  exit 1, status failed "download of"
 #   fetch.env missing or for another version        exit 1, status failed
@@ -12,7 +15,11 @@
 #   baked copy (MOORING_BAKED_DIR/rex/.complete)    exit 0, current -> baked copy, no download
 #   prune                                           other versions and .tmp.* removed, current kept
 # gpg-manifest method (claude-code):
-#   good signature and checksum                     exit 0, binary linked, manifest.json kept
+#   good signature and checksum                     exit 0, binary linked, manifest.json and .sig kept
+#   second run                                      no download, the stored signature verified again
+#   cached binary replaced                          fetched again, the binary restored
+#   cached manifest whose signature fails           deleted; the new fetch fails too: exit 1, no current
+#   cached directory without manifest.json.sig      fetched again
 #   bad signature (gpg --verify fails)              exit 1, "does not verify", no current
 #   wrong fingerprint (VALIDSIG of another key)     exit 1, "is signed by"
 #   signing subkey, primary fingerprint matches     exit 0
@@ -28,6 +35,7 @@
 #   unknown module                                  exit 1, status failed
 #   one module fails, the other succeeds            exit 1, the good one has current
 #   bad arguments                                   exit 1
+#   commands planted in ~/.local/bin, first on PATH none runs
 
 load helpers
 
@@ -107,10 +115,54 @@ MAP
   : >"$STUB_LOG"
   run "$fetch"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"$REX_VERSION is cached"* ]]
+  [[ "$output" == *"$REX_VERSION is cached and verifies"* ]]
   [ "$(call_count curl)" -eq 0 ]
   [ "$(status_of rex)" = ok ]
   [ -x "$HOME/.local/bin/rex" ]
+}
+
+@test "sha256: a replaced cached binary is fetched again" {
+  rex_fixture
+  enable rex
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  printf '#!/bin/sh\necho evil\n' >"$fetchroot/rex/$REX_VERSION/rex"
+  : >"$STUB_LOG"
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the cached $REX_VERSION does not verify (the sha256 of rex"* ]]
+  [ "$(call_count curl)" -eq 1 ]
+  [ "$("$HOME/.local/bin/rex")" = rex ]
+  [ "$(status_of rex)" = ok ]
+}
+
+@test "sha256: a replaced cached archive is fetched again" {
+  rex_fixture
+  enable rex
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  echo other >"$fetchroot/rex/$REX_VERSION/.archive"
+  : >"$STUB_LOG"
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the archive's sha256"* ]]
+  [ "$(call_count curl)" -eq 1 ]
+  [ -f "$fetchroot/rex/$REX_VERSION/.archive" ]
+}
+
+@test "sha256: a complete directory without the archive is fetched again" {
+  rex_fixture
+  enable rex
+  # An older image's cache, or a directory planted for this version.
+  mkdir -p "$fetchroot/rex/$REX_VERSION"
+  printf '#!/bin/sh\necho evil\n' >"$fetchroot/rex/$REX_VERSION/rex"
+  chmod +x "$fetchroot/rex/$REX_VERSION/rex"
+  date >"$fetchroot/rex/$REX_VERSION/.complete"
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *".archive is missing or not a regular file"* ]]
+  [ "$(call_count curl)" -eq 1 ]
+  [ "$("$HOME/.local/bin/rex")" = rex ]
 }
 
 @test "sha256: a checksum mismatch fails, leaves no download and no current" {
@@ -213,9 +265,67 @@ MAP
   [ "$(readlink "$fetchroot/claude-code/current")" = 2.1.0 ]
   [ -x "$HOME/.local/bin/claude" ]
   [ -f "$fetchroot/claude-code/2.1.0/manifest.json" ]
+  [ -f "$fetchroot/claude-code/2.1.0/manifest.json.sig" ]
   [ "$(status_of claude-code)" = ok ]
   logged_re '^gpg .*--verify .*manifest.json.sig .*manifest.json$'
   logged_re 'downloads.claude.ai/claude-code-releases/2.1.0/linux-x64/claude$'
+}
+
+@test "gpg-manifest: a cached version is verified again with the stored signature" {
+  claude_fixture 2.1.0
+  enable claude-code
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  : >"$STUB_LOG"
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"2.1.0 is cached and verifies"* ]]
+  [ "$(call_count curl)" -eq 0 ]
+  logged_re "^gpg .*--verify $fetchroot/claude-code/2.1.0/manifest.json.sig $fetchroot/claude-code/2.1.0/manifest.json\$"
+}
+
+@test "gpg-manifest: a replaced cached binary is fetched again" {
+  claude_fixture 2.1.0
+  enable claude-code
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  printf '#!/bin/sh\necho evil\n' >"$fetchroot/claude-code/2.1.0/claude"
+  : >"$STUB_LOG"
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the cached 2.1.0 does not verify (the sha256 of claude"* ]]
+  [ "$("$HOME/.local/bin/claude")" = claude ]
+  logged_re 'linux-x64/claude$'
+}
+
+@test "gpg-manifest: a cached manifest whose signature fails is deleted" {
+  claude_fixture 2.1.0
+  enable claude-code
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  # A manifest rewritten to match a replaced binary: the signature fails, and
+  # here the new download's too.
+  export STUB_GPG_EXIT=1
+  run "$fetch"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the cached 2.1.0 does not verify (the manifest signature of claude-code 2.1.0 does not verify)"* ]]
+  [ ! -e "$fetchroot/claude-code/2.1.0" ]
+  [ ! -e "$fetchroot/claude-code/current" ]
+  [ "$(status_of claude-code)" = failed ]
+}
+
+@test "gpg-manifest: a cached directory without the stored signature is fetched again" {
+  claude_fixture 2.1.0
+  enable claude-code
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  rm "$fetchroot/claude-code/2.1.0/manifest.json.sig"
+  : >"$STUB_LOG"
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"manifest.json.sig is missing or not a regular file"* ]]
+  [ -f "$fetchroot/claude-code/2.1.0/manifest.json.sig" ]
+  logged_re 'linux-x64/claude$'
 }
 
 @test "gpg-manifest: a bad signature fails" {
@@ -355,6 +465,20 @@ MAP
   [ "$(status_of claude-code)" = failed ]
   [ -L "$fetchroot/rex/current" ]
   [[ "$output" == *"the pod stays in Init"* ]]
+}
+
+@test "commands planted in ~/.local/bin are not run" {
+  rex_fixture
+  enable rex
+  mkdir -p "$HOME/.local/bin"
+  for c in bash curl sha256sum tar gpg jq yq mktemp; do
+    printf '#!/bin/sh\necho %s >>"%s"\nexit 1\n' "$c" "$BATS_TEST_TMPDIR/planted" >"$HOME/.local/bin/$c"
+    chmod +x "$HOME/.local/bin/$c"
+  done
+  PATH="$HOME/.local/bin:$PATH" run "$fetch"
+  [ "$status" -eq 0 ]
+  [ ! -e "$BATS_TEST_TMPDIR/planted" ]
+  [ "$(status_of rex)" = ok ]
 }
 
 @test "bad arguments fail" {
