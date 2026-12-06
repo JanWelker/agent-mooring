@@ -1,112 +1,387 @@
-{{- define "agent-mooring.fullname" -}}
-claude-{{ required "session is required" .Values.session }}
+{{/*
+Names and labels. Every resource is named mooring-<session>.
+*/}}
+{{- define "mooring.fullname" -}}
+mooring-{{ required "session is required" .Values.session }}
 {{- end -}}
 
-{{/* Effective repository list, space-separated: repos plus the deprecated repo, deduplicated. Empty string when none. */}}
-{{- define "agent-mooring.repos" -}}
-{{- $l := .Values.repos | default list -}}
-{{- if .Values.repo -}}{{- $l = append $l .Values.repo -}}{{- end -}}
-{{- join " " (uniq $l) -}}
+{{/* The ServiceAccount the pod runs as: an existing one, or mooring-<session>. */}}
+{{- define "mooring.serviceAccountName" -}}
+{{- if .Values.rbac.serviceAccountName -}}
+{{- if .Values.rbac.create -}}
+{{- fail "rbac.serviceAccountName names an existing ServiceAccount; set rbac.create: false with it" -}}
 {{- end -}}
-
-{{/* "true" when the session needs the GitHub token and egress: any repository or the skills repository. Empty otherwise. */}}
-{{- define "agent-mooring.github" -}}
-{{- if or (include "agent-mooring.repos" .) .Values.skills.repo -}}true{{- end -}}
-{{- end -}}
-
-{{/* "true" when any token Secret is mounted. */}}
-{{- define "agent-mooring.tokens" -}}
-{{- if or (include "agent-mooring.github" .) .Values.argocd.enabled -}}true{{- end -}}
-{{- end -}}
-
-{{/* repository:tag, with @digest when image.digest is set. */}}
-{{- define "agent-mooring.image" -}}
-{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}
-{{- end -}}
-
-{{- define "agent-mooring.tlsImage" -}}
-{{- with .Values.tls.image -}}
-{{ .repository }}:{{ .tag | default $.Chart.AppVersion }}{{ if .digest }}@{{ .digest }}{{ end }}
+{{- .Values.rbac.serviceAccountName -}}
+{{- else -}}
+{{- include "mooring.fullname" . -}}
 {{- end -}}
 {{- end -}}
 
-{{- define "agent-mooring.selectorLabels" -}}
+{{- define "mooring.selectorLabels" -}}
 app.kubernetes.io/name: agent-mooring
-app.kubernetes.io/instance: {{ include "agent-mooring.fullname" . }}
+app.kubernetes.io/instance: {{ include "mooring.fullname" . }}
 {{- end -}}
 
-{{- define "agent-mooring.labels" -}}
-{{ include "agent-mooring.selectorLabels" . }}
+{{- define "mooring.labels" -}}
+{{ include "mooring.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
 {{- end -}}
 
-{{- define "agent-mooring.serviceAccountName" -}}
-{{- if eq .Values.kubernetes.access "read" -}}
-claude-reader
-{{- else if eq .Values.kubernetes.access "write" -}}
-claude-writer
+{{/*
+mooring.image: repository@digest when a digest is set, else repository:tag,
+the tag defaulting to the chart's appVersion. Takes (list $root $imageValues).
+*/}}
+{{- define "mooring.image" -}}
+{{- $root := index . 0 -}}
+{{- $img := index . 1 -}}
+{{- if $img.digest -}}
+{{ $img.repository }}@{{ $img.digest }}
 {{- else -}}
-{{ include "agent-mooring.fullname" . }}
+{{ $img.repository }}:{{ $img.tag | default $root.Chart.AppVersion }}
 {{- end -}}
 {{- end -}}
 
-{{/* The Secret the TLS sidecar serves: tls.existingSecret or the chart's Certificate. */}}
-{{- define "agent-mooring.tlsSecretName" -}}
-{{- .Values.tls.existingSecret | default (printf "%s-tls" (include "agent-mooring.fullname" .)) -}}
+{{- define "mooring.claimName" -}}
+{{- .Values.persistence.existingClaim | default (include "mooring.fullname" .) -}}
 {{- end -}}
 
-{{- define "agent-mooring.claimName" -}}
-{{- .Values.persistence.existingClaim | default (include "agent-mooring.fullname" .) -}}
+{{- define "mooring.tlsSecretName" -}}
+{{- if eq .Values.tls.source "existingSecret" -}}
+{{- .Values.tls.existingSecret -}}
+{{- else -}}
+{{- printf "%s-tls" (include "mooring.fullname" .) -}}
+{{- end -}}
 {{- end -}}
 
-{{/* The chart's managed settings, with .Values.settings merged over them. */}}
-{{- define "agent-mooring.managedSettings" -}}
-{{- /*
-  Deny rules are best-effort text patterns on the command Claude writes (a *
-  matches any text, and `git * push` needs a word between git and push, so each
-  git rule comes as `git push` and `git * push`). They do not catch a path
-  invocation, `sh -c`, an alias or a variable. Branch protection is the gate.
-*/ -}}
-{{- $deny := list
-  "Bash(gh pr merge --admin *)" "Bash(gh pr merge * --admin *)" "Bash(gh pr merge * --admin)"
-  "Bash(git push * main)" "Bash(git push * HEAD:main)" "Bash(git push * main:main)"
-  "Bash(git push --force *)" "Bash(git push -f *)"
-  "Bash(kubectl delete namespace *)" "Bash(kubectl delete ns *)"
-  "Bash(gh pr merge *)" "Bash(gh * pr merge *)"
-  "Bash(gh api *PUT*merge*)" "Bash(gh api *merge*PUT*)"
-  "Bash(gh api *put*merge*)" "Bash(gh api *merge*put*)"
-  "Bash(gh api *mergePullRequest*)" "Bash(gh api *git/refs/heads/main*)" -}}
-{{- range $push := list "git push" "git * push" -}}
-{{- range $tail := list
-  "* main" "* main *" "*:main" "*:main *" "*refs/heads/main*"
-  "--force*" "* --force*" "-f*" "* -f*" "* +*" -}}
-{{- $deny = append $deny (printf "Bash(%s %s)" $push $tail) -}}
+{{/* <session>.<ingress.domain> in gateway mode, else empty. */}}
+{{- define "mooring.sshHost" -}}
+{{- if eq .Values.ingress.mode "gateway" -}}
+{{- printf "%s.%s" .Values.session .Values.ingress.domain -}}
 {{- end -}}
-{{- end -}}
-{{- $defaults := dict
-  "env" (dict "DISABLE_AUTOUPDATER" "1")
-  "remoteControlAtStartup" true
-  "attribution" (dict "commit" "" "pr" "" "sessionUrl" false)
-  "includeCoAuthoredBy" false
-  "permissions" (dict
-    "allow" (list
-      "Bash(kubectl get *)" "Bash(kubectl describe *)" "Bash(kubectl logs *)"
-      "Bash(kubectl auth can-i *)" "Bash(kubectl top *)"
-      "Bash(gh pr checks *)" "Bash(gh pr view *)" "Bash(gh pr list *)"
-      "Bash(gh run view *)" "Bash(gh run list *)" "Bash(gh run watch *)"
-      "Bash(argocd app get *)" "Bash(argocd app list *)" "Bash(argocd app diff *)")
-    "deny" $deny)
-  "hooks" (dict
-    "SessionStart" (list (dict "hooks" (list (dict "type" "command" "command" "/usr/local/bin/agent-session-start" "timeout" 30)))))
--}}
-{{- mergeOverwrite $defaults (deepCopy .Values.settings) | toPrettyJson -}}
 {{- end -}}
 
-{{- define "agent-mooring.https" -}}
-toPorts:
-  - ports:
-      - port: "443"
-        protocol: TCP
+{{/* sshd's host:port. Loopback behind the tls sidecar in gateway mode. */}}
+{{- define "mooring.sshdListen" -}}
+{{- if eq .Values.ingress.mode "gateway" -}}127.0.0.1:2223{{- else -}}0.0.0.0:2222{{- end -}}
+{{- end -}}
+
+{{/*
+mooring.moduleSecret: the Secret a module fragment mounts, as a JSON
+{name, key}. Called from a fragment with the fragment's context (.Name,
+.Module, .Values). With externalSecrets the chart's ExternalSecret creates
+mooring-<session>-<module> with key `token`; with existingSecret the user's
+Secret is modules.<name>.secret.name (default mooring-<session>-<module>) and
+its key modules.<name>.secret.key.
+*/}}
+{{- define "mooring.moduleSecret" -}}
+{{- $default := printf "mooring-%s-%s" .Values.session .Name -}}
+{{- $s := .Module.secret | default dict -}}
+{{- if eq .Values.secrets.source "externalSecrets" -}}
+{{- dict "name" $default "key" "token" | toJson -}}
+{{- else -}}
+{{- dict "name" ($s.name | default $default) "key" ($s.key | default "token") | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+mooring.modules: loads, renders and merges the fragment of every enabled
+module (contract C2). Each fragment is chart file modules/<name>.yaml,
+rendered with tpl in a context holding .Values, .Release, .Chart,
+.Capabilities, .Files, .Template, .Name (the module name) and .Module (its
+values), then parsed with fromYaml. Returns JSON, see mooring.mergeFragments.
+*/}}
+{{- define "mooring.modules" -}}
+{{- $root := . -}}
+{{- $frags := dict -}}
+{{- range $name := keys .Values.modules | sortAlpha -}}
+{{- $mod := index $root.Values.modules $name -}}
+{{- if $mod.enabled -}}
+{{- $path := printf "modules/%s.yaml" $name -}}
+{{- $src := $root.Files.Get $path -}}
+{{- if not $src -}}
+{{- fail (printf "modules.%s: the chart has no fragment %s" $name $path) -}}
+{{- end -}}
+{{- $ctx := dict "Values" $root.Values "Release" $root.Release "Chart" $root.Chart "Capabilities" $root.Capabilities "Files" $root.Files "Template" $root.Template "Name" $name "Module" $mod -}}
+{{- $frag := tpl $src $ctx | fromYaml -}}
+{{- if hasKey $frag "Error" -}}
+{{- fail (printf "modules.%s: fragment %s is not valid YAML: %s" $name $path $frag.Error) -}}
+{{- end -}}
+{{- $_ := set $frags $name $frag -}}
+{{- end -}}
+{{- end -}}
+{{- include "mooring.mergeFragments" $frags -}}
+{{- end -}}
+
+{{/*
+mooring.mergeFragments: takes a map of module name to rendered fragment and
+returns JSON with
+  order       enabled modules, each after its requires, otherwise by name
+  fragments   the fragments, by name
+  fetch       true when any fragment has fetch: true
+  background  true when any fragment has background: true
+  env         merged env map
+  egress      list of {host, ports}
+  files       list of {module, path, mode, content}
+  secrets     list of {module, name, key, path}
+  settings    deep-merged Claude Code managed settings (name order, later wins)
+  ciliumEgress  raw Cilium egress rules
+It fails on an unknown kind, a missing required module, two harnesses, and
+an env name set by two modules or by a module and the chart.
+*/}}
+{{- define "mooring.mergeFragments" -}}
+{{- $frags := . -}}
+{{- $names := keys $frags | sortAlpha -}}
+{{- $kinds := list "harness" "plugin" "integration" "runtime" -}}
+{{- $reserved := list "MOORING_SESSION" "MOORING_MODULES" "MOORING_SSHD_LISTEN" "MOORING_SSH_DOMAIN" "MOORING_FETCH_MIRROR" "MOORING_KUBERNETES_ACCESS" "MOORING_TOKEN_DIR" "MOORING_STATE_VERSION" "XDG_RUNTIME_DIR" -}}
+{{- $harnesses := list -}}
+{{- $envOwner := dict -}}
+{{- $out := dict "fetch" false "background" false "env" dict "egress" list "files" list "secrets" list "settings" dict "ciliumEgress" list -}}
+{{- range $name := $names -}}
+{{- $f := index $frags $name -}}
+{{- if not (has ($f.kind | default "") $kinds) -}}
+{{- fail (printf "modules.%s: the fragment's kind must be one of %s, got %q" $name (join ", " $kinds) ($f.kind | default "")) -}}
+{{- end -}}
+{{- if eq $f.kind "harness" -}}
+{{- $harnesses = append $harnesses $name -}}
+{{- end -}}
+{{- range $r := $f.requires | default list -}}
+{{- if not (hasKey $frags $r) -}}
+{{- fail (printf "modules.%s requires modules.%s; set modules.%s.enabled: true" $name $r $r) -}}
+{{- end -}}
+{{- end -}}
+{{- if $f.fetch -}}{{- $_ := set $out "fetch" true -}}{{- end -}}
+{{- if $f.background -}}{{- $_ := set $out "background" true -}}{{- end -}}
+{{- range $k, $v := $f.env | default dict -}}
+{{- if has $k $reserved -}}
+{{- fail (printf "modules.%s sets env %s, which the chart sets" $name $k) -}}
+{{- end -}}
+{{- if hasKey $envOwner $k -}}
+{{- fail (printf "env %s is set by modules.%s and modules.%s" $k (index $envOwner $k) $name) -}}
+{{- end -}}
+{{- $_ := set $envOwner $k $name -}}
+{{- $_ := set $out.env $k (toString $v) -}}
+{{- end -}}
+{{- range $e := $f.egress | default list -}}
+{{- $_ := set $out "egress" (append $out.egress (dict "host" $e.host "ports" ($e.ports | default (list 443)))) -}}
+{{- end -}}
+{{- range $file := $f.files | default list -}}
+{{- if or (hasPrefix "/" $file.path) (contains ".." $file.path) -}}
+{{- fail (printf "modules.%s: file path %q must be relative to /etc/mooring/%s/" $name $file.path $name) -}}
+{{- end -}}
+{{- $_ := set $out "files" (append $out.files (dict "module" $name "path" $file.path "mode" ($file.mode | default 420) "content" ($file.content | default ""))) -}}
+{{- end -}}
+{{- range $s := $f.secrets | default list -}}
+{{- $_ := set $out "secrets" (append $out.secrets (dict "module" $name "name" $s.name "key" $s.key "path" ($s.path | default "token"))) -}}
+{{- end -}}
+{{- with $f.settings -}}
+{{- $_ := mergeOverwrite $out.settings (deepCopy .) -}}
+{{- end -}}
+{{- range $r := $f.ciliumEgress | default list -}}
+{{- $_ := set $out "ciliumEgress" (append $out.ciliumEgress $r) -}}
+{{- end -}}
+{{- end -}}
+{{- if gt (len $harnesses) 1 -}}
+{{- fail (printf "at most one harness module may be enabled; enabled: %s" (join ", " $harnesses)) -}}
+{{- end -}}
+{{- $order := list -}}
+{{- range $i := until (len $names) -}}
+{{- $picked := "" -}}
+{{- range $n := $names -}}
+{{- if and (not $picked) (not (has $n $order)) -}}
+{{- $ready := true -}}
+{{- range $r := (index $frags $n).requires | default list -}}
+{{- if not (has $r $order) -}}{{- $ready = false -}}{{- end -}}
+{{- end -}}
+{{- if $ready -}}{{- $picked = $n -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $picked -}}
+{{- fail (printf "the requires of modules %s form a cycle" (join ", " (without $names $order))) -}}
+{{- end -}}
+{{- $order = append $order $picked -}}
+{{- end -}}
+{{- $_ := set $out "order" $order -}}
+{{- $_ := set $out "fragments" $frags -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{/*
+mooring.env: the container env of fetch, background and agent (contract C3):
+the chart's variables, the merged module env by name, then extraEnv.
+Takes (list $root $modules).
+*/}}
+{{- define "mooring.env" -}}
+{{- $root := index . 0 -}}
+{{- $m := index . 1 -}}
+- name: MOORING_SESSION
+  value: {{ $root.Values.session | quote }}
+- name: MOORING_MODULES
+  value: {{ join " " $m.order | quote }}
+- name: MOORING_SSHD_LISTEN
+  value: {{ include "mooring.sshdListen" $root | quote }}
+- name: MOORING_SSH_DOMAIN
+  value: {{ include "mooring.sshHost" $root | quote }}
+- name: MOORING_FETCH_MIRROR
+  value: {{ $root.Values.fetch.mirror | quote }}
+- name: MOORING_KUBERNETES_ACCESS
+  value: {{ $root.Values.rbac.access | quote }}
+{{- range $k := keys $m.env | sortAlpha }}
+- name: {{ $k }}
+  value: {{ index $m.env $k | quote }}
+{{- end }}
+{{- with $root.Values.extraEnv }}
+{{ toYaml . }}
+{{- end }}
+{{- end -}}
+
+{{/* mooring.sortPorts: a list of ports, unique and sorted numerically, as JSON. */}}
+{{- define "mooring.sortPorts" -}}
+{{- $padded := list -}}
+{{- range $p := . -}}
+{{- $padded = append $padded (printf "%05d" (int $p)) -}}
+{{- end -}}
+{{- $out := list -}}
+{{- range $p := uniq $padded | sortAlpha -}}
+{{- $out = append $out (atoi $p) -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{/*
+mooring.egress: the merged module egress plus extraEgress as JSON, a map of
+host to its sorted, unique TCP ports. Takes (list $root $modules).
+*/}}
+{{- define "mooring.egress" -}}
+{{- $root := index . 0 -}}
+{{- $m := index . 1 -}}
+{{- $hosts := dict -}}
+{{- range $e := concat $m.egress ($root.Values.extraEgress | default list) -}}
+{{- $ports := concat (index $hosts $e.host | default list) ($e.ports | default (list 443)) -}}
+{{- $_ := set $hosts $e.host (include "mooring.sortPorts" $ports | fromJsonArray) -}}
+{{- end -}}
+{{- toJson $hosts -}}
+{{- end -}}
+
+{{/*
+mooring.egressPorts: JSON list of every port in mooring.egress, sorted.
+Takes (list $root $modules).
+*/}}
+{{- define "mooring.egressPorts" -}}
+{{- $ports := list -}}
+{{- range $h, $ps := include "mooring.egress" . | fromJson -}}
+{{- $ports = concat $ports $ps -}}
+{{- end -}}
+{{- include "mooring.sortPorts" $ports -}}
+{{- end -}}
+
+{{/* ConfigMap key of a module file: <module>.<path with / replaced by .>. */}}
+{{- define "mooring.fileKey" -}}
+{{- printf "%s.%s" .module (replace "/" "." .path) -}}
+{{- end -}}
+
+{{/*
+mooring.files: the ConfigMap items mounted at /etc/mooring: ssh/authorized_keys
+and every module file under <module>/<path>. Takes the merged modules.
+*/}}
+{{- define "mooring.files" -}}
+- key: ssh.authorized_keys
+  path: ssh/authorized_keys
+{{- range $f := .files }}
+- key: {{ include "mooring.fileKey" $f }}
+  path: {{ printf "%s/%s" $f.module $f.path }}
+  mode: {{ int $f.mode }}
+{{- end }}
+{{- end -}}
+
+{{/*
+mooring.secretVolumes / mooring.secretMounts: one projected volume per module
+with secrets, mounted at /var/run/secrets/mooring/<module>/. Each secret
+becomes the file named by its path (default `token`), whatever its key in
+the Secret is. No subPath, so the kubelet updates the files when a Secret
+changes and the token wrappers read them per call. Take the merged modules.
+*/}}
+{{- define "mooring.secretVolumes" -}}
+{{- $by := dict -}}
+{{- range $s := .secrets -}}
+{{- $_ := set $by $s.module (append (index $by $s.module | default list) $s) -}}
+{{- end -}}
+{{- range $mod := keys $by | sortAlpha }}
+- name: secrets-{{ $mod }}
+  projected:
+    # 0440: group-readable through fsGroup 1000.
+    defaultMode: 288
+    sources:
+      {{- range $s := index $by $mod }}
+      - secret:
+          name: {{ $s.name }}
+          items:
+            - key: {{ $s.key }}
+              path: {{ $s.path }}
+      {{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "mooring.secretMounts" -}}
+{{- $mods := list -}}
+{{- range $s := .secrets -}}
+{{- $mods = append $mods $s.module -}}
+{{- end -}}
+{{- range $mod := uniq $mods | sortAlpha }}
+- name: secrets-{{ $mod }}
+  mountPath: /var/run/secrets/mooring/{{ $mod }}
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{/* mooring.settings: the merged managed settings as JSON; empty when no module contributes any. */}}
+{{- define "mooring.settings" -}}
+{{- with .settings -}}
+{{- toPrettyJson . -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "mooring.containerSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+runAsNonRoot: true
+runAsUser: 1000
+runAsGroup: 1000
+capabilities:
+  drop:
+    - ALL
+{{- end -}}
+
+{{/* GitHub hosts for git over HTTPS and SSH, the API, raw content and GHCR; shared by the github, repos and skills fragments. */}}
+{{- define "mooring.githubEgress" -}}
+- host: github.com
+  ports: [443, 22]
+- host: api.github.com
+  ports: [443]
+- host: "*.githubusercontent.com"
+  ports: [443]
+- host: ghcr.io
+  ports: [443]
+- host: pkg-containers.githubusercontent.com
+  ports: [443]
+{{- end -}}
+
+{{/* Volume mounts shared by fetch, background and agent. Takes the merged modules. */}}
+{{- define "mooring.agentVolumeMounts" -}}
+- name: home
+  mountPath: /home/agent
+- name: tmp
+  mountPath: /tmp
+- name: run
+  mountPath: /run/mooring
+- name: config
+  mountPath: /etc/mooring
+  readOnly: true
+{{- if include "mooring.settings" . }}
+- name: managed
+  mountPath: /etc/claude-code
+  readOnly: true
+{{- end }}
+{{- include "mooring.secretMounts" . }}
 {{- end -}}

@@ -1,35 +1,39 @@
-{{- $host := printf "%s.%s" .Values.session .Values.ssh.domain -}}
-Claude agent {{ include "agent-mooring.fullname" . }} (Claude Code {{ .Values.image.tag | default .Chart.AppVersion }}).
+{{- $name := include "mooring.fullname" . -}}
+{{- $m := include "mooring.modules" . | fromJson -}}
+Session {{ $name }}; modules: {{ join " " $m.order | default "none" }}.
+{{- if eq .Values.ingress.mode "gateway" }}
+{{- $host := include "mooring.sshHost" . }}
 
-1. Add this once to ~/.ssh/config. The Gateway passes TLS through; the pod's
-   tls sidecar terminates it with Secret {{ include "agent-mooring.tlsSecretName" . }}.
+Add this once to ~/.ssh/config. The Gateway passes TLS through; the pod's
+tls sidecar terminates it.
 
-   Host *.{{ .Values.ssh.domain }}
-     User agent
-     ProxyCommand openssl s_client -quiet -verify_return_error -servername %h -connect %h:443
+  Host *.{{ .Values.ingress.domain }}
+    User agent
+    ProxyCommand openssl s_client -quiet -verify_return_error -servername %h -connect %h:443
 
-{{- if eq .Values.multiplexer "rex" }}
-2. Open the Rex session "main" from a Rex client (plain ssh gets a shell):
+Then connect:
 
-   rex hosts add {{ .Values.session }} ssh://agent@{{ $host }}
+  ssh {{ $host }}
+{{- else if eq .Values.ingress.mode "loadBalancer" }}
+
+Find the Service address, then connect:
+
+  kubectl get service -n {{ .Release.Namespace }} {{ $name }} -o jsonpath='{.status.loadBalancer.ingress[0]}'
+  ssh -p 2222 agent@<address>
 {{- else }}
-2. Attach the tmux session:
 
-   ssh {{ $host }}
+Forward the port, then connect:
+
+  kubectl port-forward -n {{ .Release.Namespace }} pod/{{ $name }}-0 2222:2222
+  ssh -p 2222 agent@localhost
 {{- end }}
 
-3. First run only: in the Claude pane, run /login (or `claude auth login` in a
-   shell), then /config -> "Enable Remote Control for all sessions".
-   The session then shows up at claude.ai/code as {{ include "agent-mooring.fullname" . }}.
+After login, `mooring-status` shows each module's start-up steps. Details:
 
-ACP from Zed: agent command `ssh {{ $host }} claude-code-acp`.
-{{- $repos := include "agent-mooring.repos" . }}
-{{- $skills := .Values.skills.repo }}
-{{- if or $repos $skills }}
-
-The PAT for {{ join ", " (compact (list $repos $skills)) }} (one token covering all of them) is read from OpenBao kv/{{ include "agent-mooring.fullname" . }}/github (property token).
+  kubectl logs -n {{ .Release.Namespace }} {{ $name }}-0 -c agent
+{{- if $m.fetch }}
+  kubectl logs -n {{ .Release.Namespace }} {{ $name }}-0 -c fetch
 {{- end }}
-{{- if $skills }}
-
-Skills: {{ $skills }} ({{ .Values.skills.ref }}) is cloned to ~/.claude/skills and fast-forwarded on every start and session. An existing non-git ~/.claude/skills is moved to ~/.claude/skills.local-<timestamp>.
+{{- if $m.background }}
+  kubectl logs -n {{ .Release.Namespace }} {{ $name }}-0 -c background
 {{- end }}

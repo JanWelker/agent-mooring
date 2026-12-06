@@ -1,0 +1,240 @@
+#!/usr/bin/env bats
+# shellcheck disable=SC2016 # single quotes hold code and expected text for the script under test
+# mooring-entrypoint (phase 2), with the ssh-keygen, sshd and mooring-session
+# stubs and fixture modules in $BATS_TEST_TMPDIR/modules.
+#
+# Start-up steps:
+#   empty PVC                                    exit 0; state-version 1 written; host keys, authorized_keys (0600), env, sshd_config, ready; sshd -D -e started
+#   host keys exist                              not generated again
+#   authorized_keys source missing               warning; empty authorized_keys
+#   env file                                     exports with quoting; no HOME, tokens or MOORING_PHASE; mode 0600
+#   MOORING_SSHD_LISTEN                          host and port in sshd_config; a value without a port: exit 1
+#   stale ready marker                           removed before the modules run
+# State version:
+#   missing                                      written (1), modules configured
+#   older                                        upgraded, modules configured
+#   newer, or not a number                       mooring.json failed, no module configured, no session, ready and sshd still there, file untouched
+#   good again                                   an old mooring.json is removed
+# Modules:
+#   configure failure                            status failed with the last output line, loop continues, ready written, exit 0
+#   configure success                            status ok, env_set lines in the env file
+#   module without configure.sh                  skipped
+# Session:
+#   harness module enabled                       mooring-session started
+#   no harness                                   not started
+# check:
+#   `check`                                      configure runs, `sshd -t -f <config>`, no session, no -D
+# Usage:
+#   unknown argument                             exit 1
+
+load helpers
+
+setup() {
+  setup_env
+  entry="$REPO_ROOT/rootfs/usr/local/bin/mooring-entrypoint"
+  export MOORING_MODULES_DIR="$BATS_TEST_TMPDIR/modules"
+  mkdir -p "$MOORING_MODULES_DIR" "$MOORING_ETC_DIR/ssh"
+  echo 'ssh-ed25519 AAAA test@example' >"$MOORING_ETC_DIR/ssh/authorized_keys"
+  export MOORING_SESSION=demo
+}
+
+# module <name> <kind> [<configure.sh body>]
+module() {
+  mkdir -p "$MOORING_MODULES_DIR/$1"
+  printf 'name: %s\ndescription: test\nkind: %s\n' "$1" "$2" >"$MOORING_MODULES_DIR/$1/module.yaml"
+  if [ -n "${3:-}" ]; then
+    printf '#!/usr/bin/env bash\nset -euo pipefail\n. "$MOORING_LIB"\n%s\n' "$3" >"$MOORING_MODULES_DIR/$1/configure.sh"
+    chmod +x "$MOORING_MODULES_DIR/$1/configure.sh"
+  fi
+}
+
+# wait_for_log <regex>: the backgrounded mooring-session logs after the
+# entrypoint has exec'd sshd.
+wait_for_log() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    logged_re "$1" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+@test "an empty PVC gets state version, host keys, authorized_keys, env, sshd config and ready" {
+  export GH_TOKEN=secret-token FOO="a'b c"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/.mooring/state-version")" = 1 ]
+  [ -s "$HOME/.ssh/host/ssh_host_ed25519_key" ]
+  [ -s "$HOME/.ssh/host/ssh_host_ecdsa_key.pub" ]
+  [ "$(cat "$HOME/.ssh/authorized_keys")" = 'ssh-ed25519 AAAA test@example' ]
+  [ "$(stat -c %a "$HOME/.ssh/authorized_keys")" = 600 ]
+  [ -f "$MOORING_RUN_DIR/ready" ]
+  logged_re "^sshd -D -e -f $MOORING_RUN_DIR/sshd_config\$"
+  grep -qx 'Port 2222' "$MOORING_RUN_DIR/sshd_config"
+  grep -qx 'ListenAddress 0.0.0.0' "$MOORING_RUN_DIR/sshd_config"
+  grep -qx 'ForceCommand /usr/local/bin/mooring-shell' "$MOORING_RUN_DIR/sshd_config"
+  grep -qx "HostKey $HOME/.ssh/host/ssh_host_ed25519_key" "$MOORING_RUN_DIR/sshd_config"
+  logged_re '^ssh-keygen -q -t ed25519 -N  -C mooring-demo -f '
+}
+
+@test "the env file quotes values and leaves out HOME, tokens and phase variables" {
+  export GH_TOKEN=secret-token ARGOCD_AUTH_TOKEN=argo-secret FOO="a'b c" MOORING_MODULES=""
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %a "$MOORING_RUN_DIR/env")" = 600 ]
+  run grep -q 'secret-token\|argo-secret\|^export HOME=\|MOORING_PHASE' "$MOORING_RUN_DIR/env"
+  [ "$status" -eq 1 ]
+  grep -q '^export MOORING_SESSION=' "$MOORING_RUN_DIR/env"
+  [ "$(bash -c '. "$1"; printf %s "$FOO"' _ "$MOORING_RUN_DIR/env")" = "a'b c" ]
+  [ "$(bash -c '. "$1"; printf %s "$XDG_RUNTIME_DIR"' _ "$MOORING_RUN_DIR/env")" = "$XDG_RUNTIME_DIR" ]
+}
+
+@test "existing host keys are kept" {
+  run "$entry"
+  [ "$status" -eq 0 ]
+  echo kept >"$HOME/.ssh/host/ssh_host_ed25519_key"
+  : >"$STUB_LOG"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(call_count ssh-keygen)" -eq 0 ]
+  [ "$(cat "$HOME/.ssh/host/ssh_host_ed25519_key")" = kept ]
+}
+
+@test "without an authorized_keys source nobody can log in" {
+  rm "$MOORING_ETC_DIR/ssh/authorized_keys"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nobody can log in"* ]]
+  [ ! -s "$HOME/.ssh/authorized_keys" ]
+  [ "$(stat -c %a "$HOME/.ssh/authorized_keys")" = 600 ]
+}
+
+@test "MOORING_SSHD_LISTEN sets host and port, and must have both" {
+  MOORING_SSHD_LISTEN=127.0.0.1:2223 run "$entry"
+  [ "$status" -eq 0 ]
+  grep -qx 'Port 2223' "$MOORING_RUN_DIR/sshd_config"
+  grep -qx 'ListenAddress 127.0.0.1' "$MOORING_RUN_DIR/sshd_config"
+  MOORING_SSHD_LISTEN=2223 run "$entry"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"must be host:port"* ]]
+}
+
+@test "a stale ready marker is removed before the modules run" {
+  mkdir -p "$MOORING_RUN_DIR"
+  touch "$MOORING_RUN_DIR/ready"
+  module probe integration '[ ! -e "$MOORING_RUN_DIR/ready" ] || exit 1'
+  enable probe
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(status_of probe)" = ok ]
+}
+
+@test "state version: missing is written and the modules run" {
+  module probe integration 'touch "$HOME/configured"'
+  enable probe
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/.mooring/state-version")" = 1 ]
+  [ -e "$HOME/configured" ]
+}
+
+@test "state version: older is upgraded and the modules run" {
+  module probe integration 'touch "$HOME/configured"'
+  enable probe
+  mkdir -p "$HOME/.mooring"
+  echo 0 >"$HOME/.mooring/state-version"
+  MOORING_STATE_VERSION=2 run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/.mooring/state-version")" = 2 ]
+  [[ "$output" == *"upgraded from 0 to 2"* ]]
+  [ -e "$HOME/configured" ]
+}
+
+@test "state version: newer starts sshd only and records why" {
+  module probe integration 'touch "$HOME/configured"'
+  module claude-code harness
+  enable probe claude-code
+  mkdir -p "$HOME/.mooring"
+  echo 7 >"$HOME/.mooring/state-version"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/.mooring/state-version")" = 7 ]
+  [ ! -e "$HOME/configured" ]
+  [ "$(status_of mooring)" = failed ]
+  [[ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .message)" == *"PVC state version 7 is not supported"* ]]
+  [ ! -e "$MOORING_STATUS_DIR/probe.json" ]
+  [ -f "$MOORING_RUN_DIR/ready" ]
+  logged_re '^sshd -D '
+  sleep 0.3
+  [ "$(call_count mooring-session)" -eq 0 ]
+}
+
+@test "state version: a value that is not a number counts as newer" {
+  module probe integration 'touch "$HOME/configured"'
+  enable probe
+  mkdir -p "$HOME/.mooring"
+  echo garbage >"$HOME/.mooring/state-version"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/configured" ]
+  [ "$(status_of mooring)" = failed ]
+}
+
+@test "state version: the failure record goes away when the version fits again" {
+  write_status mooring failed configure "old"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MOORING_STATUS_DIR/mooring.json" ]
+}
+
+@test "a configure failure is recorded and the loop continues" {
+  module bad integration 'echo "about to fail"; echo "the real reason" >&2; exit 3'
+  module good integration 'env_set GOOD_VAR yes'
+  module nofile integration
+  enable bad nofile good
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(status_of bad)" = failed ]
+  [ "$(jqf "$MOORING_STATUS_DIR/bad.json" .exit)" = 3 ]
+  [ "$(jqf "$MOORING_STATUS_DIR/bad.json" .message)" = "the real reason" ]
+  [ "$(jqf "$MOORING_STATUS_DIR/bad.json" .phase)" = configure ]
+  [ "$(status_of good)" = ok ]
+  [ ! -e "$MOORING_STATUS_DIR/nofile.json" ]
+  grep -qx "export GOOD_VAR='yes'" "$MOORING_RUN_DIR/env"
+  [ -f "$MOORING_RUN_DIR/ready" ]
+  logged_re '^sshd -D '
+  [[ "$output" == *"[configure] [bad] about to fail"* ]]
+}
+
+@test "a harness module starts mooring-session; without one it is not started" {
+  module probe integration 'true'
+  enable probe
+  run "$entry"
+  [ "$status" -eq 0 ]
+  sleep 0.3
+  [ "$(call_count mooring-session)" -eq 0 ]
+  module h harness 'true'
+  enable probe h
+  rm -f "$MOORING_RUN_DIR/ready"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  wait_for_log '^mooring-session$'
+}
+
+@test "check configures, runs sshd -t and starts no session" {
+  module h harness 'touch "$HOME/configured"'
+  enable h
+  run "$entry" check
+  [ "$status" -eq 0 ]
+  [ -e "$HOME/configured" ]
+  [ -f "$MOORING_RUN_DIR/ready" ]
+  logged "sshd -t -f $MOORING_RUN_DIR/sshd_config"
+  not_logged_re '^sshd -D'
+  sleep 0.3
+  [ "$(call_count mooring-session)" -eq 0 ]
+}
+
+@test "an unknown argument fails" {
+  run "$entry" bogus
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"usage: mooring-entrypoint"* ]]
+}

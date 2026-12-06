@@ -1,0 +1,5 @@
+name: github
+description: GitHub token for gh and git over HTTPS, read on every call, and the git identity of its user
+kind: integration
+background:
+  timeout: 60

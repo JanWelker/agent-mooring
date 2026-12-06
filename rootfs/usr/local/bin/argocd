@@ -1,6 +1,12 @@
-#!/bin/bash
-# argocd with the current Argo CD token; see agent-token.
-if token="$(/usr/local/bin/agent-token argocd)"; then
+#!/usr/bin/env bash
+# argocd with the current Argo CD token, read on every call through
+# mooring-token. Without a token, an inherited ARGOCD_AUTH_TOKEN is dropped.
+set -euo pipefail
+
+if token="$(mooring-token argocd 2>/dev/null)"; then
   export ARGOCD_AUTH_TOKEN="$token"
+else
+  unset ARGOCD_AUTH_TOKEN
 fi
-exec /usr/local/libexec/argocd "$@"
+unset token
+exec "${MOORING_REAL_ARGOCD:-/usr/local/libexec/argocd}" "$@"

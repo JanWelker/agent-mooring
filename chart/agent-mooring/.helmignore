@@ -1,3 +1,7 @@
+# Test suites, fixtures and the helm-docs template stay out of the package.
+# modules/ holds the module fragments the templates load; it must ship.
 ci/
+tests/
+README.md.gotmpl
 *.tgz
 .DS_Store

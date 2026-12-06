@@ -1,0 +1,113 @@
+#!/usr/bin/env bats
+# scripts/check-licenses.sh with the docker stub: `docker buildx imagetools
+# inspect` prints an SBOM from a file; `docker run ... ls /opt/mooring/baked`
+# exits 0 when the directory exists (STUB_DOCKER_EXIT_run=1: it does not).
+#
+#   all licenses allowed                         exit 0, summary "0 finding(s)"
+#   an allowed OR choice, AND of allowed ones    exit 0
+#   one AND part not allowed                     exit 1, "not allowed: <pkg>"
+#   no choice of an OR allowed                   exit 1
+#   WITH exception                               counts as the base license
+#   parentheses                                  `(MIT OR GPL-3.0-only) AND ISC` passes
+#   licenseConcluded NOASSERTION                 licenseDeclared is used
+#   no license at all                            listed, counted as without license, exit 0
+#   SBOM with several documents                  all packages checked
+#   no packages in the SBOM                      exit 1
+#   image with /opt/mooring/baked                exit 1
+#   no argument, two arguments                   exit 2
+
+load helpers
+
+setup() {
+  setup_env
+  chk="$REPO_ROOT/scripts/check-licenses.sh"
+  export STUB_DOCKER_EXIT_run=1
+  export STUB_DOCKER_OUT_FILE_buildx="$BATS_TEST_TMPDIR/sbom.json"
+}
+
+# sbom <name=license>...: an SPDX document with these packages.
+sbom() {
+  local p
+  for p in "$@"; do
+    printf '%s\n' "$p"
+  done | jq -R -s '
+    {SPDX: {spdxVersion: "SPDX-2.3",
+      packages: (split("\n") | map(select(. != "") | split("=")
+        | {name: .[0], versionInfo: "1.0", licenseConcluded: .[1], licenseDeclared: (.[2] // "NOASSERTION")}))}}' \
+    >"$BATS_TEST_TMPDIR/sbom.json"
+}
+
+@test "allowed licenses pass" {
+  sbom 'a=MIT' 'b=Apache-2.0' 'c=GPL-2.0-only'
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"3 packages, 0 without a license, 0 finding(s)"* ]]
+  logged_re '^docker buildx imagetools inspect --format \{\{json \.SBOM\}\} img:1$'
+}
+
+@test "OR needs one allowed choice, AND needs all" {
+  sbom 'a=GPL-3.0-only OR MIT' 'b=MIT AND ISC' 'c=(MIT OR GPL-3.0-only) AND ISC'
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+  sbom 'a=MIT AND AGPL-3.0-only'
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not allowed: a 1.0 (MIT AND AGPL-3.0-only)"* ]]
+  sbom 'a=AGPL-3.0-only OR SSPL-1.0'
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+}
+
+@test "an exception counts as its base license" {
+  sbom 'a=GPL-2.0-or-later WITH Classpath-exception-2.0'
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+}
+
+@test "a missing concluded license falls back to the declared one" {
+  sbom 'a=NOASSERTION=MIT' 'b=NOASSERTION=AGPL-3.0-only'
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not allowed: b"* ]]
+  [[ "$output" != *"not allowed: a"* ]]
+}
+
+@test "packages without a license are listed but do not fail" {
+  sbom 'a=NOASSERTION' 'b=MIT'
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no license recorded: a 1.0"* ]]
+  [[ "$output" == *"1 without a license"* ]]
+}
+
+@test "the packages of every document of a multi-platform SBOM are checked" {
+  jq -n '{"linux/amd64": {SPDX: {spdxVersion: "SPDX-2.3", packages: [{name: "a", licenseConcluded: "MIT"}]}},
+          "linux/arm64": {SPDX: {spdxVersion: "SPDX-2.3", packages: [{name: "b", licenseConcluded: "AGPL-3.0-only"}]}}}' \
+    >"$BATS_TEST_TMPDIR/sbom.json"
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not allowed: b"* ]]
+}
+
+@test "an SBOM without packages fails" {
+  echo '{}' >"$BATS_TEST_TMPDIR/sbom.json"
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no SPDX packages"* ]]
+}
+
+@test "an image that holds /opt/mooring/baked fails" {
+  sbom 'a=MIT'
+  export STUB_DOCKER_EXIT_run=0
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"contains /opt/mooring/baked"* ]]
+  logged_re '^docker run --rm --entrypoint ls img:1 /opt/mooring/baked$'
+}
+
+@test "usage: exactly one image" {
+  run "$chk"
+  [ "$status" -eq 2 ]
+  run "$chk" a b
+  [ "$status" -eq 2 ]
+}

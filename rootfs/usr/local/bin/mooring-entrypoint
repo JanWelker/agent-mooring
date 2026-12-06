@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Phase 2, the agent container's entrypoint (under tini). Offline: it only
+# writes files on the PVC, the /tmp emptyDir and /run/mooring.
+#
+#   mooring-entrypoint          prepare, configure the modules, start the
+#                               harness session, exec sshd
+#   mooring-entrypoint check    prepare and configure, then `sshd -t`
+#
+# Steps:
+#   1. state version of the PVC (~/.mooring/state-version)
+#   2. status directory and XDG_RUNTIME_DIR
+#   3. host keys in ~/.ssh/host/, generated once
+#   4. ~/.ssh/authorized_keys from $MOORING_ETC_DIR/ssh/authorized_keys
+#   5. the env file $MOORING_RUN_DIR/env
+#   6. the sshd config $MOORING_RUN_DIR/sshd_config
+#   7. each enabled module's configure.sh, 30 s each
+#   8. the ready marker $MOORING_RUN_DIR/ready
+#   9. mooring-session in the background when a harness is enabled
+#  10. exec sshd
+# A state version newer than the image's skips steps 7 and 9: sshd starts,
+# nothing on the PVC is touched by the modules.
+set -euo pipefail
+
+: "${HOME:=/home/agent}"
+: "${MOORING_ETC_DIR:=/etc/mooring}"
+: "${MOORING_STATE_VERSION:=1}"
+export MOORING_PHASE=configure MOORING_MODULE=""
+# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
+. "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+
+mode="${1:-run}"
+case "$mode" in
+  run | check) ;;
+  *) fail "usage: mooring-entrypoint [check]" ;;
+esac
+
+umask 077
+mkdir -p "$MOORING_RUN_DIR" "$MOORING_STATUS_DIR"
+chmod 0755 "$MOORING_RUN_DIR" "$MOORING_STATUS_DIR" 2>/dev/null || true
+rm -f "$MOORING_RUN_DIR/ready" "$MOORING_STATUS_DIR/mooring.json"
+
+# 1. State version. Missing: a new PVC, or one from before 1.0. Older: run
+# the upgrade steps (version 1 has none). Newer: a downgrade, which is not
+# done silently: no module touches the PVC, the status says why.
+state_file="$HOME/.mooring/state-version"
+state_ok=true
+have="$(tr -d '[:space:]' 2>/dev/null <"$state_file" || true)"
+if [ -z "$have" ]; then
+  mkdir -p "${state_file%/*}"
+  echo "$MOORING_STATE_VERSION" >"$state_file"
+  log "state version $MOORING_STATE_VERSION written"
+elif ! [[ "$have" =~ ^[0-9]+$ ]] || [ "$have" -gt "$MOORING_STATE_VERSION" ]; then
+  state_ok=false
+  msg="PVC state version $have is not supported by this image (state version $MOORING_STATE_VERSION); modules not configured, sshd only"
+  warn "$msg"
+  status_end mooring failed 1 "$msg"
+elif [ "$have" -lt "$MOORING_STATE_VERSION" ]; then
+  # Upgrade steps from $have to $MOORING_STATE_VERSION go here; 1 has none.
+  echo "$MOORING_STATE_VERSION" >"$state_file"
+  log "state version upgraded from $have to $MOORING_STATE_VERSION"
+fi
+
+# 2. fsGroup leaves /tmp and $HOME shared-writable without the sticky bit,
+# which Claude Code refuses for its sockets. /dev/shm is a sticky tmpfs.
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  if mkdir -p /dev/shm/mooring 2>/dev/null; then
+    export XDG_RUNTIME_DIR=/dev/shm/mooring
+  else
+    warn "cannot create /dev/shm/mooring; XDG_RUNTIME_DIR left unset"
+  fi
+else
+  mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || warn "cannot create $XDG_RUNTIME_DIR"
+fi
+[ ! -d "${XDG_RUNTIME_DIR:-/nonexistent}" ] || chmod 0700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+
+# 3. Host keys, once, on the PVC, so the fingerprint survives restarts.
+host_dir="$HOME/.ssh/host"
+mkdir -p "$host_dir"
+for type in ed25519 ecdsa; do
+  key="$host_dir/ssh_host_${type}_key"
+  if [ ! -s "$key" ]; then
+    log "generating the $type host key"
+    rm -f "$key" "$key.pub"
+    ssh-keygen -q -t "$type" -N '' -C "mooring-${MOORING_SESSION:-agent}" -f "$key"
+  fi
+done
+
+# 4. authorized_keys: the ConfigMap is the source of truth.
+keys_src="$MOORING_ETC_DIR/ssh/authorized_keys"
+if [ -r "$keys_src" ]; then
+  install -m 0600 "$keys_src" "$HOME/.ssh/authorized_keys"
+else
+  warn "no $keys_src; nobody can log in"
+  : >"$HOME/.ssh/authorized_keys"
+  chmod 0600 "$HOME/.ssh/authorized_keys"
+fi
+
+# 5. The env file: the container environment for ssh logins, tmux and Rex
+# panes and the background sidecar. Tokens are files, never in here.
+skip_env='^(HOME|HOSTNAME|OLDPWD|PWD|SHLVL|TERM|USER|LOGNAME|SHELL|MAIL|_|MOORING_ENV_LOADED|MOORING_PHASE|MOORING_MODULE|MOORING_PREFIXED|GH_TOKEN|GITHUB_TOKEN|ARGOCD_AUTH_TOKEN)$'
+tmp_env="$(mktemp "$MOORING_RUN_DIR/.env.XXXXXX")"
+{
+  echo "# Written by mooring-entrypoint on every start; do not edit."
+  while IFS= read -r name; do
+    [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    [[ "$name" =~ $skip_env ]] && continue
+    printf 'export %s=%s\n' "$name" "$(env_quote "${!name}")"
+  done < <(compgen -e | sort)
+} >"$tmp_env"
+chmod 0600 "$tmp_env"
+mv -f "$tmp_env" "$MOORING_ENV_FILE"
+
+# 6. sshd config.
+listen="${MOORING_SSHD_LISTEN:-0.0.0.0:2222}"
+listen_host="${listen%:*}"
+listen_port="${listen##*:}"
+if [ "$listen_host" = "$listen" ] || ! [[ "$listen_port" =~ ^[0-9]+$ ]]; then
+  fail "MOORING_SSHD_LISTEN must be host:port, not '$listen'"
+fi
+sshd_config="$MOORING_RUN_DIR/sshd_config"
+cat >"$sshd_config" <<CONF
+ListenAddress $listen_host
+Port $listen_port
+HostKey $host_dir/ssh_host_ed25519_key
+HostKey $host_dir/ssh_host_ecdsa_key
+PidFile $MOORING_RUN_DIR/sshd.pid
+AuthorizedKeysFile .ssh/authorized_keys
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+PermitRootLogin no
+AllowUsers agent
+# fsGroup leaves the PVC root group-writable and owned by root.
+StrictModes no
+PermitUserEnvironment no
+AllowAgentForwarding no
+AllowTcpForwarding local
+X11Forwarding no
+PermitTunnel no
+PrintMotd no
+ClientAliveInterval 30
+ClientAliveCountMax 4
+AcceptEnv LANG LC_* COLORTERM
+Subsystem sftp /usr/lib/ssh/sftp-server
+ForceCommand /usr/local/bin/mooring-shell
+CONF
+
+# 7. Module configuration, in the order of MOORING_MODULES. A failure is
+# recorded in the module's status file and does not stop the loop.
+if [ "$state_ok" = true ]; then
+  for m in $(enabled_modules); do
+    script="$MOORING_MODULES_DIR/$m/configure.sh"
+    [ -f "$script" ] || continue
+    run_step "$m" configure 30 "$script" || warn "configure.sh of $m failed"
+  done
+fi
+
+# 8. Ready: the background sidecar waits for this file.
+date -u +%Y-%m-%dT%H:%M:%SZ >"$MOORING_RUN_DIR/ready"
+chmod 0644 "$MOORING_RUN_DIR/ready"
+
+sshd_bin="$(command -v sshd || echo /usr/sbin/sshd)"
+if [ "$mode" = check ]; then
+  exec "$sshd_bin" -t -f "$sshd_config"
+fi
+
+# 9. The harness session; it waits for the repository clones itself.
+if [ "$state_ok" = true ] && harness_module >/dev/null; then
+  mooring-session &
+fi
+
+# 10. sshd in the foreground; its -e log goes to the container log.
+exec "$sshd_bin" -D -e -f "$sshd_config"

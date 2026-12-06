@@ -1,0 +1,7 @@
+# renovate: datasource=github-releases depName=kubernetes/kubernetes
+version: 1.37.3
+url: https://dl.k8s.io/release/v{version}/bin/linux/{arch}/kubectl
+arch: {amd64: amd64, arm64: arm64}
+verify:
+  method: sha256-file
+  url: https://dl.k8s.io/release/v{version}/bin/linux/{arch}/kubectl.sha256

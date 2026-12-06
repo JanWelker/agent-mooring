@@ -1,3 +1,4 @@
-ignored:
-  # Debian package versions roll within a release; the base image digest pins them.
-  - DL3008
+# No rules are ignored globally. The base images are pinned by digest; Wolfi
+# packages are left unpinned on purpose (refreshed with WOLFI_REFRESH), so the
+# Dockerfile ignores DL3018 inline where it installs them.
+ignored: []

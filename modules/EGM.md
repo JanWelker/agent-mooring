@@ -1,0 +1,92 @@
+# modules
+
+## Overview
+
+One directory per module: anything the chart can turn on. The Dockerfile's
+`modules` stage copies `modules/` to `/opt/mooring/modules/` and runs each
+`install.sh` in name order; the runtime scripts in `rootfs/usr/local/bin/`
+run the other scripts in their phase. The guide is [README.md](README.md);
+this file is the contract (contracts C2 and C4 of
+`docs/designs/agent-mooring-1.0.md`, with the details fixed by the
+implementation).
+
+## Interface
+
+### Manifest (`module.yaml`, C4)
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The directory name |
+| `description` | One line, for the generated table in `docs/modules.md` |
+| `kind` | `harness`, `plugin`, `integration` or `runtime` |
+| `plugin.for` | Plugins: the harness module (`claude-code`) |
+| `requires` | List of modules that must be enabled |
+| `version`, `digest` | Pinned upstream version (and commit), `# renovate: datasource=... depName=...` on the line above `version:` (C5 regex) |
+| `fetch.method` | `sha256` or `gpg-manifest` |
+| `fetch.bin` | Files of the fetched directory linked into `~/.local/bin/` |
+| `fetch.timeout` | Seconds, default 300 |
+| `fetch.chartVersion` | `true`: the version is `MOORING_<NAME>_VERSION`; no `version:` line |
+| `fetch.extract` | `sha256`: file to take from the `.tar.gz` |
+| `fetch.manifest`, `fetch.signature`, `fetch.url`, `fetch.platform` | `gpg-manifest`: URL templates (`{version}`, `{platform}`) and the Docker-architecture-to-platform map |
+| `fetch.key`, `fetch.fingerprint`, `fetch.defaultVersion` | `gpg-manifest`: read by `install.sh` only |
+| `background.timeout` | Seconds, default 180 |
+| `url`, `arch`, `verify`, `extract`, `source`, `release` | Build-time download fields read by the module's own `install.sh` |
+
+`<NAME>` is the module name upper-cased with `-` replaced by `_`.
+
+### Files written by `install.sh` that the runtime reads
+
+| File | Module | Read by |
+| --- | --- | --- |
+| `/opt/mooring/modules/<name>/fetch.env` (`VERSION`, `URL_AMD64`, `SHA256_AMD64`, `URL_ARM64`, `SHA256_ARM64`) | `sha256` fetch modules (`rex`) | `mooring-fetch` |
+| `/opt/mooring/modules/<name>/key.asc`, `fingerprint`, `default-version` | `gpg-manifest` modules (`claude-code`) | `mooring-fetch` |
+| `/opt/mooring/plugins/<name>/.claude-plugin/plugin.json` | plugins with a plugin directory (`egm`) | `claude-code/configure.sh` links it into `/run/mooring/plugins/` |
+| `/opt/mooring/plugins/openappa/bundle.tar.gz`, `bundle.sha256`, `release` | `openappa` | `openappa/configure.sh` |
+| `/usr/local/bin/appa` | `openappa` | `openappa/configure.sh`, users |
+
+### Chart fragment (`chart/agent-mooring/modules/<name>.yaml`, C2)
+
+A Helm template rendered with `tpl` against the root context and parsed
+with `fromYaml`. Keys: `kind` (required, equal to `module.yaml`),
+`requires` (equal to `module.yaml`), `fetch` (`true` exactly when
+`module.yaml` has a `fetch` section), `background` (`true` exactly when the
+module has `background.sh`), `env`, `egress`, `ciliumEgress`, `files`
+(below `/etc/mooring/<name>/`), `secrets` (`{name, key, path?}`, mounted
+below `/var/run/secrets/mooring/<name>/`), `settings` (merged into Claude
+Code's managed settings). `kind`, `requires`, `fetch` and `background` are
+plain YAML at the top level, so `scripts/check-modules.sh` can read them
+without Helm.
+
+### What the scripts get
+
+Environment: the C3 variables (`MOORING_SESSION`, `MOORING_MODULES`,
+`MOORING_SSHD_LISTEN`, `MOORING_SSH_DOMAIN`, `MOORING_FETCH_MIRROR`,
+`MOORING_KUBERNETES_ACCESS`, the module's own variables, which are absent
+when the module is off), `MOORING_PHASE` and `MOORING_MODULE`. Phase 3
+scripts also get what phase 2 wrote to the env file. Path overrides, used
+only by tests: `MOORING_RUN_DIR` (`/tmp/mooring`), `MOORING_STATUS_DIR`
+(`$MOORING_RUN_DIR/status`), `MOORING_ETC_DIR` (`/etc/mooring`),
+`MOORING_MODULES_DIR` (`/opt/mooring/modules`), `MOORING_TOKEN_DIR`
+(`/var/run/secrets/mooring`), `MOORING_BAKED_DIR` (`/opt/mooring/baked`),
+`MOORING_PLUGINS_DIR` (`/opt/mooring/plugins`), `MOORING_PLUGIN_LINK_DIR`
+(`/run/mooring/plugins`), `MOORING_LIB` (`/usr/local/lib/mooring/lib.sh`).
+
+Tokens: `mooring-token <module>` prints `$MOORING_TOKEN_DIR/<module>/token`;
+scripts never write a token to the PVC or the env file.
+
+## Invariants
+
+- `configure.sh` is offline and only writes files, links and env-file lines
+  (`env_set`); `scripts/check-modules.sh` rejects network commands in it.
+- A failing `configure.sh` or `background.sh` is recorded in
+  `/tmp/mooring/status/<name>.json` (`state` `failed`, `exit`, `message` =
+  last output line) and does not stop the other modules. The file holds the
+  module's latest step: a module with two phases keeps the later one.
+- `install.sh` writes only below `$DESTDIR/opt/mooring/` and, for
+  `openappa`, `$DESTDIR/usr/local/bin/appa`; `/opt/mooring` is read-only at
+  run time.
+- Only plugin modules with `plugin.for: claude-code` and a
+  `.claude-plugin/plugin.json` are linked into `/run/mooring/plugins/`.
+- Every `*.sh` in a module directory is executable and starts with
+  `#!/usr/bin/env bash`; every module has `test.sh` and `README.md`
+  [scripts/check-modules.sh].

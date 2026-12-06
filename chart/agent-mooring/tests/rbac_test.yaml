@@ -1,0 +1,91 @@
+suite: rbac
+values:
+  - fixtures/base-values.yaml
+templates:
+  - serviceaccount.yaml
+  - role.yaml
+  - rolebinding.yaml
+  - statefulset.yaml
+  - configmap.yaml
+tests:
+  - it: none has a ServiceAccount without token automount and no Role
+    asserts:
+      - equal: {path: metadata.name, value: mooring-test}
+        template: serviceaccount.yaml
+      - equal: {path: automountServiceAccountToken, value: false}
+        template: serviceaccount.yaml
+      - hasDocuments: {count: 0}
+        template: role.yaml
+      - hasDocuments: {count: 0}
+        template: rolebinding.yaml
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+        template: statefulset.yaml
+      - equal: {path: spec.template.spec.serviceAccountName, value: mooring-test}
+        template: statefulset.yaml
+  - it: read binds a reader Role
+    set:
+      rbac.access: read
+    asserts:
+      - notExists: {path: automountServiceAccountToken}
+        template: serviceaccount.yaml
+      - isKind: {of: Role}
+        template: role.yaml
+      - equal: {path: "rules[0].verbs", value: [get, list, watch]}
+        template: role.yaml
+      - lengthEqual: {path: rules, count: 5}
+        template: role.yaml
+      - equal: {path: roleRef, value: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mooring-test}}
+        template: rolebinding.yaml
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: true}
+        template: statefulset.yaml
+  - it: write adds the write verbs, exec and port-forward
+    set:
+      rbac.access: write
+    asserts:
+      - equal: {path: "rules[1].verbs", value: [get, list, watch, create, update, patch, delete]}
+        template: role.yaml
+      - contains:
+          path: rules
+          content: {apiGroups: [""], resources: [pods/exec, pods/portforward], verbs: [create]}
+        template: role.yaml
+  - it: no rule names secrets
+    set:
+      rbac.access: write
+    asserts:
+      - notMatchRegex: {path: "rules[0].resources[0]", pattern: secrets}
+        template: role.yaml
+      - notContains: {path: "rules[0].resources", content: secrets}
+        template: role.yaml
+      - notContains: {path: "rules[5].resources", content: secrets}
+        template: role.yaml
+  - it: rbac.create false creates nothing
+    set:
+      rbac.create: false
+      rbac.access: write
+    asserts:
+      - hasDocuments: {count: 0}
+        template: serviceaccount.yaml
+      - hasDocuments: {count: 0}
+        template: role.yaml
+      - hasDocuments: {count: 0}
+        template: rolebinding.yaml
+  - it: an existing ServiceAccount is used and nothing is created
+    set:
+      rbac: {create: false, serviceAccountName: cluster-reader, access: read}
+    asserts:
+      - hasDocuments: {count: 0}
+        template: serviceaccount.yaml
+      - hasDocuments: {count: 0}
+        template: role.yaml
+      - hasDocuments: {count: 0}
+        template: rolebinding.yaml
+      - equal: {path: spec.template.spec.serviceAccountName, value: cluster-reader}
+        template: statefulset.yaml
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: true}
+        template: statefulset.yaml
+  - it: an existing ServiceAccount with rbac.create fails
+    set:
+      rbac: {create: true, serviceAccountName: cluster-reader}
+    asserts:
+      - failedTemplate: {errorMessage: "rbac.serviceAccountName names an existing ServiceAccount; set rbac.create: false with it"}
+        template: statefulset.yaml

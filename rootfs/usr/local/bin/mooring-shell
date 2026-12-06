@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# sshd ForceCommand. Without a command: print failed start-up steps, start
+# the session if it is not running (mooring-session), then attach the tmux
+# session "main"; when it runs in Rex, which has no in-terminal attach, print
+# how to reach it and open a login shell; with no session, a login shell.
+# With a command (scp, rsync, sftp, Rex's own client): run it as given, with
+# nothing printed.
+set -euo pipefail
+
+if [ -z "${MOORING_ENV_LOADED:-}" ] && [ -r "${MOORING_RUN_DIR:-/tmp/mooring}/env" ]; then
+  # shellcheck source=/dev/null
+  . "${MOORING_RUN_DIR:-/tmp/mooring}/env"
+  export MOORING_ENV_LOADED=1
+fi
+
+if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then
+  exec bash -c "$SSH_ORIGINAL_COMMAND"
+fi
+
+mooring-status --failed || true
+mooring-session || echo "mooring-shell: could not start the session; see mooring-status" >&2
+
+if tmux has-session -t main 2>/dev/null; then
+  exec tmux new -A -s main
+fi
+case " ${MOORING_MODULES:-} " in
+  *" rex "*)
+    if rex --autostart=false session inspect main >/dev/null 2>&1; then
+      echo "The session \"main\" runs in Rex. Open it from a Rex client:"
+      echo "  rex attach ssh://agent@${MOORING_SSH_DOMAIN:-<host>} main"
+      echo "This is a plain shell; \`rex capture -s main\` prints the session's screen."
+    fi
+    ;;
+esac
+exec bash -l

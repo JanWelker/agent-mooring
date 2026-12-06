@@ -1,0 +1,8 @@
+{{- /*
+Test fixture, not a module: a second harness fragment. fragments_test.yaml
+copies it to modules/second-harness.yaml in a scratch copy of the chart.
+*/ -}}
+kind: harness
+fetch: true
+env:
+  MOORING_SECOND_HARNESS_VERSION: "1.0.0"

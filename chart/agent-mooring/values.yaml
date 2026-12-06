@@ -1,140 +1,242 @@
-# -- Session name, a DNS label. Resources are named claude-<session>, the SSH
-# host is <session>.<ssh.domain>, and Remote Control shows claude-<session>.
+# -- (string) Required. Session name, a DNS label of at most 50 characters.
+# Resources are named `mooring-<session>`; in `gateway` mode the SSH host is
+# `<session>.<ingress.domain>`.
 session: ""
 
-# -- GitHub repositories (owner/name), each cloned once into $HOME/<name>. One
-# PAT per session at kv/claude-<session>/github must cover all of them. Empty
-# (with repo): no clone, no PAT, no GitHub egress.
-repos: []
-
-# -- Deprecated alias: appended to repos when set.
-repo: ""
-
-skills:
-  # -- Shared skills repository (owner/name), cloned to ~/.claude/skills and
-  # fast-forwarded on every start and session. Its root has the layout of
-  # ~/.claude/skills. The session's PAT must cover it; setting it alone is
-  # enough to get the PAT and GitHub egress.
-  repo: ""
-  # -- Branch to clone; a change is checked out on the next start.
-  ref: main
-
 image:
+  # -- Agent image.
   repository: ghcr.io/janwelker/agent-mooring
-  # -- Defaults to the chart's appVersion, the Claude Code version.
+  # -- Image tag; empty uses the chart's `appVersion`. Ignored when `image.digest` is set.
   tag: ""
-  # -- Image manifest digest (sha256:...), appended to the tag. The release
-  # workflow sets it in the packaged chart, so a re-pushed tag is re-pulled.
+  # -- Image digest (`sha256:...`). Wins over `image.tag`; the release sets it
+  # in the packaged chart.
   digest: ""
+  # -- Image pull policy.
   pullPolicy: IfNotPresent
 
-kubernetes:
-  # -- none: own ServiceAccount, no token. read: claude-reader. write: claude-writer.
-  access: none
-
-argocd:
-  enabled: false
-  server: argo-grpc.infra.k8s.wlkr.ch
-  # -- Egress to the `ingress` entity on 443. Needed when `server` is served
-  # by a Cilium Gateway in this cluster: its address is the `ingress` entity,
-  # which an FQDN rule never selects. Admits every hostname on the cluster's
-  # Gateways, not only `server`. Set false for a server outside the cluster.
-  gateway: true
-  # -- The Argo CD server pod behind that Gateway. Cilium also checks the
-  # caller's egress against the backend, so the pod needs a rule naming it.
-  # Empty `namespace` omits the rule.
-  backend:
-    namespace: argocd
-    labels:
-      app.kubernetes.io/name: argocd-server
-    port: 8080
-
 ssh:
-  # -- Public key lines for ~/.ssh/authorized_keys.
+  # -- Required. Public key lines for user `agent`, at least one.
   authorizedKeys: []
+
+ingress:
+  # -- How SSH is reached: `gateway` (TLS passthrough on a Gateway API
+  # TLSRoute, terminated by the `tls` sidecar), `loadBalancer` (a Service of
+  # type LoadBalancer) or `none` (`kubectl port-forward`).
+  mode: none
+  # -- Required in `gateway` mode. The SSH host is `<session>.<domain>`.
+  domain: ""
   gateway:
-    name: apps-gateway
-    namespace: kube-system
-    sectionName: ssh
-  domain: ssh.wlkr.ch
+    # -- Required in `gateway` mode. Gateway the TLSRoute attaches to.
+    name: ""
+    # -- Gateway namespace; empty uses the release namespace.
+    namespace: ""
+    # -- Gateway listener; empty attaches to every matching listener.
+    sectionName: ""
+  loadBalancer:
+    # -- Service annotations in `loadBalancer` mode.
+    annotations: {}
 
 tls:
-  # -- A kubernetes.io/tls Secret in the release namespace to serve instead of
-  # a per-session certificate, for example one *.<ssh.domain> wildcard shared
-  # by every session. Keeps session names out of certificate transparency logs.
+  # -- Where the `tls` sidecar's certificate comes from in `gateway` mode:
+  # `certManager` (a per-session Certificate) or `existingSecret`.
+  source: certManager
+  certManager:
+    # -- Required with `certManager`. Issuer of the per-session certificate.
+    issuerRef:
+      name: ""
+      kind: ClusterIssuer
+  # -- Required with `existingSecret`. A `kubernetes.io/tls` Secret in the
+  # release namespace, for example one wildcard shared by every session.
   existingSecret: ""
-  # -- Issuer of the per-session certificate the TLS sidecar serves when
-  # existingSecret is empty; the Gateway passes TLS through, so the pod
-  # terminates it.
-  issuerRef:
-    name: letsencrypt-prod
-    kind: ClusterIssuer
-  # -- The TLS sidecar image, a distroless build of cmd/tls-proxy.
   image:
+    # -- tls-proxy image, a distroless build of `cmd/tls-proxy`.
     repository: ghcr.io/janwelker/agent-mooring-tls-proxy
-    # -- Defaults to the chart's appVersion, like image.tag.
+    # -- Image tag; empty uses the chart's `appVersion`.
     tag: ""
-    # -- Set by the release workflow in the packaged chart, like image.digest.
+    # -- Image digest; wins over the tag. The release sets it.
     digest: ""
+    # -- Image pull policy.
     pullPolicy: IfNotPresent
 
-# -- Terminal multiplexer for the main session: tmux, or rex (Rex server,
-# superlogical.com), which agent-rex-install downloads into the PVC on start
-# and which opens egress to its download host. A failed download falls back to
-# tmux. Rex clients connect over the same SSH; a plain `ssh` gets a shell.
-multiplexer: tmux
+networkPolicy:
+  # -- `cilium` (a CiliumNetworkPolicy with host names), `kubernetes` (a plain
+  # NetworkPolicy, ports only) or `none`.
+  type: kubernetes
 
-acp:
-  # -- Allow npm registry egress for ACP clients; claude-code-acp itself is in the image.
-  enabled: false
+# -- Extra egress, added to what the enabled modules need: a list of
+# `{host, ports}`. `host` is a name or a `*.` pattern; `ports` defaults to
+# `[443]`. Cilium matches the host; a plain NetworkPolicy opens the ports only.
+extraEgress: []
 
-appa:
-  # -- Protect the main session with OpenAPPA: install its Claude Code plugin
-  # on start and run Claude under clappa. Opens GitHub egress for the install.
-  enabled: false
-  # -- Root OpenAPPA policy (`appa.toml`), installed over `~/.config/appa/appa.toml`
-  # on start when it loads; an invalid one keeps the current policy. Empty
-  # leaves the policy on the PVC to `/appa-guide`.
-  policy: ""
+secrets:
+  # -- Where module Secrets come from: `existingSecret` (Secrets you create)
+  # or `externalSecrets` (one ExternalSecret per module that needs a Secret).
+  source: existingSecret
+  externalSecrets:
+    # -- Required with `externalSecrets`. The SecretStore or ClusterSecretStore.
+    store:
+      name: ""
+      kind: ClusterSecretStore
 
-egm:
-  # -- Install the Elephant-Goldfish Model plugin (egm@egm, https://egm.dev) for
-  # Claude Code on start, at the release the image pins. Opens GitHub egress.
-  enabled: false
-
-# -- User-scope MCP servers, merged into ~/.claude.json on start; a server
-# removed here is removed there.
-mcpServers: {}
-
-# -- Extra egress: [{matchName: host, port: 443}] or [{matchPattern: "*.host", port: 443}].
-extraEgressFQDNs: []
-
-# -- Merged over the chart's default managed-settings.json.
-settings: {}
-
-# -- Managed CLAUDE.md (/etc/claude-code/CLAUDE.md) for every session in the pod.
-claudeMd: ""
+rbac:
+  # -- Create the ServiceAccount `mooring-<session>` and, for `read` and
+  # `write`, a Role and RoleBinding. With `false`, create a ServiceAccount of
+  # that name yourself, or name an existing one in `serviceAccountName`.
+  create: true
+  # -- Run the pod as this existing ServiceAccount instead of
+  # `mooring-<session>`; only with `create: false`. Its rights are whatever
+  # the cluster binds to it, for example a cluster-wide read role;
+  # `access` then only decides whether the token is mounted.
+  serviceAccountName: ""
+  # -- Kubernetes access of the agent in the release namespace: `none` (no
+  # token mounted), `read` or `write`. Never Secrets, never cluster-wide.
+  access: none
 
 persistence:
-  # -- Use this PVC instead of creating claude-<session>.
-  existingClaim: ""
+  # -- Size of the home volume.
   size: 20Gi
-  storageClass: rook-ceph-block
+  # -- StorageClass; empty uses the cluster default.
+  storageClass: ""
+  # -- Use this PVC instead of creating `mooring-<session>`.
+  existingClaim: ""
 
 resources:
-  requests:
-    cpu: 500m
-    memory: 2Gi
-  limits:
-    memory: 8Gi
+  # -- Resources of the `agent` container.
+  agent:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      memory: 8Gi
+  # -- Resources of the `background` sidecar.
+  background:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+  # -- Resources of the `fetch` init container.
+  fetch:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+  # -- Resources of the `tls` sidecar.
+  tls:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      memory: 128Mi
 
-secretStore:
-  name: openbao
-  kind: ClusterSecretStore
+# -- Pod node selector.
+nodeSelector: {}
+# -- Pod tolerations.
+tolerations: []
+# -- Pod affinity.
+affinity: {}
+# -- Extra pod annotations.
+podAnnotations: {}
+# -- Extra pod labels.
+podLabels: {}
 
-# -- Extra container env, as a list of EnvVar.
+# -- Extra environment for the `fetch`, `background` and `agent` containers,
+# as a list of EnvVar.
 extraEnv: []
 
-nodeSelector: {}
-tolerations: []
-affinity: {}
+fetch:
+  # -- Sets `MOORING_FETCH_MIRROR`: a URL whose scheme and host replace those
+  # of every download in the `fetch` init container; the path is kept.
+  mirror: ""
+
+# modules.claude-code.version -- Claude Code version to fetch; the default is
+# the version CI tested, bumped by Renovate.
+
+modules:
+  claude-code:
+    # -- Harness: Claude Code, downloaded and verified by the `fetch` init
+    # container, run in tmux session `main` with Remote Control.
+    enabled: false
+    # renovate: datasource=npm depName=@anthropic-ai/claude-code
+    version: "2.1.337"
+    # -- Fingerprint of Anthropic's Claude Code release signing key; the
+    # release manifest's signature must come from it.
+    signingKeyFingerprint: 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+    # -- Merged over the chart's default managed settings
+    # (`/etc/claude-code/managed-settings.json`).
+    settings: {}
+    # -- Written to `~/.claude/CLAUDE.md` on every start. Empty leaves that file alone.
+    claudeMd: ""
+  egm:
+    # -- Plugin: the Elephant-Goldfish Model (https://egm.dev) for Claude Code,
+    # from the image. Requires `claude-code`.
+    enabled: false
+  openappa:
+    # -- Plugin: OpenAPPA guardrails for Claude Code, from the image. Requires
+    # `claude-code`.
+    enabled: false
+    # -- Root OpenAPPA policy (`appa.toml`), installed over
+    # `~/.config/appa/appa.toml` when it loads. Empty leaves the policy on the
+    # PVC alone.
+    policy: ""
+  mcp:
+    # -- Integration: user-scope MCP servers for Claude Code. Requires `claude-code`.
+    enabled: false
+    # -- MCP servers, merged into `~/.claude.json` on start; a server removed
+    # here is removed there, servers added by hand are kept.
+    servers: {}
+  skills:
+    # -- Integration: a shared skills repository, cloned and fast-forwarded.
+    # Requires `github`.
+    enabled: false
+    # -- Required when enabled. Skills repository, `owner/name`.
+    repo: ""
+    # -- Branch to check out.
+    ref: main
+    # -- Where the clone lives.
+    path: ~/.claude/skills
+  repos:
+    # -- Integration: GitHub repositories cloned once into the home volume;
+    # never pulled or reset. Requires `github`.
+    enabled: false
+    # -- Repositories as `{repo, path}`: `repo` is `owner/name`, `path`
+    # defaults to `~/<name>`.
+    list: []
+  github:
+    # -- Integration: GitHub token for `gh` and git over HTTPS, and the git
+    # identity of the token's user.
+    enabled: false
+    secret:
+      # -- With `existingSecret`: the Secret holding the token; empty uses
+      # `mooring-<session>-github`.
+      name: ""
+      # -- With `existingSecret`: the key in the Secret. With
+      # `externalSecrets`: the property of the remote key.
+      key: token
+      # -- Required with `externalSecrets`: the remote key.
+      remoteKey: ""
+  argocd:
+    # -- Integration: the `argocd` CLI with a token.
+    enabled: false
+    # -- Required when enabled. Argo CD server host, reached on port 443 with gRPC-Web.
+    server: ""
+    backend:
+      # -- Cilium only: namespace of the Argo CD server pods, for a server
+      # behind a Cilium Gateway in this cluster. Empty omits the rule.
+      namespace: ""
+      # -- Cilium only: labels of the Argo CD server pods.
+      podLabels: {}
+    secret:
+      # -- With `existingSecret`: the Secret holding the token; empty uses
+      # `mooring-<session>-argocd`.
+      name: ""
+      # -- With `existingSecret`: the key in the Secret. With
+      # `externalSecrets`: the property of the remote key.
+      key: token
+      # -- Required with `externalSecrets`: the remote key.
+      remoteKey: ""
+  rex:
+    # -- Runtime: run the harness session in a Rex server (superlogical.com)
+    # instead of tmux, downloaded and verified by the `fetch` init container.
+    enabled: false

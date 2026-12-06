@@ -1,0 +1,4 @@
+# Follow `source` lines to files outside the checked set, resolved relative to
+# the script, so the `# shellcheck source=rootfs/...` directives work.
+external-sources=true
+source-path=SCRIPTDIR

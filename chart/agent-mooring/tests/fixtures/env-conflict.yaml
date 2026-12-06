@@ -1,0 +1,11 @@
+{{- /*
+Test fixture, not a module: sets an env name the skills fragment sets, and
+optionally one the chart reserves. fragments_test.yaml copies it to
+modules/env-conflict.yaml in a scratch copy of the chart.
+*/ -}}
+kind: integration
+env:
+  MOORING_SKILLS_REPO: other/skills
+  {{- if .Module.reserved }}
+  MOORING_SESSION: other
+  {{- end }}

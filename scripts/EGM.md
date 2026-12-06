@@ -1,0 +1,42 @@
+# scripts
+
+## Overview
+
+Scripts that run outside the agent image: in CI, in the release workflow,
+and by hand. None of them is copied into the image (`.dockerignore`
+excludes `scripts/`), and none sources `rootfs/usr/local/lib/mooring/lib.sh`.
+Each is bash with `set -euo pipefail` and documents its usage in its header.
+
+## Interface
+
+| Script | Run by | Purpose |
+| --- | --- | --- |
+| `check-modules.sh [--docs]` | `make modules` | Checks every `modules/<name>/` against contracts C2 and C4; `--docs` rewrites the tables in `tools/README.md` and `docs/modules.md` [check-modules.sh] |
+| `check-licenses.sh <image>` | `make image` | Fails on an SBOM license outside `licenses-allowed.txt` and on `/opt/mooring/baked` in the image [check-licenses.sh] |
+| `licenses-allowed.txt` | `check-licenses.sh` | SPDX identifiers allowed in the image, one per line |
+| `release/next-version.sh push\|schedule` | release workflow | Version to release or `skip` [release/next-version.sh] |
+| `release/cve-improved.sh <image> <last>` | release workflow, weekly | Whether a rebuild has fewer fixable HIGH and CRITICAL findings [release/cve-improved.sh] |
+| `release/package-diff.sh <image> <last>` | release workflow | Package changes between SBOMs, for the notes [release/package-diff.sh] |
+| `release/open-issue.sh <url> <trigger> <jobs>` | release workflow | Opens or updates the "Release failed" issue [release/open-issue.sh] |
+| `release/delete-old-tags.sh [--apply]` | maintainer, once | Deletes the 0.x tags and releases [release/delete-old-tags.sh] |
+| `spikes/inline-plugins.sh` | maintainer, by hand | The plugin measurements behind the 1.0 design [spikes/inline-plugins.sh] |
+
+Exit status: 0 on success, 1 on a finding or failure, 2 on a usage error.
+
+`check-modules.sh` reads `ROOT` (default: the repository root). When
+`chart/agent-mooring/modules/` exists it renders each fragment with `helm`
+(falling back to reading the plain top-level keys `kind`, `requires`,
+`fetch`, `background`) and compares them with `module.yaml`. When
+`docs/modules.md` does not exist, `--docs` skips it with a message.
+
+## Invariants
+
+- `check-modules.sh --docs` reproduces `tools/README.md` and
+  `docs/modules.md` byte for byte when no pin or module changed; `make
+  modules` fails on a difference [check-modules.sh:docs].
+- `check-modules.sh` rejects `curl`, `wget`, `git clone`, `gh repo clone`,
+  `npm` and `apk` outside comments in any `configure.sh`, because phase 2 is
+  offline [check-modules.sh:check_files].
+- `check-licenses.sh` counts packages without a license (`NOASSERTION`) but
+  does not fail on them; `X WITH exception` counts as `X`
+  [check-licenses.sh:satisfied].

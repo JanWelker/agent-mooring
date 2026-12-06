@@ -1,0 +1,119 @@
+# The fake Claude Code download server of the end-to-end test (tests/e2e/kind.sh):
+# Wolfi's nginx over plain HTTP on port 8080, serving the ConfigMap
+# fake-downloads that make-fake-downloads.sh generates. ConfigMap keys cannot
+# hold a `/`, so the files are flat and nginx maps the URL paths onto them:
+#   /claude-code-releases/<version>/<file>             -> <version>_<file>
+#   /claude-code-releases/<version>/<platform>/claude  -> <version>_<platform>_claude
+# The chart reaches it through fetch.mirror, which replaces scheme and host.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fake-downloads-nginx
+  labels:
+    app.kubernetes.io/name: fake-downloads
+data:
+  nginx.conf: |
+    worker_processes 1;
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr info;
+    events {
+      worker_connections 64;
+    }
+    http {
+      access_log /dev/stdout;
+      client_body_temp_path /tmp/client_body;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      default_type application/octet-stream;
+      server {
+        listen 8080;
+        root /srv;
+        location = /healthz {
+          return 200 "ok\n";
+        }
+        location ~ ^/claude-code-releases/([^/]+)/([^/]+)/([^/]+)$ {
+          try_files /$1_$2_$3 =404;
+        }
+        location ~ ^/claude-code-releases/([^/]+)/([^/]+)$ {
+          try_files /$1_$2 =404;
+        }
+        location / {
+          return 404;
+        }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-downloads
+  labels:
+    app.kubernetes.io/name: fake-downloads
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fake-downloads
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fake-downloads
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          # renovate: datasource=docker depName=cgr.dev/chainguard/nginx
+          image: cgr.dev/chainguard/nginx:latest@sha256:4d55e189f7a719394e102b83d5037f95461d13b90eddb46a7a9e16653d10b4dc
+          imagePullPolicy: IfNotPresent
+          args: ["-c", "/etc/nginx-e2e/nginx.conf", "-e", "/dev/stderr", "-g", "daemon off;"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx-e2e
+              readOnly: true
+            - name: files
+              mountPath: /srv
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: conf
+          configMap:
+            name: fake-downloads-nginx
+        - name: files
+          configMap:
+            name: fake-downloads
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-downloads
+  labels:
+    app.kubernetes.io/name: fake-downloads
+spec:
+  selector:
+    app.kubernetes.io/name: fake-downloads
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

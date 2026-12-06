@@ -1,0 +1,3 @@
+{{- /* Plugin: the Elephant-Goldfish Model, installed in the image; no egress. */ -}}
+kind: plugin
+requires: [claude-code]

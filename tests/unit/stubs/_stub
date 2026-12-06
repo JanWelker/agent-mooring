@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# One implementation for every stub binary. Each name in this directory
+# (curl, gpg, gh, git, claude, tmux, rex, sshd, cosign, trivy, appa, docker,
+# ssh-keygen, git-cliff, mooring-session) is a symlink to this file; the
+# behaviour follows the name it was called by. NAME below is the upper-case
+# name with `-` as `_` (git-cliff is GIT_CLIFF).
+#
+# Every call appends one line to $STUB_LOG: the name and the arguments
+# separated by spaces, a newline inside an argument written as \n. With
+# STUB_ENV_VARS="GH_TOKEN ..." a second line `env GH_TOKEN=value` follows per
+# variable (value empty when unset).
+#
+# Result of a call (the first that applies):
+#   STUB_NAME_MAP     file, one rule per line: `<substring>|<file|->|<exit>`.
+#                     The first rule whose substring occurs in the arguments
+#                     (joined by spaces) decides: the file's content goes to
+#                     stdout (curl: to the -o file), and the call exits with
+#                     exit (default 0). `-` means no output. No rule
+#                     matches: exit 22 for curl, the defaults below otherwise.
+#   STUB_NAME_REAL=1  the real binary (found on $STUB_REAL_PATH) runs instead.
+#   defaults          stdout: STUB_NAME_OUT_<key>, else STUB_NAME_OUT_FILE_<key>
+#                     (a file), else STUB_NAME_OUT, else STUB_NAME_OUT_FILE;
+#                     stderr: STUB_NAME_ERR; exit: STUB_NAME_EXIT_<key>, else
+#                     STUB_NAME_EXIT, else 0. <key> is the first non-option
+#                     word, or <first>_<second> if a variable with that
+#                     longer key is set (`-C <dir>` of git is skipped; a
+#                     character other than a letter or digit becomes `_`).
+#                     Example: STUB_REX_EXIT_server_start=1.
+#   STUB_NAME_TOUCH   files created (executable, parents made) by a call that
+#                     exits 0, space-separated.
+#
+# Stateful stubs (state files in $STUB_STATE):
+#   tmux      new-session creates a session; has-session succeeds only for an
+#             existing one; kill-server removes it. STUB_TMUX_EXIT_<key> still
+#             overrides the exit.
+#   rex       `new` creates the session; `session inspect` succeeds only for
+#             an existing one; `server stop` removes it.
+# Other special cases:
+#   curl      -o <file> receives the MAP file or STUB_CURL_OUT (stdout without -o).
+#   gpg       --verify prints the lines of STUB_GPG_STATUS to the --status-fd
+#             and exits STUB_GPG_EXIT (default 0); --import exits
+#             STUB_GPG_IMPORT_EXIT (default 0).
+#   ssh-keygen  -f <path> creates <path> and <path>.pub.
+#   gh        `repo clone <repo> <dir> [-- <git clone args>]` clones the local
+#             repository STUB_GH_CLONE_SRC with the real git (else creates
+#             <dir>/.git); fails for a <repo> containing STUB_GH_CLONE_FAIL.
+#   claude    a call with --continue exits STUB_CLAUDE_CONTINUE_EXIT when set.
+set -uo pipefail
+
+name="${0##*/}"
+NAME="${name^^}"
+NAME="${NAME//-/_}"
+log="${STUB_LOG:-/dev/null}"
+state="${STUB_STATE:-${STUB_LOG:+${STUB_LOG%/*}}}"
+state="${state:-/tmp}"
+
+line="$name"
+for a in "$@"; do
+  line+=" ${a//$'\n'/\\n}"
+done
+{
+  printf '%s\n' "$line"
+  for v in ${STUB_ENV_VARS:-}; do
+    printf 'env %s=%s\n' "$v" "${!v:-}"
+  done
+} >>"$log"
+
+var() { printf '%s' "${!1:-}"; }
+
+# Words that are not options, for the lookup keys.
+words=()
+skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then
+    skip=0
+    continue
+  fi
+  case "$a" in
+    -C)
+      skip=1
+      ;;
+    -*) ;;
+    *) words+=("$a") ;;
+  esac
+done
+san() { printf '%s' "${1//[^A-Za-z0-9]/_}"; }
+k1="$(san "${words[0]:-}")"
+k2="${k1}_$(san "${words[1]:-}")"
+
+finish() {
+  local code="$1" f
+  if [ "$code" -eq 0 ]; then
+    for f in $(var "STUB_${NAME}_TOUCH"); do
+      mkdir -p "${f%/*}"
+      : >>"$f"
+      chmod +x "$f"
+    done
+  fi
+  exit "$code"
+}
+
+emit_out() {
+  local key v f
+  for key in "$k2" "$k1" ""; do
+    v="STUB_${NAME}_OUT${key:+_$key}"
+    f="STUB_${NAME}_OUT_FILE${key:+_$key}"
+    if [ -n "${!v:-}" ]; then
+      printf '%s\n' "${!v}"
+      return
+    elif [ -n "${!f:-}" ]; then
+      cat "${!f}"
+      return
+    fi
+  done
+}
+
+default_exit() {
+  local key v
+  for key in "$k2" "$k1"; do
+    [ -n "$key" ] || continue
+    v="STUB_${NAME}_EXIT_${key}"
+    if [ -n "${!v:-}" ]; then
+      return "${!v}"
+    fi
+  done
+  v="STUB_${NAME}_EXIT"
+  return "${!v:-0}"
+}
+
+err_out() {
+  local e
+  e="$(var "STUB_${NAME}_ERR")"
+  [ -z "$e" ] || printf '%s\n' "$e" >&2
+}
+
+# The -o argument of curl.
+out_file=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = -o ] && out_file="$a"
+  prev="$a"
+done
+
+# MAP rules.
+map="$(var "STUB_${NAME}_MAP")"
+if [ -n "$map" ]; then
+  joined="$*"
+  matched=0
+  trim() {
+    local t="$1"
+    t="${t#"${t%%[![:space:]]*}"}"
+    printf '%s' "${t%"${t##*[![:space:]]}"}"
+  }
+  while IFS='|' read -r sub file code; do
+    sub="$(trim "$sub")"
+    file="$(trim "${file:--}")"
+    code="$(trim "${code:-0}")"
+    [ -n "$sub" ] || continue
+    case "$joined" in
+      *"$sub"*)
+        matched=1
+        if [ "$name" = curl ] && [ -n "$out_file" ]; then
+          if [ "$file" != - ]; then cat "$file" >"$out_file"; fi
+        elif [ "$file" != - ]; then
+          cat "$file"
+        fi
+        err_out
+        [ "$code" -ne 0 ] || finish 0
+        exit "$code"
+        ;;
+    esac
+  done <"$map"
+  if [ "$matched" = 0 ] && [ "$name" = curl ]; then
+    echo "curl: (22) stub: no rule for: $joined" >&2
+    exit 22
+  fi
+fi
+
+if [ "$(var "STUB_${NAME}_REAL")" = 1 ]; then
+  PATH="${STUB_REAL_PATH:?STUB_REAL_PATH is not set}" exec "$name" "$@"
+fi
+
+case "$name" in
+  curl)
+    default_exit || exit $?
+    if [ -n "$out_file" ]; then
+      emit_out >"$out_file"
+    else
+      emit_out
+    fi
+    finish 0
+    ;;
+  gpg)
+    fd=""
+    action=""
+    prev=""
+    for a in "$@"; do
+      [ "$prev" = --status-fd ] && fd="$a"
+      case "$a" in
+        --import) action=import ;;
+        --verify) action=verify ;;
+      esac
+      prev="$a"
+    done
+    case "$action" in
+      import) exit "${STUB_GPG_IMPORT_EXIT:-0}" ;;
+      verify)
+        if [ -n "$fd" ] && [ -n "${STUB_GPG_STATUS:-}" ]; then
+          printf '%s\n' "$STUB_GPG_STATUS" >&"$fd"
+        fi
+        exit "${STUB_GPG_EXIT:-0}"
+        ;;
+    esac
+    ;;
+  tmux)
+    default_exit || exit $?
+    case "${words[0]:-}" in
+      new-session | new)
+        : >"$state/tmux-session"
+        ;;
+      has-session)
+        [ -e "$state/tmux-session" ] || exit 1
+        ;;
+      kill-server)
+        rm -f "$state/tmux-session"
+        ;;
+    esac
+    emit_out
+    finish 0
+    ;;
+  rex)
+    default_exit || exit $?
+    case "${words[0]:-}" in
+      new) : >"$state/rex-session" ;;
+      session)
+        if [ "${words[1]:-}" = inspect ]; then
+          [ -e "$state/rex-session" ] || exit 1
+        fi
+        ;;
+      server)
+        if [ "${words[1]:-}" = stop ]; then rm -f "$state/rex-session"; fi
+        ;;
+    esac
+    emit_out
+    err_out
+    finish 0
+    ;;
+  ssh-keygen)
+    default_exit || exit $?
+    f=""
+    prev=""
+    for a in "$@"; do
+      [ "$prev" = -f ] && f="$a"
+      prev="$a"
+    done
+    if [ -n "$f" ]; then
+      echo "stub private key" >"$f"
+      echo "stub public key $name" >"$f.pub"
+    fi
+    finish 0
+    ;;
+  gh)
+    if [ "${words[0]:-}" = repo ] && [ "${words[1]:-}" = clone ]; then
+      default_exit || exit $?
+      repo="${words[2]:-}"
+      dir="${words[3]:-}"
+      if [ -n "${STUB_GH_CLONE_FAIL:-}" ]; then
+        case "$repo" in
+          *"$STUB_GH_CLONE_FAIL"*)
+            echo "gh: could not clone $repo" >&2
+            exit 1
+            ;;
+        esac
+      fi
+      extra=()
+      seen=0
+      for a in "$@"; do
+        if [ "$seen" = 1 ]; then extra+=("$a"); fi
+        [ "$a" != -- ] || seen=1
+      done
+      if [ -n "${STUB_GH_CLONE_SRC:-}" ]; then
+        PATH="${STUB_REAL_PATH:?}" git clone -q "${extra[@]}" "$STUB_GH_CLONE_SRC" "$dir" || exit 1
+      else
+        mkdir -p "$dir/.git"
+      fi
+      finish 0
+    fi
+    ;;
+  claude)
+    if [ -n "${STUB_CLAUDE_CONTINUE_EXIT:-}" ]; then
+      for a in "$@"; do
+        [ "$a" != --continue ] || exit "$STUB_CLAUDE_CONTINUE_EXIT"
+      done
+    fi
+    ;;
+esac
+
+emit_out
+err_out
+default_exit
+finish $?

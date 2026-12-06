@@ -1,0 +1,21 @@
+name: claude-code
+description: Claude Code with Remote Control in session main, fetched at start-up and checked against Anthropic's signed manifest
+kind: harness
+# No `version`: the chart chooses it (modules.claude-code.version, contract C1).
+fetch:
+  method: gpg-manifest
+  chartVersion: true
+  manifest: https://downloads.claude.ai/claude-code-releases/{version}/manifest.json
+  signature: https://downloads.claude.ai/claude-code-releases/{version}/manifest.json.sig
+  url: https://downloads.claude.ai/claude-code-releases/{version}/{platform}/claude
+  # Wolfi is glibc, so not the -musl builds.
+  platform: {amd64: linux-x64, arm64: linux-arm64}
+  # Anthropic's release signing key, from
+  # https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing
+  key: https://downloads.claude.ai/keys/claude-code.asc
+  fingerprint: 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+  # The version used when MOORING_CLAUDE_CODE_VERSION is empty (image build
+  # stages); recorded by install.sh.
+  defaultVersion: https://downloads.claude.ai/claude-code-releases/stable
+  bin: [claude]
+  timeout: 600

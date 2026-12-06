@@ -1,7 +1,13 @@
 ---
+# Pull-request CI. Each job runs one target of the Makefile, so `make <job>`
+# runs the same checks locally; the job names are the required checks of the
+# main ruleset (.github/rulesets/main.json). Targets whose inputs do not
+# exist yet print a `skip:` line and pass. No path filters: every check
+# reports on every pull request.
 name: CI
 
 "on":
+  # No branch filter: stacked pull requests target other branches.
   pull_request:
   push:
     branches: [main]
@@ -14,170 +20,185 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # renovate: datasource=github-releases depName=koalaman/shellcheck
+  SHELLCHECK_VERSION: v0.12.0
+  # renovate: datasource=github-releases depName=mvdan/sh
+  SHFMT_VERSION: v3.15.0
+  # renovate: datasource=github-releases depName=hadolint/hadolint
+  HADOLINT_VERSION: v2.15.1
+  # renovate: datasource=npm depName=@mermaid-js/mermaid-cli
+  MERMAID_CLI_VERSION: 12.2.0
+  # renovate: datasource=github-releases depName=bats-core/bats-core
+  BATS_VERSION: v1.14.0
+  # renovate: datasource=github-releases depName=orhun/git-cliff
+  GIT_CLIFF_VERSION: v2.14.2
   # renovate: datasource=github-releases depName=helm/helm
   HELM_VERSION: v4.3.2
+  # renovate: datasource=github-releases depName=helm-unittest/helm-unittest
+  HELM_UNITTEST_VERSION: v1.3.0
+  # renovate: datasource=github-releases depName=norwoodj/helm-docs
+  HELM_DOCS_VERSION: v1.15.1
   # renovate: datasource=github-releases depName=yannh/kubeconform
   KUBECONFORM_VERSION: v0.8.0
   # renovate: datasource=git-refs depName=https://github.com/datreeio/CRDs-catalog currentValue=main
   CRDS_CATALOG_REF: 4c8dc296d32b06d15ccde9668ff136c951f4d539
+  # renovate: datasource=github-releases depName=kubernetes-sigs/kind
+  KIND_VERSION: v0.33.0
+  # The e2e cluster runs Kubernetes 1.29 (tests/e2e/kind-config.yaml); the
+  # client stays within one minor version of it.
+  # renovate: datasource=github-releases depName=kubernetes/kubernetes
+  KUBECTL_VERSION: v1.29.14
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: v0.77.0
 
 jobs:
-  hadolint:
-    runs-on: ubuntu-latest
+  lint:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
-        with:
-          dockerfile: Dockerfile
+      - name: Install shellcheck, shfmt, hadolint
+        # Checked against the SHA-256 digest GitHub records for each release
+        # asset at upload.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          fetch() {
+            gh release download "$2" -R "$1" -p "$3" -D "$RUNNER_TEMP" --clobber
+            want="$(gh api "repos/$1/releases/tags/$2" --jq ".assets[] | select(.name == \"$3\") | .digest")"
+            echo "${want#sha256:}  $RUNNER_TEMP/$3" | sha256sum -c --strict -
+          }
+          fetch koalaman/shellcheck "$SHELLCHECK_VERSION" "shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          tar -xJ -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
+          fetch mvdan/sh "$SHFMT_VERSION" "shfmt_${SHFMT_VERSION}_linux_amd64"
+          install -m 0755 "$RUNNER_TEMP/shfmt_${SHFMT_VERSION}_linux_amd64" "$bin/shfmt"
+          fetch hadolint/hadolint "$HADOLINT_VERSION" hadolint-linux-x86_64
+          install -m 0755 "$RUNNER_TEMP/hadolint-linux-x86_64" "$bin/hadolint"
+      - run: make lint
 
-  go:
-    runs-on: ubuntu-latest
+  unit:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
-      - name: gofmt
-        run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
-      - run: go vet ./...
-      - run: go test -race ./...
+          fetch-depth: 0
+      - name: Install bats and git-cliff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          fetch() {
+            gh release download "$2" -R "$1" -p "$3" -D "$RUNNER_TEMP" --clobber
+            want="$(gh api "repos/$1/releases/tags/$2" --jq ".assets[] | select(.name == \"$3\") | .digest")"
+            echo "${want#sha256:}  $RUNNER_TEMP/$3" | sha256sum -c --strict -
+          }
+          git -c advice.detachedHead=false clone -q --depth 1 --branch "$BATS_VERSION" https://github.com/bats-core/bats-core.git "$RUNNER_TEMP/bats-core"
+          "$RUNNER_TEMP/bats-core/install.sh" "$RUNNER_TEMP/bats"
+          ln -s "$RUNNER_TEMP/bats/bin/bats" "$bin/bats"
+          v="${GIT_CLIFF_VERSION#v}"
+          fetch orhun/git-cliff "$GIT_CLIFF_VERSION" "git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
+          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz" "git-cliff-${v}/git-cliff"
+      - run: make unit
+
+  modules:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: make modules
 
   chart:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
-      - name: Install kubeconform
-        working-directory: ${{ runner.temp }}
+      - name: Install helm-unittest, helm-docs, kubeconform
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
-          curl -fsSLO "$base/kubeconform-linux-amd64.tar.gz" -O "$base/CHECKSUMS"
-          grep -E "  kubeconform-linux-amd64\.tar\.gz$" CHECKSUMS | sha256sum -c --strict -
-          sudo tar -xz -C /usr/local/bin -f kubeconform-linux-amd64.tar.gz kubeconform
-      - name: helm lint
-        run: |
-          for f in chart/agent-mooring/ci/*-values.yaml; do
-            helm lint --strict chart/agent-mooring -f "$f"
-          done
-      - name: helm template | kubeconform
-        run: |
-          for f in chart/agent-mooring/ci/*-values.yaml; do
-            echo "::group::$f"
-            helm template claude chart/agent-mooring -n claude-agents -f "$f" \
-              | kubeconform -strict -summary \
-                  -schema-location default \
-                  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/${{ env.CRDS_CATALOG_REF }}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
-            echo "::endgroup::"
-          done
-      - name: Schema rejects bad values
-        run: |
-          if helm template claude chart/agent-mooring --set session=Bad_Name >/dev/null 2>&1; then
-            echo "an invalid session name rendered" >&2
-            exit 1
-          fi
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          fetch() {
+            gh release download "$2" -R "$1" -p "$3" -D "$RUNNER_TEMP" --clobber
+            want="$(gh api "repos/$1/releases/tags/$2" --jq ".assets[] | select(.name == \"$3\") | .digest")"
+            echo "${want#sha256:}  $RUNNER_TEMP/$3" | sha256sum -c --strict -
+          }
+          # Unpacked into the plugin directory: helm 4 would otherwise
+          # require a provenance file the project does not publish.
+          v="${HELM_UNITTEST_VERSION#v}"
+          fetch helm-unittest/helm-unittest "$HELM_UNITTEST_VERSION" "helm-unittest-linux-amd64-${v}.tgz"
+          plugin="$(helm env HELM_PLUGINS)/unittest"
+          mkdir -p "$plugin" && tar -xz -C "$plugin" -f "$RUNNER_TEMP/helm-unittest-linux-amd64-${v}.tgz"
+          v="${HELM_DOCS_VERSION#v}"
+          fetch norwoodj/helm-docs "$HELM_DOCS_VERSION" "helm-docs_${v}_Linux_x86_64.tar.gz"
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/helm-docs_${v}_Linux_x86_64.tar.gz" helm-docs
+          fetch yannh/kubeconform "$KUBECONFORM_VERSION" kubeconform-linux-amd64.tar.gz
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/kubeconform-linux-amd64.tar.gz" kubeconform
+          helm plugin list
+      - run: make chart
+
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make go
 
   image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    services:
+      # The license check reads the SBOM from a registry.
+      registry:
+        image: registry:3
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The builder reaches the registry service on localhost.
+          driver-opts: network=host
+      - name: Install trivy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${TRIVY_VERSION#v}"
+          asset="trivy_${v}_Linux-64bit.tar.gz"
+          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
+      - run: make image
+        env:
+          REGISTRY: localhost:5000
+
+  e2e:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
-      - name: Build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          load: true
-          tags: agent-mooring:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Build the TLS sidecar
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: tls-proxy
-          load: true
-          tags: agent-mooring-tls-proxy:ci
-          cache-from: type=gha,scope=tls-proxy
-          cache-to: type=gha,scope=tls-proxy,mode=max
-      - name: Tools run
+      - name: Install kind and kubectl
+        # kubectl is checked against the .sha256 file Kubernetes publishes
+        # next to the binary. The runner image provides docker, jq, gpg,
+        # openssl and the ssh client the test also calls.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          docker run --rm --entrypoint claude agent-mooring:ci --version
-          docker run --rm --entrypoint kubectl agent-mooring:ci version --client
-          docker run --rm --entrypoint argocd agent-mooring:ci version --client
-          for t in helm argocd cilium bao appa gh node claude-code-acp; do
-            docker run --rm --entrypoint bash agent-mooring:ci -c "command -v $t"
-          done
-      - name: sshd -t with the generated config, read-only root
-        run: |
-          docker run --rm --read-only --user 1000:1000 \
-            --tmpfs /tmp --tmpfs /home/agent:uid=1000,gid=1000 \
-            agent-mooring:ci check
-      - name: Managed settings from the chart are valid
-        run: |
-          mkdir -p managed
-          helm template claude chart/agent-mooring -f chart/agent-mooring/ci/full-values.yaml \
-            -s templates/configmap.yaml | yq '.data["managed-settings.json"]' > managed/managed-settings.json
-          out="$(docker run --rm --tmpfs /home/agent:uid=1000,gid=1000 \
-            -v "$PWD/managed:/etc/claude-code:ro" --entrypoint claude agent-mooring:ci doctor 2>&1 || true)"
-          echo "$out"
-          if grep -q "Invalid settings" <<<"$out"; then exit 1; fi
-      - name: Start, ssh in through the TLS sidecar, find the tmux session
-        run: |
-          mkdir -p keys tls && ssh-keygen -q -t ed25519 -N '' -f keys/id
-          cp keys/id.pub keys/authorized_keys && chmod 0644 keys/authorized_keys
-          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
-            -subj /CN=ci.ssh.test -addext subjectAltName=DNS:ci.ssh.test \
-            -keyout tls/tls.key -out tls/tls.crt 2>/dev/null
-          chmod 0644 tls/*
-          mkdir -p tokens && echo ci-token-1 > tokens/github-token
-          docker run -d --name agent --read-only --user 1000:1000 \
-            --tmpfs /tmp --tmpfs /home/agent:uid=1000,gid=1000 \
-            -v "$PWD/keys:/etc/agent-mooring:ro" -v "$PWD/tls:/tls:ro" -e AGENT_SESSION=ci \
-            -v "$PWD/tokens:/var/run/secrets/agent-mooring:ro" \
-            -p 2222:2222 agent-mooring:ci
-          # As in the pod: the sidecar shares the agent's network namespace.
-          docker run -d --name tls --network container:agent --read-only --user 1000:1000 \
-            -v "$PWD/tls:/tls:ro" agent-mooring-tls-proxy:ci
-          # docker-proxy accepts on the host before anything listens inside.
-          for _ in $(seq 60); do
-            docker exec agent bash -c '</dev/tcp/127.0.0.1/2223 && </dev/tcp/127.0.0.1/2222' 2>/dev/null && break
-            sleep 1
-          done
-          ssh_agent() {
-            ssh -i keys/id -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-              -o ProxyCommand='openssl s_client -quiet -servername ci.ssh.test -connect localhost:2222' \
-              agent@ci.ssh.test "$@"
-          }
-          ssh_agent 'id -u; tmux has-session -t main && echo tmux-ok; claude --version' | tee out.txt
-          grep -qx 1000 out.txt && grep -qx tmux-ok out.txt
-          # git and gh read the token file per call: a rotation needs no restart.
-          creds='printf "protocol=https\nhost=github.com\n\n" | git credential fill | grep ^password=; gh auth token'
-          ssh_agent "$creds" | tee out.txt
-          [ "$(cat out.txt)" = "$(printf 'password=ci-token-1\nci-token-1')" ]
-          echo ci-token-2 > tokens/github-token
-          ssh_agent "$creds" | tee out.txt
-          [ "$(cat out.txt)" = "$(printf 'password=ci-token-2\nci-token-2')" ]
-      - name: With Rex, the main session runs in a Rex server
-        run: |
-          # Rex runs from $HOME, as on the PVC; Docker's tmpfs is noexec by default.
-          docker run -d --name agent-rex --read-only --user 1000:1000 \
-            --tmpfs /tmp --tmpfs /home/agent:uid=1000,gid=1000,exec \
-            -v "$PWD/keys:/etc/agent-mooring:ro" -e AGENT_SESSION=ci -e AGENT_MULTIPLEXER=rex \
-            agent-mooring:ci
-          for _ in $(seq 120); do
-            docker exec agent-rex bash -c '</dev/tcp/127.0.0.1/2223' 2>/dev/null && break
-            sleep 1
-          done
-          docker exec agent-rex bash -lc 'agent-multiplexer; rex session inspect main >/dev/null && echo rex-ok' | tee out.txt
-          grep -qx rex out.txt && grep -qx rex-ok out.txt
-          docker exec agent-rex bash -lc '! tmux has-session -t main 2>/dev/null'
-      - name: Container logs
-        if: always()
-        run: |
-          docker logs agent || true
-          docker logs tls || true
-          docker logs agent-rex || true
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          gh release download "$KIND_VERSION" -R kubernetes-sigs/kind -p kind-linux-amd64 -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/kubernetes-sigs/kind/releases/tags/$KIND_VERSION" --jq '.assets[] | select(.name == "kind-linux-amd64") | .digest')"
+          echo "${want#sha256:}  $RUNNER_TEMP/kind-linux-amd64" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/kind-linux-amd64" "$bin/kind"
+          url="https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubectl" "$url"
+          echo "$(curl -fsSL --retry 3 "$url.sha256")  $RUNNER_TEMP/kubectl" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/kubectl" "$bin/kubectl"
+          kind version
+          kubectl version --client
+      - run: make e2e
