@@ -34,6 +34,18 @@
         "kubernetes/kubernetes"
       ],
       "allowedVersions": "/^v?1\\.29\\./"
+    },
+    {
+      "description": "Updates to what ships in the image or the chart, and to the workflows that build and sign them, wait for a human merge: a push to main is a release.",
+      "matchFileNames": [
+        "Dockerfile",
+        "go.mod",
+        "tools/**",
+        "modules/**",
+        "chart/**",
+        ".github/workflows/**"
+      ],
+      "automerge": false
     }
   ],
   "customManagers": [
