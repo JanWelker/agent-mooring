@@ -8,9 +8,15 @@ Claude agent {{ include "agent-mooring.fullname" . }} (Claude Code {{ .Values.im
      User agent
      ProxyCommand openssl s_client -quiet -verify_return_error -servername %h -connect %h:443
 
+{{- if eq .Values.multiplexer "rex" }}
+2. Open the Rex session "main" from a Rex client (plain ssh gets a shell):
+
+   rex hosts add {{ .Values.session }} ssh://agent@{{ $host }}
+{{- else }}
 2. Attach the tmux session:
 
    ssh {{ $host }}
+{{- end }}
 
 3. First run only: in the Claude pane, run /login (or `claude auth login` in a
    shell), then /config -> "Enable Remote Control for all sessions".

@@ -84,6 +84,31 @@ RUN RUST_ARCH="$(uname -m)" \
  && chmod 0755 /out/* \
  && rm -rf /dl/*
 
+# Rex (superlogical.com) is proprietary and publishes no redistribution
+# terms, so the image ships only the pinned build's URL and checksum, and
+# agent-rex-install fetches the binary into the PVC on start. Should the terms
+# allow it, `COPY --from=rex /rex/rex /usr/local/bin/rex` bakes it in instead;
+# agent-rex-install then uses that copy. The release API names only the
+# current stable build, so a stale pin fails here until Renovate's bump lands.
+FROM tools AS rex
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG TARGETARCH
+# renovate: datasource=custom.rex depName=rex
+ARG REX_VERSION=1.0.1
+WORKDIR /rex
+RUN curl -fsSLo release.json https://blob.superlogical.com/api/releases/rex/stable \
+ && stable="$(jq -er .version release.json)" \
+ && if [ "$stable" != "$REX_VERSION" ]; then echo "Rex stable is ${stable}, the pin ${REX_VERSION}" >&2; exit 1; fi \
+ && pick=".artifacts[] | select(.filename == \"rex-linux-${TARGETARCH}.tar.gz\")" \
+ && url="$(jq -er "${pick} | .downloadUrl" release.json)" \
+ && sum="$(jq -er "${pick} | .sha256" release.json)" \
+ && curl -fsSLo rex.tar.gz "$url" \
+ && echo "${sum}  rex.tar.gz" | sha256sum -c --quiet - \
+ && tar -xzf rex.tar.gz rex \
+ && ./rex help >/dev/null \
+ && printf 'REX_VERSION=%s\nREX_URL=%s\nREX_SHA256=%s\n' "$REX_VERSION" "$url" "$sum" > rex.env \
+ && rm release.json rex.tar.gz
+
 FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9 AS tls-proxy-build
 
 ARG TARGETOS TARGETARCH
@@ -111,7 +136,7 @@ ARG CLAUDE_CODE_VERSION
 ARG WOLFI_REFRESH
 
 LABEL org.opencontainers.image.source="https://github.com/JanWelker/agent-mooring" \
-      org.opencontainers.image.description="Claude Code as a long-running agent behind sshd and tmux" \
+      org.opencontainers.image.description="Claude Code as a long-running agent behind sshd, in Rex or tmux" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${CLAUDE_CODE_VERSION}"
 
@@ -147,11 +172,12 @@ RUN npm ci --omit=dev --ignore-scripts \
 COPY --from=tools /out/ /usr/local/bin/
 # /usr/local/bin/argocd and gh are wrappers that read the current token.
 COPY --from=tools /argocd /usr/local/libexec/argocd
+COPY --from=rex /rex/rex.env /usr/local/share/agent-mooring/rex.env
 COPY rootfs/ /
 
 # claude-agent-acp runs /usr/local/bin/claude (CLAUDE_CODE_EXECUTABLE below), so
 # the SDK's bundled copy of the binary is dropped above.
-# Interactive non-login shells (tmux panes) read bash.bashrc, not profile.d.
+# Interactive non-login shells (tmux and Rex panes) read bash.bashrc, not profile.d.
 RUN echo '. /etc/profile.d/agent-env.sh' >> /etc/bash.bashrc
 
 ENV HOME=/home/agent \

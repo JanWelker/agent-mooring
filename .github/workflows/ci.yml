@@ -161,8 +161,22 @@ jobs:
           echo ci-token-2 > tokens/github-token
           ssh_agent "$creds" | tee out.txt
           [ "$(cat out.txt)" = "$(printf 'password=ci-token-2\nci-token-2')" ]
+      - name: With Rex, the main session runs in a Rex server
+        run: |
+          docker run -d --name agent-rex --read-only --user 1000:1000 \
+            --tmpfs /tmp --tmpfs /home/agent:uid=1000,gid=1000 \
+            -v "$PWD/keys:/etc/agent-mooring:ro" -e AGENT_SESSION=ci -e AGENT_MULTIPLEXER=rex \
+            agent-mooring:ci
+          for _ in $(seq 120); do
+            docker exec agent-rex bash -c '</dev/tcp/127.0.0.1/2223' 2>/dev/null && break
+            sleep 1
+          done
+          docker exec agent-rex bash -lc 'agent-multiplexer; rex session inspect main >/dev/null && echo rex-ok' | tee out.txt
+          grep -qx rex out.txt && grep -qx rex-ok out.txt
+          docker exec agent-rex bash -lc '! tmux has-session -t main 2>/dev/null'
       - name: Container logs
         if: always()
         run: |
           docker logs agent || true
           docker logs tls || true
+          docker logs agent-rex || true

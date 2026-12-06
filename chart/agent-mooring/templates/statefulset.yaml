@@ -81,6 +81,10 @@ spec:
               value: {{ .Values.skills.ref | quote }}
             - name: AGENT_APPA
               value: {{ .Values.appa.enabled | quote }}
+            - name: AGENT_MULTIPLEXER
+              value: {{ .Values.multiplexer | quote }}
+            - name: AGENT_SSH_DOMAIN
+              value: {{ .Values.ssh.domain | quote }}
             {{- if .Values.argocd.enabled }}
             - name: ARGOCD_SERVER
               value: {{ printf "%s:443" .Values.argocd.server | quote }}
@@ -114,8 +118,9 @@ spec:
             preStop:
               exec:
                 # Claude exits on SIGHUP and flushes the conversation, so
-                # --continue picks it up after the restart.
-                command: ["tmux", "kill-server"]
+                # --continue picks it up after the restart. Both servers send
+                # it; the env file holds XDG_RUNTIME_DIR, where Rex listens.
+                command: ["bash", "-c", ". /tmp/agent/env; rex server stop >/dev/null 2>&1; tmux kill-server 2>/dev/null; true"]
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}

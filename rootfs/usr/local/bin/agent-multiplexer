@@ -1,0 +1,8 @@
+#!/bin/bash
+# Prints the multiplexer the session runs in: rex when AGENT_MULTIPLEXER asks
+# for it and agent-rex-install put rex on PATH, tmux otherwise.
+if [ "${AGENT_MULTIPLEXER:-tmux}" = rex ] && command -v rex >/dev/null; then
+  echo rex
+else
+  echo tmux
+fi
