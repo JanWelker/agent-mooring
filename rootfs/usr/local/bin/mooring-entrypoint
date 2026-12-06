@@ -10,7 +10,8 @@
 #   1. state version of the PVC (~/.mooring/state-version)
 #   2. status directory and XDG_RUNTIME_DIR
 #   3. host keys in ~/.ssh/host/, generated once
-#   4. ~/.ssh/authorized_keys from $MOORING_ETC_DIR/ssh/authorized_keys
+#   4. authorized_keys: sshd reads $MOORING_ETC_DIR/ssh/authorized_keys;
+#      a ~/.ssh/authorized_keys left by an older image is removed
 #   5. the env file $MOORING_RUN_DIR/env
 #   6. the sshd config $MOORING_RUN_DIR/sshd_config
 #   7. each enabled module's configure.sh, 30 s each
@@ -85,15 +86,13 @@ for type in ed25519 ecdsa; do
   fi
 done
 
-# 4. authorized_keys: the ConfigMap is the source of truth.
+# 4. authorized_keys: sshd reads the ConfigMap's file on the read-only
+# mount, never one on the home volume, which the agent can write. Images
+# before that copied it to ~/.ssh/authorized_keys on every start; the copy
+# is removed, so nobody takes it for the list that counts.
 keys_src="$MOORING_ETC_DIR/ssh/authorized_keys"
-if [ -r "$keys_src" ]; then
-  install -m 0600 "$keys_src" "$HOME/.ssh/authorized_keys"
-else
-  warn "no $keys_src; nobody can log in"
-  : >"$HOME/.ssh/authorized_keys"
-  chmod 0600 "$HOME/.ssh/authorized_keys"
-fi
+rm -f "$HOME/.ssh/authorized_keys" 2>/dev/null || warn "cannot remove ~/.ssh/authorized_keys; sshd does not read it"
+[ -r "$keys_src" ] || warn "no $keys_src; nobody can log in"
 
 # 5. The env file: the container environment for ssh logins, tmux and Rex
 # panes and the background sidecar. Tokens are files, never in here.
@@ -124,7 +123,7 @@ Port $listen_port
 HostKey $host_dir/ssh_host_ed25519_key
 HostKey $host_dir/ssh_host_ecdsa_key
 PidFile $MOORING_RUN_DIR/sshd.pid
-AuthorizedKeysFile .ssh/authorized_keys
+AuthorizedKeysFile $keys_src
 PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -134,6 +133,7 @@ AllowUsers agent
 # fsGroup leaves the PVC root group-writable and owned by root.
 StrictModes no
 PermitUserEnvironment no
+PermitUserRC no
 AllowAgentForwarding no
 AllowTcpForwarding local
 X11Forwarding no

@@ -67,7 +67,8 @@ who share one shell.
 | Threat | Control | Limit |
 | --- | --- | --- |
 | Someone connects to SSH | Public-key login for `agent` only. Password and keyboard-interactive login are off. In `gateway` mode, TLS ends in the `tls` sidecar, which is a static binary without a shell | In `loadBalancer` mode sshd faces the network directly. Restrict the source ranges on the load balancer |
-| A stolen SSH key | Remove it from `ssh.authorizedKeys` and upgrade. The ConfigMap is the source of truth, and a changed ConfigMap restarts the pod | Until the pod restarts, an open connection stays open |
+| A stolen SSH key | Remove it from `ssh.authorizedKeys` and upgrade. sshd reads the keys from the read-only ConfigMap mount, never from the home volume, and a changed ConfigMap restarts the pod | Until the pod restarts, an open connection stays open |
+| The agent adds an SSH key or a login script for itself | sshd reads `authorized_keys` only from `/etc/mooring/ssh/authorized_keys`, which the agent cannot write, and does not run `~/.ssh/rc` (`PermitUserRC no`). A key added by hand in the pod does not work; every key must be in `ssh.authorizedKeys` | None known |
 | The agent pushes to a protected branch or merges a PR | Deny rules in the managed settings, as a guard | See [Deny rules](#deny-rules). Branch protection is the real control |
 | The agent leaks or misuses a token | Tokens are Secrets mounted as files, never copied to the volume or the env file | The agent can read the file. See [Tokens](#tokens) |
 | The agent reaches hosts it should not | Network policy | See [Network policy](#network-policy) |
@@ -251,8 +252,9 @@ Every container runs as uid 1000 with a read-only root file system, all
 capabilities dropped, no privilege escalation, `runAsNonRoot` and the
 default seccomp profile. `enableServiceLinks` is off, and the ServiceAccount
 token is not mounted unless `rbac.access` asks for it. sshd allows only
-`agent`, only with keys, only local port forwarding, and no agent or X11
-forwarding.
+`agent`, only with the keys of `ssh.authorizedKeys` (read from the
+read-only ConfigMap mount), only local port forwarding, no agent or X11
+forwarding, and no `~/.ssh/rc`.
 
 The writable places are the volume at `/home/agent`, `/tmp`, `/run/mooring`
 and `/dev/shm`. Everything under `/opt/mooring` is read-only.

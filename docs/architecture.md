@@ -165,7 +165,8 @@ offline: it only writes files. In order:
    has none) and writes the current version.
 2. Create the status directory and `XDG_RUNTIME_DIR` (`/dev/shm/mooring`).
 3. Create the SSH host keys once, under `~/.ssh/host`.
-4. Copy `authorized_keys` from the ConfigMap.
+4. Remove a `~/.ssh/authorized_keys` left by an older image. sshd reads
+   the keys from the ConfigMap's read-only `/etc/mooring/ssh/authorized_keys`.
 5. Write the env file `/tmp/mooring/env`: the container environment, for
    logins, panes and the background sidecar. It never holds tokens.
 6. Write the sshd config.
@@ -246,7 +247,7 @@ The merge fails the render when:
 
 | Place | Lifetime | Holds |
 | --- | --- | --- |
-| `/home/agent` (PVC) | The release, across restarts and upgrades | Host keys, `authorized_keys`, `~/.mooring/state-version`, fetched binaries, Claude Code's login and conversations, repository clones, the skills clone, OpenAPPA's policy and runtime |
+| `/home/agent` (PVC) | The release, across restarts and upgrades | Host keys, `~/.mooring/state-version`, fetched binaries, Claude Code's login and conversations, repository clones, the skills clone, OpenAPPA's policy and runtime |
 | `/tmp` (emptyDir) | The pod | `/tmp/mooring/`: `env`, `ready`, `sshd_config`, `sshd.pid`, `session.lock/` and `status/` |
 | `/run/mooring` (emptyDir) | The pod | `plugins/`: links to the enabled Claude Code plugins |
 | `/dev/shm/mooring` | The container | `XDG_RUNTIME_DIR`, for the sockets of Claude Code and Rex |
