@@ -134,6 +134,9 @@ FROM cgr.dev/chainguard/wolfi-base:latest@sha256:88a20e2d017bd20cdc0cb3910de603e
 
 ARG CLAUDE_CODE_VERSION
 ARG WOLFI_REFRESH
+# The Elephant-Goldfish Model plugin, installed on start when egm.enabled is set.
+# renovate: datasource=github-releases depName=google/elephant-goldfish-model extractVersion=^v(?<version>.*)$
+ARG EGM_VERSION=0.2.0
 
 LABEL org.opencontainers.image.source="https://github.com/JanWelker/agent-mooring" \
       org.opencontainers.image.description="Claude Code as a long-running agent behind sshd, in Rex or tmux" \
@@ -185,6 +188,7 @@ ENV HOME=/home/agent \
     PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     DISABLE_AUTOUPDATER=1 \
     CLAUDE_CODE_EXECUTABLE=/usr/local/bin/claude \
+    AGENT_EGM_VERSION=${EGM_VERSION} \
     NPM_CONFIG_PREFIX=/home/agent/.local \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 

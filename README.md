@@ -56,6 +56,7 @@ shared-writable without the sticky bit.
 | Node.js | `node`, `npm`, `npx` for MCP servers; `claude-agent-acp`, also as `claude-code-acp` |
 | Cluster | kubectl, helm, argocd, cilium, bao |
 | Guardrails | [`appa`](https://github.com/archestra-ai/OpenAPPA), the OpenAPPA CLI |
+| Plugins | The pinned [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model) release, installed on start with `egm.enabled` |
 
 The build verifies every download: Claude Code against its release manifest,
 whose GPG signature must come from Anthropic's
@@ -90,6 +91,12 @@ every start and is idempotent:
    existing policy is kept. A set `appa.policy` then replaces the policy when
    it loads. Turned off again, `appa plugin remove claude-code`
    drops the registration and keeps the policy.
+   With `AGENT_EGM=true`: adds the `egm` marketplace from
+   `google/elephant-goldfish-model` at the image's `AGENT_EGM_VERSION` tag and
+   installs `egm@egm`, when that version is not installed yet. A marketplace
+   cannot change its ref in place, so a new version removes and adds it again.
+   `~/.claude/agent-egm` records what the chart installed; turned off, the
+   marketplace and plugin are removed only when that file exists.
 6. Writes the container environment to `/tmp/agent/env`, which login shells
    source, since sshd does not pass it on.
 7. Starts session `main` in tmux, or with `AGENT_MULTIPLEXER=rex` in a Rex
@@ -144,6 +151,7 @@ cannot exhaust the sidecar's memory.
 | `multiplexer` | `tmux` | `rex` runs the main session in a Rex server instead. Rex is proprietary with no redistribution terms, so the image carries only the pinned build's URL and checksum and the pod downloads it from `blob.superlogical.com` on start. Rex has no in-terminal attach: open the session from a Rex client with `rex hosts add <session> ssh://agent@<session>.<domain>`; a plain `ssh` gets a shell. Sessions are not restored across pod restarts, as with tmux |
 | `appa.enabled` | `false` | Protects the main session with [OpenAPPA](https://openappa.com): installs its Claude Code plugin on start and runs Claude under `clappa`. Only that session is gated; ACP and `claude` started by hand are not. Run `/appa-guide` in it once to tune the policy |
 | `appa.policy` | `""` | Root OpenAPPA policy (`appa.toml`). When set, it replaces `~/.config/appa/appa.toml` on start if it loads, keeping the old file as `appa.toml.bak`; one that does not load leaves the current policy. Changing it restarts the pod. Empty leaves the policy on the PVC |
+| `egm.enabled` | `false` | Installs the [Elephant-Goldfish Model](https://egm.dev) plugin (`egm@egm`) on start, at the release pinned in the image, and opens GitHub egress. Its skills run as `/egm:egm-brainstorm`, `/egm:egm-draft`, `/egm:egm-review` and so on. Turned off, it is removed again |
 | `mcpServers` | `{}` | User-scope MCP servers, `.mcp.json` format, merged into `~/.claude.json` on start. A server removed here is removed there; servers added by hand are kept |
 | `extraEgressFQDNs` | `[]` | `[{matchName: host, port: 443}]` or `[{matchPattern: "*.host"}]` |
 | `settings` | `{}` | Merged over the default `managed-settings.json` |
@@ -207,7 +215,7 @@ and lets out:
 | --- | --- |
 | DNS to kube-dns | always |
 | Claude Code's hosts from the [network requirements](https://code.claude.com/docs/en/network-config#network-access-requirements) | always |
-| `github.com`, `api.github.com`, `*.githubusercontent.com`, `ghcr.io` | `repos`, `repo` or `skills.repo` set, or `appa.enabled` |
+| `github.com`, `api.github.com`, `*.githubusercontent.com`, `ghcr.io` | `repos`, `repo` or `skills.repo` set, or `appa.enabled` or `egm.enabled` |
 | `registry.npmjs.org` | `acp.enabled` or `mcpServers` set |
 | `blob.superlogical.com` | `multiplexer: rex` |
 | `kube-apiserver` entity | `kubernetes.access` not `none` |

@@ -97,6 +97,11 @@ appa:
   # leaves the policy on the PVC to `/appa-guide`.
   policy: ""
 
+egm:
+  # -- Install the Elephant-Goldfish Model plugin (egm@egm, https://egm.dev) for
+  # Claude Code on start, at the release the image pins. Opens GitHub egress.
+  enabled: false
+
 # -- User-scope MCP servers, merged into ~/.claude.json on start; a server
 # removed here is removed there.
 mcpServers: {}
