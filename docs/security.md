@@ -1,0 +1,233 @@
+# Security
+
+This page describes who and what agent-mooring trusts, which controls the
+chart and the image apply, and what each control does not do. Read it before
+you give a session a token, cluster access or network access. To report a
+vulnerability, see the [security policy](../SECURITY.md).
+
+## What a session is
+
+A session is a pod where a coding agent can run any shell command as user
+`agent` (uid 1000). Whoever has an SSH key listed in `ssh.authorizedKeys` has
+the same shell. Everything below follows from one assumption: **the agent
+can be made to do things you did not intend**. A repository file, a web page
+or an MCP server can carry instructions that the model follows.
+
+So the controls limit what the pod has, not what the agent promises to do:
+which tokens are mounted, what the service account may touch, which hosts the
+network policy lets the pod reach, and what is on the volume.
+
+## Trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph outside["Outside the cluster: untrusted"]
+    user["You, with an SSH key"]
+    attacker["Anyone on the internet"]
+    vendors["Anthropic, GitHub, MCP servers<br/>other hosts"]
+  end
+  subgraph cluster["Cluster: trusted, assumed not compromised"]
+    gw["Gateway or LoadBalancer<br/>or kubectl port-forward"]
+    api["Kubernetes API"]
+    subgraph pod["Pod: the agent runs here as uid 1000"]
+      tls["tls sidecar<br/>no shell"]
+      sshd["sshd<br/>public keys only"]
+      agent["Agent session<br/>can run any command"]
+      fetch["fetch init container"]
+    end
+    pvc[("PVC<br/>login, clones, state<br/>no tokens")]
+    sec[/"Secrets<br/>module tokens"/]
+    net{{"Network policy"}}
+  end
+  user -- "SSH over TLS" --> gw
+  attacker -. "blocked without a key" .-> gw
+  gw --> tls --> sshd --> agent
+  agent --> pvc
+  sec -- "mounted as files" --> agent
+  agent -- "ServiceAccount token<br/>only if rbac.access is not none" --> api
+  agent --> net --> vendors
+  fetch --> net
+```
+
+| Boundary | What crosses it | What guards it |
+| --- | --- | --- |
+| Internet to pod | SSH | Public keys only, no root login, TLS in `gateway` mode, the network policy's ingress rule |
+| Pod to the rest of the cluster | Network traffic, Kubernetes API calls | The network policy, and the ServiceAccount's Role |
+| Pod to the internet | Downloads, GitHub, Anthropic, MCP servers | The network policy's egress rules, and your tokens' scopes |
+| Image to pod | Code that runs as the agent | Signed images, pinned and verified downloads |
+| Agent to the host | A container escape | The pod security settings; the cluster's own hardening |
+
+Out of scope: a compromised node, kubelet, CNI or cluster admin; isolation
+between modules in one pod (a disabled module is not started or configured,
+but its files may be in the image); and several people sharing one session,
+who share one shell.
+
+## Threats and controls
+
+| Threat | Control | Limit |
+| --- | --- | --- |
+| Someone connects to SSH | Public-key login for `agent` only. Password and keyboard-interactive login are off. In `gateway` mode, TLS ends in the `tls` sidecar, which is a static binary without a shell | In `loadBalancer` mode sshd faces the network directly. Restrict the source ranges on the load balancer |
+| A stolen SSH key | Remove it from `ssh.authorizedKeys` and upgrade. The ConfigMap is the source of truth, and a changed ConfigMap restarts the pod | Until the pod restarts, an open connection stays open |
+| The agent pushes to a protected branch or merges a PR | Deny rules in the managed settings, as a guard | See [Deny rules](#deny-rules). Branch protection is the real control |
+| The agent leaks or misuses a token | Tokens are Secrets mounted as files, never copied to the volume or the env file | The agent can read the file. See [Tokens](#tokens) |
+| The agent reaches hosts it should not | Network policy | See [Network policy](#network-policy) |
+| The agent changes the cluster | `rbac.access: none` by default, namespaced Roles only | See [RBAC](#rbac) |
+| A bad image or download | Signed images, pinned tools, verified downloads | See [Supply chain](#supply-chain) |
+| A malicious MCP server or plugin | You choose them: `modules.mcp.servers`, and plugins from the image | An MCP server runs with the agent's rights and network. Add its host to `extraEgress` only if you trust it |
+
+## Deny rules
+
+The `claude-code` module writes Claude Code's managed settings to
+`/etc/claude-code/managed-settings.json`. Managed settings sit above the
+user's own Claude Code settings. Among other things they hold `permissions`:
+an `allow` list of read-only commands (`kubectl get`, `gh pr view`,
+`argocd app get` and similar) and a `deny` list.
+
+The `deny` list stops these:
+
+- `gh pr merge` in any form, and `--admin`.
+- `gh api` calls that `PUT` to a merge path, the `mergePullRequest` GraphQL
+  mutation, and anything that touches `git/refs/heads/main`.
+- `git push` (also `git -C <dir> push` and `git -c <k=v> push`) that names
+  `main`, including `HEAD:main` and `:refs/heads/main`, that forces
+  (`--force`, `--force-with-lease`, `-f`) or that uses a `+` refspec.
+- `kubectl delete namespace` and `kubectl delete ns`.
+
+These rules are a guard, not a boundary. Claude Code matches each rule
+against the command text it is about to run. A rule catches the usual spelling
+and nothing else. It does not catch:
+
+- `git` or `gh` called by a path, through `sh -c`, an alias, a shell
+  variable or a script that does the push;
+- a push to a branch that is not literally `main`, such as `master` or a
+  renamed default branch;
+- a refspec built from variables;
+- any command that runs outside Claude Code's Bash tool, such as one you or a
+  script type into the shell.
+
+The control that holds is branch protection on every repository the token
+can write to: a ruleset that requires a pull request and the status checks,
+and forbids force pushes. Set it up on GitHub. Without it, the deny rules
+are the only barrier, and they are weak.
+
+You can extend the list with `modules.claude-code.settings`. A list you give
+replaces the default list, so copy the defaults you want to keep.
+
+## Tokens
+
+Each module that needs a token (`github`, `argocd`) mounts a Secret at
+`/var/run/secrets/mooring/<module>/token`. The token is on a volume the
+kubelet fills from the Secret. It is never written to the PVC, the env
+file `/tmp/mooring/env`, or `~/.gitconfig`. The `gh` and `argocd` wrappers
+and git's credential helper read the file on every call and pass the token
+to the real program only in that process's environment.
+
+This protects the volume and the snapshots. It does not hide the token from
+the agent. The file is group-readable by gid 1000, so any command the agent
+runs can read it. Treat the token as the agent's own credential:
+
+- Use a fine-grained GitHub token limited to the repositories the session
+  needs, with the least rights, and expiry.
+- One token per session. Do not reuse a personal token.
+- Rotate on a schedule. See [Operations](operations.md#token-rotation).
+
+Claude Code's own login is not a token of this kind. Claude Code stores it
+on the volume. Treat the PVC and its snapshots as holding that login.
+
+## Network policy
+
+`networkPolicy.type` picks how the pod's traffic is limited. The pod's
+ingress is TCP 2222 only. Egress is DNS plus what the enabled modules and
+`extraEgress` name.
+
+| Type | What it creates | What it does |
+| --- | --- | --- |
+| `cilium` | A `CiliumNetworkPolicy` | Egress by host name (`toFQDNs`) for each module's hosts. Ingress on 2222 from the Gateway (`ingress` entity) in `gateway` mode, from `world` in `loadBalancer` mode and from the cluster in `none` mode. A rule for the kube-apiserver when `rbac.access` is not `none` |
+| `kubernetes` | A `NetworkPolicy` | DNS, and the union of the modules' egress ports (at least TCP 443 and 22) **to any address**. Ingress on 2222 from anywhere |
+| `none` | Nothing | The pod's traffic is limited only by what else in your cluster applies |
+
+A plain NetworkPolicy cannot match host names. So with `kubernetes`, the pod
+can open TCP 443 and 22 to any address: the internet and every cluster
+service on those ports. It cannot tell the Gateway from another pod, and it
+cannot limit DNS to the cluster resolver. Use `cilium` when you need host
+names. With `kubernetes`, the host names in `extraEgress` only open their
+ports.
+
+A network policy works only if the cluster's CNI enforces it. If it does
+not, the objects exist and do nothing.
+
+In `cilium` mode the Argo CD module adds a rule for the `ingress` entity on
+443. A server behind a Cilium Gateway in the same cluster resolves to that
+entity, which a host-name rule never matches. The rule opens every host name
+on the cluster's Gateways, not only the Argo CD server. Cilium also checks
+the caller's egress against the Gateway's backend, so a second rule names the
+Argo CD server pods (`modules.argocd.backend`).
+
+## RBAC
+
+`rbac.access` sets what the pod's ServiceAccount can do. The chart creates a
+namespaced Role and RoleBinding, never a ClusterRole.
+
+| `rbac.access` | Token mounted | Rights in the release namespace |
+| --- | --- | --- |
+| `none` (default) | No | None. `automountServiceAccountToken` is off |
+| `read` | Yes | `get`, `list` and `watch` on pods, pod logs, services, endpoints, configmaps, events, PVCs, ServiceAccounts, workloads (Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs), Ingresses, NetworkPolicies and Gateway API routes |
+| `write` | Yes | The same, plus `create`, `update`, `patch` and `delete` on them, and `create` on `pods/exec` and `pods/portforward` |
+
+The Role never names Secrets. Know the limits:
+
+- `read` shows ConfigMaps and pod specs, including environment values that
+  other pods in the namespace set in plain text.
+- `write` can create and change workloads in the namespace. A pod it creates
+  can mount any Secret there. Treat `write` as namespace administration, and
+  give the session its own namespace.
+- With `rbac.create: false`, you create a ServiceAccount named
+  `mooring-<session>` yourself and own its rights.
+
+## Supply chain
+
+**Images.** The release workflow builds both images on native runners,
+tests and scans the exact digest, and only then signs and tags it. The Trivy
+gate fails the release on a fixable CRITICAL finding. A weekly rebuild picks
+up base package fixes. Images and chart are signed with cosign, keyless, from
+the repository's workflow. The images carry an SBOM and a vulnerability
+attestation. How to verify all of it is in [Releases](release.md#verifying-images-and-chart).
+Pin your install to the digest the signature covers; the packaged chart does
+this for you.
+
+**What the image contains.** Wolfi packages, the tools in `tools/` and the
+module payloads. A license check in CI fails on a license outside the allow
+list and on any baked file. The public image holds no Claude Code, Rex or
+Claude Agent SDK.
+
+**Build-time downloads.** Each tool in `tools/*.yaml` is checked against a
+checksum or a signature that the build downloads from the vendor over HTTPS.
+The repository holds no hashes. So the check shows that the file is what the
+vendor published, not that the vendor was not compromised. The EGM plugin is
+checked against a pinned commit. OpenAPPA is checked against its release's
+`SHA256SUMS`. Renovate proposes every version change as a pull request.
+
+**Fetched binaries.** The pod downloads two things that the image may not
+contain:
+
+| Software | Verification at start | Trust root |
+| --- | --- | --- |
+| Claude Code | The release manifest's GPG signature must verify and its primary key must equal the fingerprint in the image. Then the binary's sha256 must equal the manifest's entry for this architecture | Anthropic's signing key, with the key and fingerprint fixed in the image at build |
+| Rex | The archive's sha256 must equal the value pinned in the image | The release API response at image build time |
+
+A failed check keeps the pod in `Init`, and nothing unverified is installed.
+`fetch.mirror` redirects the download, not the trust. The value
+`modules.claude-code.signingKeyFingerprint` exists for tests. Leave it at
+its default; changing it changes which key you trust.
+
+## Pod hardening
+
+Every container runs as uid 1000 with a read-only root file system, all
+capabilities dropped, no privilege escalation, `runAsNonRoot` and the
+default seccomp profile. `enableServiceLinks` is off, and the ServiceAccount
+token is not mounted unless `rbac.access` asks for it. sshd allows only
+`agent`, only with keys, only local port forwarding, and no agent or X11
+forwarding.
+
+The writable places are the volume at `/home/agent`, `/tmp`, `/run/mooring`
+and `/dev/shm`. Everything under `/opt/mooring` is read-only.
