@@ -35,7 +35,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.argocd.secret.name | string | `""` | With `existingSecret`: the Secret holding the token; empty uses `mooring-<session>-argocd`. |
 | modules.argocd.secret.remoteKey | string | `""` | Required with `externalSecrets`: the remote key. |
 | modules.argocd.server | string | `""` | Required when enabled. Argo CD server host, reached on port 443 with gRPC-Web. |
-| modules.claude-code.claudeMd | string | `""` | Written to `~/.claude/CLAUDE.md` on every start. Empty leaves that file alone. |
+| modules.claude-code.claudeMd | string | Guidance on subagents and their model; see `values.yaml` | Written to `~/.claude/CLAUDE.md` on every start, replacing what is there. The default allows subagents and tells Claude to choose a model for each one. Set `""` to leave that file alone. |
 | modules.claude-code.enabled | bool | `false` | Harness: Claude Code, downloaded and verified by the `fetch` init container, run in tmux session `main` with Remote Control. |
 | modules.claude-code.settings | object | `{}` | Merged over the chart's default managed settings (`/etc/claude-code/managed-settings.json`). |
 | modules.claude-code.signingKeyFingerprint | string | `"31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"` | Fingerprint of Anthropic's Claude Code release signing key; the release manifest's signature must come from it. |

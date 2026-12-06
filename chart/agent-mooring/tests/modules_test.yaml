@@ -39,6 +39,14 @@ tests:
         template: configmap.yaml
       - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"Bash\(git \* push \* --force\*\)"'}
         template: configmap.yaml
+      - matchRegex: {path: 'data["claude-code.CLAUDE.md"]', pattern: "^# Subagents\\n"}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["claude-code.CLAUDE.md"]', pattern: "`model` parameter"}
+        template: configmap.yaml
+  - it: an empty claudeMd writes no CLAUDE.md
+    set:
+      modules.claude-code: {enabled: true, claudeMd: ""}
+    asserts:
       - notExists: {path: 'data["claude-code.CLAUDE.md"]'}
         template: configmap.yaml
   - it: claude-code writes CLAUDE.md under /etc/mooring/claude-code

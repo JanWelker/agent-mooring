@@ -42,7 +42,24 @@ runs it on every refresh.
 | `modules.claude-code.version` | Version to fetch; Renovate bumps the default |
 | `modules.claude-code.signingKeyFingerprint` | Overridden only by tests |
 | `modules.claude-code.settings` | Merged into `/etc/claude-code/managed-settings.json` |
-| `modules.claude-code.claudeMd` | Written to `~/.claude/CLAUDE.md`; empty leaves that file alone |
+| `modules.claude-code.claudeMd` | Written to `~/.claude/CLAUDE.md`, replacing what is there; `""` leaves that file alone. The default is described below |
+
+## Default CLAUDE.md
+
+Without a `claudeMd` of your own, the chart writes a `~/.claude/CLAUDE.md`
+that does two things:
+
+- It allows Claude to use subagents without asking first.
+- It tells Claude to choose a model for every subagent by quality, speed and
+  cost, and to pass it explicitly: `haiku` for mechanical work, `sonnet` for
+  ordinary engineering, `opus` for hard reasoning, `fable` only for the
+  hardest tasks.
+
+The text is the default of `modules.claude-code.claudeMd` in
+[`values.yaml`](../../chart/agent-mooring/values.yaml). Your own `claudeMd`
+replaces it as a whole, so copy the default into yours to keep it. The file
+is written on every start: edits made to it in the session are lost unless
+`claudeMd` is `""`.
 
 ## Egress
 

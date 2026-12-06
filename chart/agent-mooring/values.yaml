@@ -166,8 +166,46 @@ modules:
     # -- Merged over the chart's default managed settings
     # (`/etc/claude-code/managed-settings.json`).
     settings: {}
-    # -- Written to `~/.claude/CLAUDE.md` on every start. Empty leaves that file alone.
-    claudeMd: ""
+    # -- Written to `~/.claude/CLAUDE.md` on every start, replacing what is
+    # there. The default allows subagents and tells Claude to choose a model
+    # for each one. Set `""` to leave that file alone.
+    # @default -- Guidance on subagents and their model; see `values.yaml`
+    claudeMd: |
+      # Subagents
+
+      Using subagents (the Agent tool) is allowed without asking first. Use them when
+      they help: independent work that can run in parallel, broad searches, side tasks
+      that should not block the main thread, and reviews that need a fresh view. Small
+      lookups and edits of a few tool calls stay inline.
+
+      ## Pick the model for every subagent
+
+      Before each spawn, decide which model fits the task on quality, speed and cost,
+      and pass it explicitly as the Agent tool's `model` parameter. Do not let a
+      subagent inherit the session model by default. Choose the cheapest model that
+      does the task well:
+
+      - `haiku`: mechanical, well-specified work. File and keyword searches, listing
+        or collecting facts, fetching and summarising a page, simple log or status
+        checks, bulk repetitive edits with a clear pattern.
+      - `sonnet`: the default for ordinary engineering work. Implementing a scoped
+        change, writing tests, routine code review, debugging with a clear
+        reproduction, research across several files or sources.
+      - `opus`: hard reasoning where a mistake is costly. Architecture and design,
+        subtle or cross-cutting bugs, security review, large refactors, judging
+        trade-offs with incomplete information.
+      - `fable`: only when the task needs the strongest model available, such as the
+        hardest design or debugging problems, or a final review of high-stakes work.
+
+      When unsure between two tiers, take the lower one for searching and gathering,
+      and the higher one for anything that decides or changes something. If a
+      subagent's result is poor, rerun it one tier up instead of fixing it by hand.
+
+      Forks (`subagent_type: "fork"`) always run on the session model, so prefer a
+      fresh agent with an explicit model when the task does not need the full
+      conversation context.
+
+      When reporting back, mention which model each subagent ran on.
   egm:
     # -- Plugin: the Elephant-Goldfish Model (https://egm.dev) for Claude Code,
     # from the image. Requires `claude-code`.
