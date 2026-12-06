@@ -425,7 +425,7 @@ check_tools() {
       while IFS="|" read -r name path version; do
         [ -n "$name" ] || continue
         ok=false
-        for args in "--version" "version --client" "version"; do
+        for args in "--version" "version --client" "version" "-v"; do
           # shellcheck disable=SC2086 # args are words
           out="$(timeout 30 "$path" $args 2>&1)" || continue
           if grep -qF "$version" <<<"$out"; then
@@ -442,7 +442,8 @@ check_tools() {
       done
       for cmd in "gh --version" "git --version" "jq --version" "yq --version" "rg --version" \
         "rsync --version" "node --version" "python3 --version" "gpg --version" "tmux -V" \
-        "ssh -V" "curl --version"; do
+        "ssh -V" "curl --version" "shfmt --version" "bats --version" "make --version" \
+        "actionlint -version" "helm-docs --help" "column --version"; do
         # shellcheck disable=SC2086
         if out="$(timeout 30 $cmd 2>&1)"; then
           echo "ok    $cmd: $(head -n 1 <<<"$out")"

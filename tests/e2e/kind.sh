@@ -152,7 +152,7 @@ port_forward() {
   k port-forward "pod/$pod" ":$port" >"$log" 2>&1 &
   echo "$!" >>"$work/pids"
   for ((i = 0; i < 30; i++)); do
-    PF_PORT="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log" | head -n 1)"
+    PF_PORT="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log" | sed -n 1p)"
     [ -z "$PF_PORT" ] || break
     sleep 1
   done
@@ -591,7 +591,7 @@ preflight() {
     }
   done
   echo "kind $(kind version)"
-  kubectl version --client 2>&1 | head -n 1
+  kubectl version --client 2>&1 | sed -n 1p
   helm version --short
 }
 

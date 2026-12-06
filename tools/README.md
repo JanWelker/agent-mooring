@@ -4,7 +4,8 @@ Plain command-line tools in the agent image are not modules. Each is one file
 `tools/<name>.yaml`. `tools/install.sh` downloads, verifies and installs all of
 them in the `tools` stage of the Dockerfile. `yq` is not listed: it comes from
 Wolfi's `yq` package and is used by `tools/install.sh` and by the runtime
-scripts. `appa` is installed by the `openappa` module.
+scripts. The development tools `shfmt`, `bats`, `make`, `actionlint`,
+`helm-docs` and `column` are Wolfi packages too. `appa` is installed by the `openappa` module.
 
 ## Installed tools
 
@@ -14,7 +15,10 @@ scripts. `appa` is installed by the `openappa` module.
 | `argocd` | 3.6.4 | checksums-txt | `/usr/local/libexec/argocd` |
 | `bao` | 2.7.3 | checksums-txt | `/usr/local/bin/bao` |
 | `cilium` | 0.20.3 | sha256-file | `/usr/local/bin/cilium` |
+| `git-cliff` | 2.14.2 | sha512-file | `/usr/local/bin/git-cliff` |
+| `hadolint` | 2.15.1 | checksums-txt | `/usr/local/bin/hadolint` |
 | `helm` | 4.3.2 | sha256-file | `/usr/local/bin/helm` |
+| `kubeconform` | 0.8.0 | checksums-txt | `/usr/local/bin/kubeconform` |
 | `kubectl` | 1.37.3 | sha256-file | `/usr/local/bin/kubectl` |
 <!-- tools:end -->
 
@@ -54,6 +58,7 @@ extract: tool
 | Method | Other keys | Check |
 | --- | --- | --- |
 | `sha256-file` | `url` | The first field of the file at `url` equals the sha256 of the download. Works for a bare hash and for `<hash>  <name>` |
+| `sha512-file` | `url` | As `sha256-file`, with sha512 |
 | `checksums-txt` | `url`, `file` | The file at `url` lists `<hash>  <file>`; `file` defaults to the download's file name |
 | `gpg` | `url`, `key`, `fingerprint` | The detached signature at `url` is valid for the download, made by the key with the primary fingerprint, imported from `key` |
 

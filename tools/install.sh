@@ -47,12 +47,14 @@ expand() {
   printf '%s' "$s"
 }
 
-verify_sha256_file() {
-  local file="$1" sumfile="$2" want got
+# verify_sum_file <sha256|sha512> <file> <checksum file>: the first field of
+# the checksum file equals the file's hash.
+verify_sum_file() {
+  local algo="$1" file="$2" sumfile="$3" want got
   want="$(awk 'NF { print $1; exit }' "$sumfile")"
-  got="$(sha256sum "$file" | awk '{ print $1 }')"
+  got="$("${algo}sum" "$file" | awk '{ print $1 }')"
   [ -n "$want" ] || die "empty checksum file for $(basename "$file")"
-  [ "$want" = "$got" ] || die "sha256 mismatch for $(basename "$file"): want $want, got $got"
+  [ "$want" = "$got" ] || die "$algo mismatch for $(basename "$file"): want $want, got $got"
 }
 
 verify_checksums_txt() {
@@ -97,10 +99,10 @@ install_tool() {
   curl -fsSL -o "$src" "$url"
 
   case "$method" in
-    sha256-file)
+    sha256-file | sha512-file)
       sum="$dl/checksum"
       curl -fsSL -o "$sum" "$vurl"
-      verify_sha256_file "$src" "$sum"
+      verify_sum_file "${method%-file}" "$src" "$sum"
       ;;
     checksums-txt)
       sum="$dl/checksums"

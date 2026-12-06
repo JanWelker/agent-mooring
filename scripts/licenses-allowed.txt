@@ -43,3 +43,6 @@ CC0-1.0
 CC-BY-3.0
 blessing
 libselinux-1.0
+# helm-docs. The same terms as GPL-3.0-or-later above, without the option of
+# a later version.
+GPL-3.0-only

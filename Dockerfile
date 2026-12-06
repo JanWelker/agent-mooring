@@ -17,9 +17,10 @@ ARG WOLFI_REFRESH
 RUN sed -i 's/[=~<>].*//' /etc/apk/world \
  && apk upgrade --no-cache \
  && apk add --no-cache \
-      bash ca-certificates-bundle coreutils curl gh git gpg gpg-agent jq less nodejs-24 npm \
+      actionlint bash bats ca-certificates-bundle coreutils curl gh git gpg gpg-agent \
+      helm-docs jq less make nodejs-24 npm \
       openssh-client openssh-keygen openssh-server openssh-sftp-server procps \
-      python-3.14 ripgrep rsync shadow tini tmux tzdata yq \
+      python-3.14 ripgrep rsync shadow shfmt tini tmux tzdata util-linux-misc yq \
  && rm -f /etc/ssh/ssh_host_* \
  && install -d -m 0755 /run/sshd \
  && groupadd -g 1000 agent \

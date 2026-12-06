@@ -1,0 +1,8 @@
+# renovate: datasource=github-releases depName=orhun/git-cliff
+version: 2.14.2
+url: https://github.com/orhun/git-cliff/releases/download/v{version}/git-cliff-{version}-{arch}-unknown-linux-gnu.tar.gz
+arch: {amd64: x86_64, arm64: aarch64}
+verify:
+  method: sha512-file
+  url: https://github.com/orhun/git-cliff/releases/download/v{version}/git-cliff-{version}-{arch}-unknown-linux-gnu.tar.gz.sha512
+extract: git-cliff-{version}/git-cliff

@@ -67,6 +67,27 @@ serve() {
   logged_re '^curl -fsSL -o .*/foo https://dl.example.com/1.2.3/x86_64/foo$'
 }
 
+@test "sha512-file: a matching checksum installs the file" {
+  yaml foo $'verify:\n  method: sha512-file\n  url: https://dl.example.com/foo.sha512'
+  echo "$(sha512sum "$dl/tool" | awk '{ print $1 }')  foo" >"$dl/foo.sha512"
+  serve foo.sha512 "$dl/foo.sha512"
+  serve /foo "$dl/tool"
+  run "$inst"
+  [ "$status" -eq 0 ]
+  cmp "$DESTDIR/usr/local/bin/foo" "$dl/tool"
+}
+
+@test "sha512-file: a sha256 hash in the checksum file fails" {
+  yaml foo $'verify:\n  method: sha512-file\n  url: https://dl.example.com/foo.sha512'
+  echo "$sum" >"$dl/foo.sha512"
+  serve foo.sha512 "$dl/foo.sha512"
+  serve /foo "$dl/tool"
+  run "$inst"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"sha512 mismatch for foo"* ]]
+  [ ! -e "$DESTDIR/usr/local/bin/foo" ]
+}
+
 @test "sha256-file: a checksum file in sha256sum format works" {
   yaml foo $'verify:\n  method: sha256-file\n  url: https://dl.example.com/foo.sha256'
   echo "$sum  foo" >"$dl/foo.sha256"
