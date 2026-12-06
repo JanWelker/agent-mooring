@@ -1,0 +1,33 @@
+# https://editorconfig.org. shfmt reads the shell sections, so `make lint`
+# runs `shfmt -d` without formatting flags.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[Makefile]
+indent_style = tab
+
+[*.{yaml,yml,json,toml}]
+indent_style = space
+indent_size = 2
+
+# Shell files by extension, and scripts without one by their shebang
+# (shfmt's [[shell]] and [[bash]] language sections).
+[*.{sh,bash,bats}]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+
+[[shell]]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+
+[[bash]]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
