@@ -335,7 +335,7 @@ sequenceDiagram
   K->>B: start sidecar
   K->>A: start (sidecar has no startup probe, so at once)
   par phase 3
-    B->>B: each enabled module's background.sh<br/>under timeout, in parallel; write status
+    B->>B: each enabled module's background.sh<br/>under timeout, in parallel, write status
   and phase 2
     A->>A: state-version check, host keys, authorized_keys,<br/>sshd config, env file, each configure.sh (offline)
     A->>A: start mooring-session in background

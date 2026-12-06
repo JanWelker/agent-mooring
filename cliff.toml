@@ -1,0 +1,55 @@
+# git-cliff configuration: the next version and the release notes.
+# https://git-cliff.org/docs/configuration
+#
+# Tags are plain semver without a prefix. A `!` or a `BREAKING CHANGE` footer
+# gives a major release, `feat` a minor one, and every other conventional
+# type a patch. Whether a release happens at all is decided by
+# scripts/release/next-version.sh, not here.
+
+[changelog]
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}**: {% endif %}\
+{% if commit.breaking %}**breaking**: {% endif %}\
+{{ commit.message | upper_first }} \
+({{ commit.id | truncate(length=7, end="") }})\
+{% endfor %}
+{% endfor %}
+"""
+trim = true
+render_always = true
+
+[git]
+conventional_commits = true
+# Commits that do not follow the convention neither appear in the notes nor
+# move the version.
+filter_unconventional = true
+split_commits = false
+protect_breaking_commits = true
+commit_parsers = [
+  { message = "^feat", group = "<!-- 00 -->Features" },
+  { message = "^fix\\(deps\\)", group = "<!-- 03 -->Dependencies" },
+  { message = "^fix", group = "<!-- 01 -->Bug fixes" },
+  { message = "^perf", group = "<!-- 02 -->Performance" },
+  { message = "^(deps|chore\\(deps\\))", group = "<!-- 03 -->Dependencies" },
+  { message = "^refactor", group = "<!-- 04 -->Refactoring" },
+  { message = "^docs?", group = "<!-- 05 -->Documentation" },
+  { message = "^test", group = "<!-- 06 -->Tests" },
+  { message = "^(ci|build)", group = "<!-- 07 -->CI and build" },
+  { message = "^chore", group = "<!-- 08 -->Maintenance" },
+  { message = "^revert", group = "<!-- 09 -->Reverts" },
+  { message = ".*", group = "<!-- 10 -->Other" },
+]
+filter_commits = false
+# Only plain semver tags count; the 0.x `v*` and `chart-*` tags do not.
+tag_pattern = "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+topo_order = false
+topo_order_commits = true
+sort_commits = "oldest"
+
+[bump]
+features_always_bump_minor = true
+breaking_always_bump_major = true
+initial_tag = "1.0.0"

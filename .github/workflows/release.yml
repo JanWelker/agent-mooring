@@ -1,34 +1,30 @@
 ---
-# Builds the images and chart for every Claude Code release, and again for
-# every change to the image or chart on main. The image tag is the Claude
-# Code version, with -<n> from the second build of that version on; the
-# chart's appVersion follows it, and the chart's patch version moves by one
-# per publish. Nothing is tagged before the smoke test and the Trivy gate
-# pass; images and chart are signed with cosign.
+# Releases the agent image, the tls-proxy image and the chart under one
+# semver version. See docs/release.md.
+#
+# A push to main releases when a shipped path changed; the weekly run
+# rebuilds the latest release with current Wolfi packages and releases a
+# patch only when the count of fixable HIGH and CRITICAL findings fell.
+# Images are pushed by digest, tested and scanned; only then are they signed,
+# attested and tagged, the chart pushed, and the git tag and GitHub release
+# created, last. Every publish step skips what already exists, so re-running
+# a failed run finishes the release.
+#
+# Outside main, and with workflow_dispatch unless dry-run is unticked on
+# main, nothing is published.
 name: Release
 
 "on":
-  schedule:
-    - cron: "23 * * * *"
   push:
     branches: [main]
-    paths:
-      - Dockerfile
-      - go.mod
-      - cmd/**
-      - rootfs/**
-      - acp/**
-      - chart/**
+  schedule:
+    - cron: "37 5 * * 1"
   workflow_dispatch:
     inputs:
-      version:
-        description: Claude Code version to build (default the latest on npm)
-        required: false
-        default: ""
-      force:
-        description: Build and publish a new -<n> build even if the version was released
+      dry-run:
+        description: Build, test and scan, but publish nothing (always on outside main)
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -41,65 +37,364 @@ env:
   IMAGE: ghcr.io/janwelker/agent-mooring
   TLS_IMAGE: ghcr.io/janwelker/agent-mooring-tls-proxy
   CHART_REGISTRY: oci://ghcr.io/janwelker/charts
+  CERT_IDENTITY_REGEXP: ^https://github.com/JanWelker/agent-mooring/.github/workflows/release.yml@refs/heads/main$
+  CERT_OIDC_ISSUER: https://token.actions.githubusercontent.com
   # renovate: datasource=github-releases depName=helm/helm
   HELM_VERSION: v4.3.2
   # renovate: datasource=github-releases depName=sigstore/cosign
   COSIGN_VERSION: v3.1.6
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: v0.77.0
+  # renovate: datasource=github-releases depName=orhun/git-cliff
+  GIT_CLIFF_VERSION: v2.14.2
+  # renovate: datasource=github-releases depName=kubernetes-sigs/kind
+  KIND_VERSION: v0.33.0
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.check.outputs.version }}
-      tag: ${{ steps.check.outputs.tag }}
-      release: ${{ steps.check.outputs.release }}
-    steps:
-      - id: check
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-          # A push to main means the image or chart changed: always rebuild.
-          REBUILD: ${{ inputs.force || github.event_name == 'push' }}
-          REPO: ${{ github.repository }}
-        run: |
-          version="${INPUT_VERSION:-$(npm view @anthropic-ai/claude-code version)}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "unexpected version '$version'" >&2
-            exit 1
-          fi
-          tags="$(git ls-remote --tags --refs "https://github.com/${REPO}.git" "refs/tags/v${version}*" | sed 's|.*refs/tags/v||')"
-          release=true
-          tag="$version"
-          if grep -qx "$version" <<<"$tags"; then
-            if [ "$REBUILD" = true ]; then
-              # Builds are numbered from 2; the first one has no suffix.
-              last="$(awk -v p="${version}-" 'index($0, p) == 1 && substr($0, length(p) + 1) ~ /^[0-9]+$/ { print substr($0, length(p) + 1) }' <<<"$tags" | sort -n | tail -n1)"
-              tag="${version}-$(( ${last:-1} + 1 ))"
-            else
-              release=false
-            fi
-          fi
-          echo "Claude Code ${version}: release=${release} tag=${tag}" >> "$GITHUB_STEP_SUMMARY"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "release=${release}" >> "$GITHUB_OUTPUT"
-
-  release:
-    needs: check
-    if: needs.check.outputs.release == 'true'
-    runs-on: ubuntu-latest
+  plan:
+    runs-on: ubuntu-24.04
     permissions:
-      contents: write
-      packages: write
-      # Keyless cosign signatures.
-      id-token: write
+      contents: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      last: ${{ steps.next.outputs.last }}
+      ref: ${{ steps.decide.outputs.ref }}
+      skip: ${{ steps.decide.outputs.skip }}
+      dry-run: ${{ steps.decide.outputs.dry-run }}
     env:
-      VERSION: ${{ needs.check.outputs.version }}
-      TAG: ${{ needs.check.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Install git-cliff
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${GIT_CLIFF_VERSION#v}"
+          asset="git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
+          gh release download "$GIT_CLIFF_VERSION" -R orhun/git-cliff -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/orhun/git-cliff/releases/tags/$GIT_CLIFF_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/$asset" "git-cliff-${v}/git-cliff"
+      - id: next
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          mode=push
+          if [ "$EVENT" = schedule ]; then mode=schedule; fi
+          scripts/release/next-version.sh "$mode" | tee -a "$GITHUB_OUTPUT"
+
+      # Weekly: rebuild the latest release with today's packages and compare
+      # its findings with the last release's vuln attestation.
+      - if: github.event_name == 'schedule' && steps.next.outputs.version != 'skip'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.next.outputs.last }}
+          path: rebuild
+      - if: github.event_name == 'schedule' && steps.next.outputs.version != 'skip'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: github.event_name == 'schedule' && steps.next.outputs.version != 'skip'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - id: cve
+        if: github.event_name == 'schedule' && steps.next.outputs.version != 'skip'
+        env:
+          LAST: ${{ steps.next.outputs.last }}
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          v="${TRIVY_VERSION#v}"
+          asset="trivy_${v}_Linux-64bit.tar.gz"
+          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
+          docker buildx build --load -t agent-mooring:rebuild \
+            --build-arg "WOLFI_REFRESH=$(date -u +%F)" --build-arg "VERSION=${LAST}" rebuild
+          scripts/release/cve-improved.sh agent-mooring:rebuild "$LAST" | tee -a "$GITHUB_OUTPUT"
+
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          VERSION: ${{ steps.next.outputs.version }}
+          LAST: ${{ steps.next.outputs.last }}
+          IMPROVED: ${{ steps.cve.outputs.improved }}
+          DRY_RUN: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry-run) }}
+        run: |
+          skip=false
+          ref="$GITHUB_SHA"
+          if [ "$VERSION" = skip ]; then
+            skip=true
+          elif [ "$EVENT" = schedule ]; then
+            ref="$LAST"
+            if [ "$IMPROVED" != yes ]; then skip=true; fi
+          fi
+          {
+            echo "ref=${ref}"
+            echo "skip=${skip}"
+            echo "dry-run=${DRY_RUN}"
+          } | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "| Trigger | Version | Last release | Ref | Skip | Dry run |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            echo "| ${EVENT} | ${VERSION} | ${LAST:-none} | ${ref} | ${skip} | ${DRY_RUN} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Native runners per architecture; each pushes its images by digest only.
+  build:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: Build and push the agent image
+        id: agent
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            WOLFI_REFRESH=${{ steps.day.outputs.day }}
+          labels: org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=agent-${{ matrix.arch }}
+          cache-to: type=gha,scope=agent-${{ matrix.arch }},mode=max
+      - name: Build and push the tls-proxy image
+        id: tls
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: tls-proxy
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.TLS_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=tls-proxy-${{ matrix.arch }}
+          cache-to: type=gha,scope=tls-proxy-${{ matrix.arch }},mode=max
+      - name: Record the digests
+        env:
+          AGENT_DIGEST: ${{ steps.agent.outputs.digest }}
+          TLS_DIGEST: ${{ steps.tls.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p "digests/${ARCH}"
+          echo "$AGENT_DIGEST" > "digests/${ARCH}/agent"
+          echo "$TLS_DIGEST" > "digests/${ARCH}/tls"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.arch }}
+          path: digests
+          retention-days: 7
+
+  # Joins the per-architecture digests into one manifest list per image,
+  # pushed by digest as well: no tag exists before publish.
+  manifest:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.join.outputs.agent }}
+      tls-digest: ${{ steps.join.outputs.tls }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: join
+        run: |
+          # The list's digest is that of the --dry-run output; pushing to
+          # <image>@<digest> stores it without a tag.
+          join() {
+            local name="$1" image="$2" sources=() dt digest pushed
+            for arch in amd64 arm64; do
+              sources+=("${image}@$(cat "digests/${arch}/${name}")")
+            done
+            dt="$(docker buildx imagetools create --dry-run "${sources[@]}")"
+            digest="sha256:$(printf '%s' "$dt" | sha256sum | cut -d ' ' -f 1)"
+            docker buildx imagetools create --metadata-file "meta-${name}.json" \
+              -t "${image}@${digest}" "${sources[@]}"
+            pushed="$(jq -r '."containerimage.descriptor".digest' "meta-${name}.json")"
+            if [ "$pushed" != "$digest" ]; then
+              echo "${image}: pushed ${pushed}, expected ${digest}" >&2
+              exit 1
+            fi
+            docker buildx imagetools inspect "${image}@${digest}"
+            echo "${name}=${digest}" >> "$GITHUB_OUTPUT"
+          }
+          join agent "$IMAGE"
+          join tls "$TLS_IMAGE"
+
+  test:
+    needs: [plan, manifest]
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DIGEST: ${{ needs.manifest.outputs.digest }}
+      TLS_DIGEST: ${{ needs.manifest.outputs.tls-digest }}
+      ARCH: ${{ matrix.arch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the images under test
+        run: |
+          docker pull "${IMAGE}@${DIGEST}"
+          docker pull "${TLS_IMAGE}@${TLS_DIGEST}"
+      - name: Image tests
+        run: |
+          if [ ! -f tests/image/run.sh ]; then
+            echo "skip: tests/image/run.sh does not exist"
+            exit 0
+          fi
+          # The test image (Claude Code and Rex baked in) is built from the
+          # same commit and never pushed.
+          docker buildx build --load --target test -t agent-mooring-test:release .
+          tests/image/run.sh "${IMAGE}@${DIGEST}" agent-mooring-test:release
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        if: matrix.arch == 'amd64'
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: kind end-to-end test
+        if: matrix.arch == 'amd64'
+        run: |
+          if [ ! -f tests/e2e/kind.sh ]; then
+            echo "skip: tests/e2e/kind.sh does not exist"
+            exit 0
+          fi
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && export PATH="$bin:$PATH"
+          gh release download "$KIND_VERSION" -R kubernetes-sigs/kind -p kind-linux-amd64 -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/kubernetes-sigs/kind/releases/tags/$KIND_VERSION" --jq '.assets[] | select(.name == "kind-linux-amd64") | .digest')"
+          echo "${want#sha256:}  $RUNNER_TEMP/kind-linux-amd64" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/kind-linux-amd64" "$bin/kind"
+          tests/e2e/kind.sh "${IMAGE}@${DIGEST}" "${TLS_IMAGE}@${TLS_DIGEST}"
+
+  scan:
+    needs: [plan, manifest]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DIGEST: ${{ needs.manifest.outputs.digest }}
+      TLS_DIGEST: ${{ needs.manifest.outputs.tls-digest }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install trivy
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${TRIVY_VERSION#v}"
+          asset="trivy_${v}_Linux-64bit.tar.gz"
+          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
+      # A fixable CRITICAL blocks the release: a rebuild or a pin bump is due.
+      - name: Trivy gate, fixable CRITICAL
+        run: |
+          for ref in "${IMAGE}@${DIGEST}" "${TLS_IMAGE}@${TLS_DIGEST}"; do
+            trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 "$ref"
+          done
+      # The reports become the images' vuln attestations, which the weekly
+      # run compares against.
+      - name: Trivy report, fixable HIGH and CRITICAL
+        run: |
+          mkdir -p trivy
+          trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format json --output trivy/agent.json "${IMAGE}@${DIGEST}"
+          trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format json --output trivy/tls.json "${TLS_IMAGE}@${TLS_DIGEST}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy
+          path: trivy
+          retention-days: 30
+      - name: License check
+        run: |
+          if [ ! -f scripts/check-licenses.sh ]; then
+            echo "skip: scripts/check-licenses.sh does not exist"
+            exit 0
+          fi
+          scripts/check-licenses.sh "${IMAGE}@${DIGEST}"
+
+  publish:
+    needs: [plan, manifest, test, scan]
+    if: needs.plan.outputs.dry-run != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      LAST: ${{ needs.plan.outputs.last }}
+      REF: ${{ needs.plan.outputs.ref }}
+      DIGEST: ${{ needs.manifest.outputs.digest }}
+      TLS_DIGEST: ${{ needs.manifest.outputs.tls-digest }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -112,170 +407,185 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-
-      - id: day
-        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
-
-      # Pushed by digest only; the tag follows once the checks below pass.
-      - name: Build and push the image
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          build-args: |
-            CLAUDE_CODE_VERSION=${{ env.VERSION }}
-            WOLFI_REFRESH=${{ steps.day.outputs.day }}
-          labels: org.opencontainers.image.version=${{ env.TAG }}
-          provenance: mode=max
-          sbom: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push the TLS sidecar image
-        id: build-tls
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: tls-proxy
-          platforms: linux/amd64,linux/arm64
-          outputs: type=image,name=${{ env.TLS_IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          labels: org.opencontainers.image.version=${{ env.TAG }}
-          provenance: mode=max
-          sbom: true
-          cache-from: type=gha,scope=tls-proxy
-          cache-to: type=gha,scope=tls-proxy,mode=max
-
-      - name: Smoke test the pushed image
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+      - name: Install git-cliff
         run: |
-          docker run --rm --entrypoint claude "${IMAGE}@${DIGEST}" --version | grep -F "$VERSION"
-          docker run --rm --read-only --user 1000:1000 --tmpfs /tmp --tmpfs /home/agent:uid=1000,gid=1000 \
-            "${IMAGE}@${DIGEST}" check
-
-      # Blocks the release: a fixable CRITICAL means a rebuild or a base
-      # image bump is due before anything is tagged.
-      - name: Trivy gate, fixable CRITICAL
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${GIT_CLIFF_VERSION#v}"
+          asset="git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
+          gh release download "$GIT_CLIFF_VERSION" -R orhun/git-cliff -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/orhun/git-cliff/releases/tags/$GIT_CLIFF_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/$asset" "git-cliff-${v}/git-cliff"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-          format: table
+          name: trivy
+          path: trivy
 
-      - name: Trivy gate, fixable CRITICAL, TLS sidecar
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.TLS_IMAGE }}@${{ steps.build-tls.outputs.digest }}
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-          format: table
-
-      - name: Trivy report, fixable HIGH and CRITICAL
-        continue-on-error: true
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "0"
-          format: table
-          output: trivy.txt
-
-      - name: Tag and sign the images
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TLS_DIGEST: ${{ steps.build-tls.outputs.digest }}
+      - name: Sign the images
         run: |
-          tag_and_sign() {
-            docker buildx imagetools create -t "$1:${TAG}" "$1@$2"
-            tagged="$(docker buildx imagetools inspect "$1:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)"
-            if [ "$tagged" != "$2" ]; then
-              echo "$1:${TAG} is ${tagged}, expected $2" >&2
+          verify() {
+            cosign verify --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
+              --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$1" >/dev/null 2>&1
+          }
+          for ref in "${IMAGE}@${DIGEST}" "${TLS_IMAGE}@${TLS_DIGEST}"; do
+            if verify "$ref"; then
+              echo "skip: ${ref} is signed"
+            else
+              cosign sign --yes "$ref"
+            fi
+          done
+
+      - name: Attest SBOM and vulnerability report
+        run: |
+          has() {
+            cosign verify-attestation --type "$2" --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
+              --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$1" >/dev/null 2>&1
+          }
+          attest() {
+            local ref="$1" name="$2"
+            if has "$ref" spdxjson; then
+              echo "skip: ${ref} has an spdxjson attestation"
+            else
+              docker buildx imagetools inspect "$ref" \
+                --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > "sbom-${name}.json"
+              jq -e '.spdxVersion' "sbom-${name}.json" >/dev/null
+              cosign attest --yes --type spdxjson --predicate "sbom-${name}.json" "$ref"
+            fi
+            if has "$ref" vuln; then
+              echo "skip: ${ref} has a vuln attestation"
+            else
+              cosign attest --yes --type vuln --predicate "trivy/${name}.json" "$ref"
+            fi
+          }
+          attest "${IMAGE}@${DIGEST}" agent
+          attest "${TLS_IMAGE}@${TLS_DIGEST}" tls
+
+      - name: Verify signatures and attestations
+        run: |
+          for ref in "${IMAGE}@${DIGEST}" "${TLS_IMAGE}@${TLS_DIGEST}"; do
+            cosign verify --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
+              --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null
+            for type in spdxjson vuln; do
+              cosign verify-attestation --type "$type" --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
+                --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null
+            done
+            echo "verified: ${ref}"
+          done
+
+      - name: Tag the images
+        run: |
+          tag() {
+            local image="$1" digest="$2" current
+            current="$(docker buildx imagetools inspect "${image}:${VERSION}" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest || true)"
+            if [ "$current" = "$digest" ]; then
+              echo "skip: ${image}:${VERSION} is ${digest}"
+              return
+            fi
+            if [ -n "$current" ]; then
+              echo "${image}:${VERSION} exists as ${current}, not ${digest}" >&2
               exit 1
             fi
-            cosign sign --yes "$1@$2"
+            docker buildx imagetools create -t "${image}:${VERSION}" "${image}@${digest}"
           }
-          tag_and_sign "$IMAGE" "$DIGEST"
-          tag_and_sign "$TLS_IMAGE" "$TLS_DIGEST"
+          tag "$IMAGE" "$DIGEST"
+          tag "$TLS_IMAGE" "$TLS_DIGEST"
 
-      - name: Package and push the chart
-        id: chart
+      # Packaged from a copy whose values pin both images by digest, so the
+      # digest, not the tag, decides what runs.
+      - name: Package, push and sign the chart
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
-          TLS_DIGEST: ${{ steps.build-tls.outputs.digest }}
         run: |
-          base="$(yq '.version' chart/agent-mooring/Chart.yaml)"
-          minor="${base%.*}"
-          last="$(git tag --list "chart-${minor}.*" --sort=-v:refname | head -n1)"
-          if [ -n "$last" ]; then
-            chart_version="${minor}.$(( ${last##*.} + 1 ))"
-          else
-            chart_version="$base"
-          fi
-          yq -i ".version = \"${chart_version}\" | .appVersion = \"${TAG}\"" chart/agent-mooring/Chart.yaml
-          # Pin the packaged chart to the images just pushed, so the digest,
-          # not the tag, decides what runs.
-          yq -i ".image.digest = \"${DIGEST}\" | .tls.image.digest = \"${TLS_DIGEST}\"" chart/agent-mooring/values.yaml
-          helm package chart/agent-mooring -d dist
           echo "$REGISTRY_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          helm push "dist/agent-mooring-${chart_version}.tgz" "$CHART_REGISTRY" 2>&1 | tee push.txt
-          chart_digest="$(awk '/^Digest:/ {print $2}' push.txt)"
+          chart="${CHART_REGISTRY}/agent-mooring"
+          if helm pull "$chart" --version "$VERSION" -d "$RUNNER_TEMP/pulled" > pull.txt 2>&1; then
+            echo "skip: ${chart} ${VERSION} exists"
+            chart_digest="$(awk '/^Digest:/ {print $2}' pull.txt)"
+          else
+            work="$RUNNER_TEMP/chart"
+            rm -rf "$work" && mkdir -p "$work" && cp -R chart/agent-mooring "$work/"
+            yq -i ".image.digest = \"${DIGEST}\" | .tls.image.digest = \"${TLS_DIGEST}\"" "$work/agent-mooring/values.yaml"
+            helm package "$work/agent-mooring" --version "$VERSION" --app-version "$VERSION" -d dist
+            helm push "dist/agent-mooring-${VERSION}.tgz" "$CHART_REGISTRY" 2>&1 | tee push.txt
+            chart_digest="$(awk '/^Digest:/ {print $2}' push.txt)"
+          fi
           if [[ ! "$chart_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "no chart digest in the helm push output" >&2
+            echo "no chart digest in the helm output" >&2
             exit 1
           fi
-          cosign sign --yes "${CHART_REGISTRY#oci://}/agent-mooring@${chart_digest}"
-          git checkout -- chart/agent-mooring/Chart.yaml chart/agent-mooring/values.yaml
-          echo "version=${chart_version}" >> "$GITHUB_OUTPUT"
+          ref="${chart#oci://}@${chart_digest}"
+          if cosign verify --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
+            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null 2>&1; then
+            echo "skip: ${ref} is signed"
+          else
+            cosign sign --yes "$ref"
+          fi
+          echo "CHART_DIGEST=${chart_digest}" >> "$GITHUB_ENV"
 
-      - name: Tag and release
+      - name: Write the release notes
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TLS_DIGEST: ${{ steps.build-tls.outputs.digest }}
-          CHART_VERSION: ${{ steps.chart.outputs.version }}
+          EVENT: ${{ github.event_name }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag "chart-${CHART_VERSION}"
-          git push origin "chart-${CHART_VERSION}"
           {
-            if [ "$TAG" = "$VERSION" ]; then
-              echo "Claude Code ${VERSION}."
+            if [ "$EVENT" = schedule ]; then
+              echo "Rebuild of ${LAST} with current Wolfi packages: fewer fixable HIGH and CRITICAL findings."
+            elif [ -n "$LAST" ]; then
+              git-cliff --tag "$VERSION" --strip all "${LAST}..${REF}"
             else
-              echo "Claude Code ${VERSION}, rebuilt from ${GITHUB_SHA::7}."
+              # The first release: the history before it belongs to 0.x.
+              git-cliff --tag "$VERSION" --strip all "${REF}~1..${REF}"
             fi
+            echo
+            echo "## Package changes"
+            echo
+            # Written first: head closing the pipe early would fail the step.
+            scripts/release/package-diff.sh "${IMAGE}@${DIGEST}" "$LAST" > package-diff.md
+            head -c 60000 package-diff.md
+            echo
+            echo "## Artifacts"
             echo
             echo "| Artifact | Reference |"
             echo "| --- | --- |"
-            echo "| Image | \`${IMAGE}:${TAG}\` |"
-            echo "| Image digest | \`${IMAGE}@${DIGEST}\` |"
-            echo "| TLS sidecar | \`${TLS_IMAGE}@${TLS_DIGEST}\` |"
-            echo "| Chart | \`${CHART_REGISTRY}/agent-mooring\` version \`${CHART_VERSION}\` |"
+            echo "| Agent image | \`${IMAGE}:${VERSION}\` (\`${DIGEST}\`) |"
+            echo "| tls-proxy image | \`${TLS_IMAGE}:${VERSION}\` (\`${TLS_DIGEST}\`) |"
+            echo "| Chart | \`${CHART_REGISTRY}/agent-mooring\` version \`${VERSION}\` (\`${CHART_DIGEST}\`) |"
             echo
-            echo "All are signed with cosign by this workflow; see the README for \`cosign verify\`."
-            echo
-            echo "Changes in Claude Code: https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md"
-            if [ -s trivy.txt ]; then
-              echo
-              echo "<details><summary>Trivy: fixable HIGH and CRITICAL</summary>"
-              echo
-              echo '```'
-              head -c 60000 trivy.txt
-              echo '```'
-              echo "</details>"
-            fi
+            echo "Signed and attested with cosign by this workflow; see docs/release.md to verify."
           } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
-          title="Claude Code ${VERSION}"
-          [ "$TAG" = "$VERSION" ] || title="${title} (build ${TAG##*-})"
-          git tag "v${TAG}"
-          git push origin "v${TAG}"
-          gh release create "v${TAG}" --title "$title" --notes-file notes.md --verify-tag
+
+      # Last: the tag ruleset makes a tag permanent.
+      - name: Tag and release
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/${VERSION}" >/dev/null; then
+            echo "skip: tag ${VERSION} exists"
+          else
+            git tag "$VERSION" "${REF}^{commit}"
+            git push origin "refs/tags/${VERSION}"
+          fi
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "skip: release ${VERSION} exists"
+          else
+            gh release create "$VERSION" --title "$VERSION" --notes-file notes.md --verify-tag
+          fi
+
+  notify:
+    needs: [plan, build, manifest, test, scan, publish]
+    if: failure() && needs.plan.outputs.dry-run != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          failed="$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<<"$NEEDS")"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          scripts/release/open-issue.sh "$run_url" "$EVENT" "${failed:-unknown}"
