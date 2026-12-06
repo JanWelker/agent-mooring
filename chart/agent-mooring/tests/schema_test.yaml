@@ -110,3 +110,21 @@ tests:
       modules.repos: {enabled: true, list: [{repo: "https://github.com/a/b"}]}
     asserts:
       - failedTemplate: {errorPattern: "modules.repos.list"}
+  - it: rejects an exceptCIDRs entry that is not an IPv4 CIDR
+    template: statefulset.yaml
+    set:
+      networkPolicy.exceptCIDRs: ["10.0.0.0"]
+    asserts:
+      - failedTemplate: {errorPattern: "exceptCIDRs"}
+  - it: rejects a sourceRanges entry that is not a CIDR
+    template: statefulset.yaml
+    set:
+      ingress.loadBalancer.sourceRanges: [example.com]
+    asserts:
+      - failedTemplate: {errorPattern: "sourceRanges"}
+  - it: rejects an unknown key in a DNS peer
+    template: statefulset.yaml
+    set:
+      networkPolicy.dns.to: [{namespace: kube-system}]
+    asserts:
+      - failedTemplate: {errorPattern: "dns"}

@@ -35,6 +35,12 @@ ingress:
   loadBalancer:
     # -- Service annotations in `loadBalancer` mode.
     annotations: {}
+    # -- Client CIDRs allowed to reach SSH in `loadBalancer` mode, such as
+    # `203.0.113.0/24`. Empty allows every source. When set, the Service gets
+    # `loadBalancerSourceRanges` and `externalTrafficPolicy: Local` (so the
+    # pod sees the client address), and the network policy's ingress rule
+    # admits only these CIDRs.
+    sourceRanges: []
 
 tls:
   # -- Where the `tls` sidecar's certificate comes from in `gateway` mode:
@@ -62,6 +68,25 @@ networkPolicy:
   # -- `cilium` (a CiliumNetworkPolicy with host names), `kubernetes` (a plain
   # NetworkPolicy, ports only) or `none`.
   type: kubernetes
+  dns:
+    # -- With `kubernetes`: where DNS (UDP and TCP 53) may go, as a list of
+    # NetworkPolicy peers. The default is the cluster's kube-dns pods. Set
+    # other selectors if your resolver has other labels, or `[]` to allow DNS
+    # to any address, for example with a node-local DNS cache.
+    # @default -- the `k8s-app: kube-dns` pods in `kube-system`
+    to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+  # -- With `kubernetes`: IPv4 CIDRs the egress on TCP 443, 22 and the
+  # modules' ports may not reach, such as the pod, Service and node CIDRs and
+  # `169.254.0.0/16`. The rule then allows `0.0.0.0/0` except these, so no
+  # IPv6 destination, and TCP 6443 for the Kubernetes API (with `rbac.access`
+  # not `none`) gets its own rule to any address. Empty allows any address.
+  exceptCIDRs: []
 
 # -- Extra egress, added to what the enabled modules need: a list of
 # `{host, ports}`. `host` is a name or a `*.` pattern; `ports` defaults to

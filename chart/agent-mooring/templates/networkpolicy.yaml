@@ -2,8 +2,14 @@
 {{- $m := include "mooring.modules" . | fromJson }}
 {{- $ports := include "mooring.egressPorts" (list . $m) | fromJsonArray }}
 {{- $ports = concat $ports (list 443 22) }}
-{{- if ne .Values.rbac.access "none" }}
+{{- $except := .Values.networkPolicy.exceptCIDRs | default list }}
+{{- $api := ne .Values.rbac.access "none" }}
+{{- if and $api (not $except) }}
 {{- $ports = concat $ports (list 443 6443) }}
+{{- end }}
+{{- $sources := list }}
+{{- if eq .Values.ingress.mode "loadBalancer" }}
+{{- $sources = .Values.ingress.loadBalancer.sourceRanges | default list }}
 {{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -20,17 +26,44 @@ spec:
     - ports:
         - port: 2222
           protocol: TCP
+      {{- with $sources }}
+      # ingress.loadBalancer.sourceRanges, as on the Service.
+      from:
+        {{- range $c := . }}
+        - ipBlock:
+            cidr: {{ $c }}
+        {{- end }}
+      {{- end }}
   # A plain NetworkPolicy cannot match host names: the module egress opens
-  # its ports to any address. Use networkPolicy.type cilium for host names.
+  # its ports to any address, less networkPolicy.exceptCIDRs. Use
+  # networkPolicy.type cilium for host names.
   egress:
     - ports:
         - port: 53
           protocol: UDP
         - port: 53
           protocol: TCP
+      {{- with .Values.networkPolicy.dns.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     - ports:
         {{- range $p := include "mooring.sortPorts" $ports | fromJsonArray }}
         - port: {{ $p }}
           protocol: TCP
         {{- end }}
+      {{- with $except }}
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml . | nindent 14 }}
+      {{- end }}
+    {{- if and $api $except }}
+    # The Kubernetes API, outside exceptCIDRs: the API server often listens
+    # on a node address, which exceptCIDRs usually covers.
+    - ports:
+        - port: 6443
+          protocol: TCP
+    {{- end }}
 {{- end }}

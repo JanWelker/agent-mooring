@@ -66,7 +66,7 @@ who share one shell.
 
 | Threat | Control | Limit |
 | --- | --- | --- |
-| Someone connects to SSH | Public-key login for `agent` only. Password and keyboard-interactive login are off. In `gateway` mode, TLS ends in the `tls` sidecar, which is a static binary without a shell. The sidecar serves at most 64 connections at once and frees a slot a few seconds after either side closes. Its liveness probe restarts it when no slot is free. sshd exempts loopback from its per-source penalties, because every client behind the sidecar comes from `127.0.0.1` | Many open connections from one client still fill the slots until the restart, which ends every connection. In `loadBalancer` mode sshd faces the network directly. Restrict the source ranges on the load balancer |
+| Someone connects to SSH | Public-key login for `agent` only. Password and keyboard-interactive login are off. In `gateway` mode, TLS ends in the `tls` sidecar, which is a static binary without a shell. The sidecar serves at most 64 connections at once and frees a slot a few seconds after either side closes. Its liveness probe restarts it when no slot is free. sshd exempts loopback from its per-source penalties, because every client behind the sidecar comes from `127.0.0.1` | Many open connections from one client still fill the slots until the restart, which ends every connection. In `loadBalancer` mode sshd faces the network directly. Restrict the sources with `ingress.loadBalancer.sourceRanges` |
 | A stolen SSH key | Remove it from `ssh.authorizedKeys` and upgrade. sshd reads the keys from the read-only ConfigMap mount, never from the home volume, and a changed ConfigMap restarts the pod | Until the pod restarts, an open connection stays open |
 | The agent adds an SSH key or a login script for itself | sshd reads `authorized_keys` only from `/etc/mooring/ssh/authorized_keys`, which the agent cannot write, and does not run `~/.ssh/rc` (`PermitUserRC no`). A key added by hand in the pod does not work; every key must be in `ssh.authorizedKeys` | None known |
 | The agent pushes to a protected branch or merges a PR | Deny rules in the managed settings, as a guard | See [Deny rules](#deny-rules). Branch protection is the real control |
@@ -143,16 +143,38 @@ ingress is TCP 2222 only. Egress is DNS plus what the enabled modules and
 
 | Type | What it creates | What it does |
 | --- | --- | --- |
-| `cilium` | A `CiliumNetworkPolicy` | Egress by host name (`toFQDNs`) for each module's hosts. Ingress on 2222 from the Gateway (`ingress` entity) in `gateway` mode, from `world` in `loadBalancer` mode and from the cluster in `none` mode. A rule for the kube-apiserver when `rbac.access` is not `none` |
-| `kubernetes` | A `NetworkPolicy` | DNS, and the union of the modules' egress ports (at least TCP 443 and 22) **to any address**. Ingress on 2222 from anywhere |
+| `cilium` | A `CiliumNetworkPolicy` | Egress by host name (`toFQDNs`) for each module's hosts. Ingress on 2222 from the Gateway (`ingress` entity) in `gateway` mode, from `world` (or only `ingress.loadBalancer.sourceRanges`) in `loadBalancer` mode and from the cluster in `none` mode. A rule for the kube-apiserver when `rbac.access` is not `none` |
+| `kubernetes` | A `NetworkPolicy` | DNS to the kube-dns pods (`networkPolicy.dns.to`), and the union of the modules' egress ports (at least TCP 443 and 22) **to any address** less `networkPolicy.exceptCIDRs`. Ingress on 2222 from anywhere, or only from `ingress.loadBalancer.sourceRanges` in `loadBalancer` mode |
 | `none` | Nothing | The pod's traffic is limited only by what else in your cluster applies |
 
 A plain NetworkPolicy cannot match host names. So with `kubernetes`, the pod
 can open TCP 443 and 22 to any address: the internet and every cluster
-service on those ports. It cannot tell the Gateway from another pod, and it
-cannot limit DNS to the cluster resolver. Use `cilium` when you need host
-names. With `kubernetes`, the host names in `extraEgress` only open their
-ports.
+service on those ports. It cannot tell the Gateway from another pod. Use
+`cilium` when you need host names. With `kubernetes`, the host names in
+`extraEgress` only open their ports.
+
+What `kubernetes` can limit:
+
+- **DNS.** By default DNS goes only to the pods labelled `k8s-app: kube-dns`
+  in `kube-system`, which is what CoreDNS has on most clusters. If your
+  resolver has other labels, set `networkPolicy.dns.to` to other
+  NetworkPolicy peers. With a node-local DNS cache, the pod sends DNS to an
+  address on its node, which a pod selector does not match: set
+  `networkPolicy.dns.to` to an `ipBlock` for that address, or to `[]` to
+  allow DNS to any address as before.
+- **Cluster addresses.** `networkPolicy.exceptCIDRs` takes IPv4 CIDRs the
+  egress on 443, 22 and the modules' ports may not reach. Put in the pod,
+  Service and node CIDRs and `169.254.0.0/16` (the cloud metadata service),
+  and the pod can no longer reach other in-cluster services on those ports.
+  The rule then allows `0.0.0.0/0` less these, so no IPv6 destination. It
+  also covers `extraEgress` ports, so an `extraEgress` host inside these
+  ranges is unreachable. With `rbac.access` not `none`, TCP 6443 stays open
+  to any address for the Kubernetes API. If your API server answers on 443
+  at an address in these ranges, leave that address out.
+- **SSH sources.** In `loadBalancer` mode, `ingress.loadBalancer.sourceRanges`
+  sets `loadBalancerSourceRanges` on the Service and the same CIDRs in the
+  policy's ingress rule. The Service then uses `externalTrafficPolicy: Local`,
+  so the pod sees the client's address and not a node's.
 
 A network policy works only if the cluster's CNI enforces it. If it does
 not, the objects exist and do nothing.

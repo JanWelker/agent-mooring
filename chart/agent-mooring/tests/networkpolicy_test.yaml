@@ -19,6 +19,68 @@ tests:
           path: "spec.egress[1].ports"
           value: [{port: 22, protocol: TCP}, {port: 443, protocol: TCP}]
         template: networkpolicy.yaml
+      - notExists: {path: "spec.egress[1].to"}
+        template: networkpolicy.yaml
+      - lengthEqual: {path: spec.egress, count: 2}
+        template: networkpolicy.yaml
+  - it: kubernetes limits DNS to the kube-dns pods by default
+    template: networkpolicy.yaml
+    asserts:
+      - equal:
+          path: "spec.egress[0]"
+          value:
+            ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+            to:
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+                podSelector: {matchLabels: {k8s-app: kube-dns}}
+  - it: kubernetes takes other DNS peers
+    template: networkpolicy.yaml
+    set:
+      networkPolicy.dns.to: [{ipBlock: {cidr: 169.254.20.10/32}}]
+    asserts:
+      - equal: {path: "spec.egress[0].to", value: [{ipBlock: {cidr: 169.254.20.10/32}}]}
+  - it: kubernetes allows DNS to any address with an empty dns.to
+    template: networkpolicy.yaml
+    set:
+      networkPolicy.dns.to: []
+    asserts:
+      - equal: {path: "spec.egress[0]", value: {ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]}}
+  - it: kubernetes exceptCIDRs limit the port rule and move 6443 to its own rule
+    template: networkpolicy.yaml
+    set:
+      rbac.access: read
+      networkPolicy.exceptCIDRs: [10.0.0.0/8, 169.254.0.0/16]
+    asserts:
+      - equal:
+          path: "spec.egress[1]"
+          value:
+            ports: [{port: 22, protocol: TCP}, {port: 443, protocol: TCP}]
+            to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 169.254.0.0/16]}}]
+      - equal: {path: "spec.egress[2]", value: {ports: [{port: 6443, protocol: TCP}]}}
+      - lengthEqual: {path: spec.egress, count: 3}
+  - it: kubernetes exceptCIDRs without cluster access add no API rule
+    template: networkpolicy.yaml
+    set:
+      networkPolicy.exceptCIDRs: [10.0.0.0/8]
+    asserts:
+      - lengthEqual: {path: spec.egress, count: 2}
+  - it: kubernetes admits SSH only from the sourceRanges in loadBalancer mode
+    template: networkpolicy.yaml
+    set:
+      ingress.mode: loadBalancer
+      ingress.loadBalancer.sourceRanges: [203.0.113.0/24, "2001:db8::/32"]
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - ports: [{port: 2222, protocol: TCP}]
+              from: [{ipBlock: {cidr: 203.0.113.0/24}}, {ipBlock: {cidr: "2001:db8::/32"}}]
+  - it: kubernetes ignores sourceRanges outside loadBalancer mode
+    template: networkpolicy.yaml
+    set:
+      ingress.loadBalancer.sourceRanges: [203.0.113.0/24]
+    asserts:
+      - equal: {path: spec.ingress, value: [{ports: [{port: 2222, protocol: TCP}]}]}
   - it: kubernetes adds 6443 when the agent has cluster access
     set:
       rbac.access: read
@@ -56,6 +118,25 @@ tests:
     asserts:
       - equal: {path: "spec.ingress[0].fromEntities", value: [world]}
         template: ciliumnetworkpolicy.yaml
+  - it: cilium takes SSH only from the sourceRanges in loadBalancer mode
+    set:
+      networkPolicy.type: cilium
+      ingress.mode: loadBalancer
+      ingress.loadBalancer.sourceRanges: [203.0.113.0/24]
+    template: ciliumnetworkpolicy.yaml
+    asserts:
+      - equal:
+          path: spec.ingress
+          value: [{fromCIDR: [203.0.113.0/24], toPorts: [{ports: [{port: "2222", protocol: TCP}]}]}]
+  - it: cilium keeps its DNS rule whatever networkPolicy.dns says
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.dns.to: []
+    template: ciliumnetworkpolicy.yaml
+    asserts:
+      - equal:
+          path: "spec.egress[0].toEndpoints"
+          value: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}}]
   - it: cilium takes SSH from the ingress entity (and the probing host) in gateway mode
     set:
       networkPolicy.type: cilium
