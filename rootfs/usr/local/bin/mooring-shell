@@ -25,10 +25,16 @@ if tmux has-session -t main 2>/dev/null; then
 fi
 case " ${MOORING_MODULES:-} " in
   *" rex "*)
-    if rex --autostart=false session inspect main >/dev/null 2>&1; then
-      echo "The session \"main\" runs in Rex. Open it from a Rex client:"
-      echo "  rex attach ssh://agent@${MOORING_SSH_DOMAIN:-<host>} main"
-      echo "This is a plain shell; \`rex capture -s main\` prints the session's screen."
+    # The session is found by the ID mooring-session recorded; its label may
+    # have been changed from "main".
+    ref="$(cat "${MOORING_RUN_DIR:-/tmp/mooring}/session.rex-id" 2>/dev/null || true)"
+    if info="$(rex --autostart=false session inspect "${ref:-main}" --json 2>/dev/null)" ||
+      info="$(rex --autostart=false session inspect main --json 2>/dev/null)"; then
+      label="$(jq -r '.label // empty' <<<"$info" 2>/dev/null || true)"
+      label="${label:-main}"
+      echo "The session \"$label\" runs in Rex. Open it from a Rex client:"
+      echo "  rex attach ssh://agent@${MOORING_SSH_DOMAIN:-<host>} $label"
+      echo "This is a plain shell; \`rex capture -s $label\` prints the session's screen."
     fi
     ;;
 esac

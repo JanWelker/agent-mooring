@@ -33,8 +33,10 @@
 #   tmux      new-session creates a session; has-session succeeds only for an
 #             existing one; kill-server removes it. STUB_TMUX_EXIT_<key> still
 #             overrides the exit.
-#   rex       `new` creates the session; `session inspect` succeeds only for
-#             an existing one; `server stop` removes it.
+#   rex       `new` creates the session; `session inspect <ref>` succeeds
+#             only for an existing one, and when the state file rex-session
+#             is not empty, only for a <ref> that is one of its lines;
+#             `server stop` removes it.
 # Other special cases:
 #   curl      -o <file> receives the MAP file or STUB_CURL_OUT (stdout without -o).
 #   gpg       --verify prints the lines of STUB_GPG_STATUS to the --status-fd
@@ -235,6 +237,10 @@ case "$name" in
       session)
         if [ "${words[1]:-}" = inspect ]; then
           [ -e "$state/rex-session" ] || exit 1
+          # A non-empty state file lists the references the session answers to.
+          if [ -s "$state/rex-session" ]; then
+            grep -qxF -- "${words[2]:-}" "$state/rex-session" || exit 1
+          fi
         fi
         ;;
       server)

@@ -117,6 +117,37 @@ module_enabled() {
   return 1
 }
 
+# The Rex session mooring-session started is found by its ID, kept in
+# $MOORING_RUN_DIR/session.rex-id, because its label "main" may be changed
+# (the Rex skill names the session after the work).
+#
+# rex_session_ref: the recorded session ID, or "main" when none is recorded.
+rex_session_ref() {
+  local id=""
+  id="$(cat "$MOORING_RUN_DIR/session.rex-id" 2>/dev/null || true)"
+  printf '%s\n' "${id:-main}"
+}
+
+# rex_session_alive: true when the recorded session, or a session labelled
+# "main", exists on the running Rex server.
+rex_session_alive() {
+  local ref
+  ref="$(rex_session_ref)"
+  rex --autostart=false session inspect "$ref" >/dev/null 2>&1 && return 0
+  [ "$ref" != main ] || return 1
+  rex --autostart=false session inspect main >/dev/null 2>&1
+}
+
+# rex_session_record: writes the ID of the session labelled "main" to the
+# ID file. Called right after the session is created or found by its label.
+rex_session_record() {
+  local id=""
+  id="$(rex --autostart=false session inspect main --json 2>/dev/null | jq -r '.session_id // empty' 2>/dev/null || true)"
+  [ -n "$id" ] || return 0
+  mkdir -p "$MOORING_RUN_DIR"
+  printf '%s\n' "$id" >"$MOORING_RUN_DIR/session.rex-id"
+}
+
 # harness_module: the first enabled module of kind harness; nothing (and
 # status 1) when there is none.
 harness_module() {

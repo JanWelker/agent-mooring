@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Starts the harness session "main", unless it runs already: in Rex when the
+# Starts the harness session "main", unless it runs already (in Rex it is
+# found by its recorded ID, so it may be renamed): in Rex when the
 # rex module is enabled and `rex version` works, in tmux otherwise or when
 # Rex fails. The pane command is the harness module's session.sh. Called by
 # mooring-entrypoint (in the background) and by mooring-shell at every login,
@@ -50,7 +51,7 @@ pane="$MOORING_MODULES_DIR/$harness/session.sh"
 
 running() {
   tmux has-session -t main 2>/dev/null && return 0
-  rex_usable && rex --autostart=false session inspect main >/dev/null 2>&1 && return 0
+  rex_usable && rex_session_alive && return 0
   return 1
 }
 
@@ -106,9 +107,11 @@ fi
 if rex_usable; then
   if rex server start --restore=false >/dev/null &&
     {
-      rex session inspect main >/dev/null 2>&1 ||
+      rex_session_alive ||
         rex new main --cwd "$workdir" -- "$pane" >/dev/null
     }; then
+    # Found by this ID from now on, so the label is free to change.
+    rex_session_record
     log "session main runs in Rex ($workdir)"
     exit 0
   fi
