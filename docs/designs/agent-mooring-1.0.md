@@ -167,21 +167,39 @@ with no homelab defaults.
 
 ## Open Questions
 
-*   **Plugin directory list format**: `CLAUDE_CODE_PLUGIN_DIRS` loads a
-    directory of plugins, and the spike loaded one plugin through it. The
-    separator for several directories is undocumented. The plan avoids the
-    question by pointing it at one parent directory, `/run/mooring/plugins`,
-    which holds a link per enabled plugin; this must be confirmed with two
-    plugins.
-*   **Inline plugins in a real session**: the spike verified loading with
-    `claude plugin list` only. EGM's skills and agents must be checked in a
-    real session under the `egm@inline` identity, including how workspace
-    trust treats inline plugins. This needs an API call, so it runs once by
-    hand and then as an optional CI job with a secret.
-*   **OpenAPPA as an inline plugin**: today `appa plugin install claude-code`
-    writes hooks, an MCP server, a skill and the `clappa` launcher into the
-    PVC. Whether OpenAPPA can produce a plugin directory at image build time,
-    or whether its module must keep a phase-2 install step, is unknown.
+*   **Plugin directory list format** (answered by PR 1 on Claude Code
+    2.1.337, `scripts/spikes/inline-plugins.sh`): one parent directory in
+    `CLAUDE_CODE_PLUGIN_DIRS` loads every plugin directory below it. With
+    EGM and a test plugin side by side, `claude plugin list --json` shows
+    `egm@inline` and `mooring-spike@inline`, both enabled with scope
+    `session`. The plan keeps the single parent directory
+    `/run/mooring/plugins`; the separator for several directories was not
+    needed and stays untested.
+*   **Inline plugins in a real session** (answered by PR 1, same version): a
+    `claude -p` session started in a directory that was never trusted
+    lists both plugins, EGM's skills (`egm:egm-review`, ...) and agents
+    (`egm:egm-synthesizer`, ...) and the test plugin's skill and agent in
+    its `init` event, and the test skill runs. An inline plugin wins over
+    an installed plugin of the same name (`egm@egm` from a marketplace was
+    installed in the test account; the session loaded `egm@inline`). The
+    check ran in print mode, which shows no trust dialog; the interactive
+    trust dialog is covered by `configure.sh` trusting `$HOME` and the
+    repository directories, as in 0.x. The check is repeated before the
+    cut-over (Verification Plan).
+*   **OpenAPPA as an inline plugin** (answered by PR 1 with `appa` 0.48.0):
+    no. `appa plugin install claude-code` produces no Claude Code plugin
+    directory. It writes hooks with absolute paths into
+    `~/.claude/settings.json`, an MCP server into `~/.claude.json`, the
+    skill `~/.claude/skills/appa-guide/`, the launcher `~/.local/bin/clappa`,
+    the deployment and its store under `~/.config/appa/`, and the runtime
+    under `~/.local/share/appa/`. The second branch of the question
+    applies: the module keeps a phase-2 install step, but without network.
+    `appa bundle` exports the install as one archive (12 MB), and `appa
+    plugin install claude-code --from <archive> --sha256 <hash>` restores it
+    into an empty `HOME` with the network blocked. So `install.sh` creates
+    the bundle at image build time and `configure.sh` restores it; file
+    entry 36 is changed accordingly. OpenAPPA is still a module of kind
+    `plugin`, but it is not linked into `/run/mooring/plugins`.
 *   **Anthropic's terms**: a one-time check that a download triggered by the
     user's pod from Anthropic's URL is permitted.
 *   **More than one harness**: 1.0 allows at most one enabled harness module
@@ -1052,7 +1070,7 @@ Egress per module (from `32f6d35:chart/agent-mooring/templates/ciliumnetworkpoli
 | `github`, `repos`, `skills` | `github.com` (443, 22), `api.github.com`, `*.githubusercontent.com`, `ghcr.io`, `pkg-containers.githubusercontent.com` |
 | `rex` | `blob.superlogical.com` |
 | `argocd` | `modules.argocd.server`, plus the backend pod rule and the `ingress` entity as today |
-| `egm`, `openappa` | none at run time (installed at build time) |
+| `egm`, `openappa` | none at run time (downloaded at build time; `openappa` restores its bundle offline in phase 2) |
 
 #### C3. Environment
 
@@ -1587,13 +1605,19 @@ inline plugin directories work in a real Claude Code session, and
 *   **Type / Scope**: Plugin module.
 *   **Proposed Changes**: `module.yaml` pins `appa` (`version`, URL with
     `{arch}` map `{amd64: x86_64, arm64: aarch64}`, `verify: sha256-file`).
-    `install.sh` installs `appa` to `/usr/local/bin/appa` and the Claude
-    Code plugin directory to `/opt/mooring/plugins/openappa/` (as PR 1
-    measured). `configure.sh` applies the chart policy (staged, `appa
+    `install.sh` installs `appa` to `/usr/local/bin/appa`, runs `appa
+    plugin install claude-code --revision v<version> --no-agent-yell` in a
+    scratch `HOME`, and exports the result with `appa bundle` to
+    `/opt/mooring/plugins/openappa/bundle.tar.gz` with its hash in
+    `bundle.sha256` (PR 1 measured that OpenAPPA has no plugin directory
+    and that this bundle installs without network). `configure.sh` runs
+    `appa plugin install claude-code --from <bundle> --sha256 <hash>` when
+    the installed release differs from the image's, then applies the chart
+    policy (staged, `appa
     describe` check, `.bak`, as `32f6d35:rootfs/usr/local/bin/entrypoint.sh`)
     and adds `/appa-guide/` to the skills clone's `.git/info/exclude` when
     `skills` is enabled. `test.sh`: `appa describe` on a sample policy;
-    `plugin list` shows the plugin.
+    after `configure.sh`, `clappa` exists and the hooks are registered.
 
 #### 37. `modules/mcp/` (Create): `module.yaml`, `configure.sh`, `test.sh`, `README.md`
 
@@ -1636,16 +1660,24 @@ inline plugin directories work in a real Claude Code session, and
     `ARGOCD_SERVER=<server>:443`, `ARGOCD_OPTS=--grpc-web` and
     `GRPC_ENFORCE_ALPN_ENABLED=false` into the env file.
 
-#### 42. `modules/rex/` (Create): `module.yaml`, `install.sh`, `test.sh`, `README.md`
+#### 42. `modules/rex/` (Create): `module.yaml`, `install.sh`, `configure.sh`, `test.sh`, `README.md`
 
 *   **Type / Scope**: Runtime module (C4).
 *   **Proposed Changes**: `module.yaml`: `# renovate: datasource=custom.rex`
     pin. `install.sh`: the logic of `32f6d35:Dockerfile` (rex stage):
     query the release API, check that the stable version equals the pin,
     write `/opt/mooring/modules/rex/fetch.env` with `URL_AMD64`,
-    `URL_ARM64`, `SHA256_AMD64`, `SHA256_ARM64`. `test.sh` (in the `test`
+    `URL_ARM64`, `SHA256_AMD64`, `SHA256_ARM64`. `configure.sh`: when
+    `claude-code` is also enabled and `rex version` succeeds, runs `rex
+    --autostart=false skill setup --agent claude`, which writes the skill
+    `~/.claude/skills/rex/` and a `SessionStart` hook into
+    `~/.claude/settings.json` (offline and safe to repeat; measured with
+    Rex 1.0.1), and adds `/rex/` to the skills clone's `.git/info/exclude`
+    when `skills` is enabled. With `claude-code` disabled, or the binary
+    not fetched, it logs that and does nothing. `test.sh` (in the `test`
     image): `rex version`, then `mooring-session` creates and `--stop`
-    removes session `main`.
+    removes session `main`; with `claude-code` enabled, `rex skill status`
+    reports the skill and the hook as `current`.
 
 #### 43. `modules/EGM.md`, `modules/README.md` (Create)
 
