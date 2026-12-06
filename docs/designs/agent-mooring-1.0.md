@@ -185,7 +185,7 @@ with no homelab defaults.
 *   **Anthropic's terms**: a one-time check that a download triggered by the
     user's pod from Anthropic's URL is permitted.
 *   **More than one harness**: 1.0 allows at most one enabled harness module
-    (the schema enforces it). How several harnesses share the pod in 1.1
+    (a chart template check enforces it). How several harnesses share the pod in 1.1
     (one tmux session each, or one chosen per release) is left to the 1.1
     design.
 *   **Paths that count as "shipped"** for the release skip rule: the plan
@@ -273,7 +273,7 @@ capabilities and the default seccomp profile:
 | `fetch` | init container | agent image, command `mooring-fetch` | Phase 1: download and verify pinned software we may not redistribute into the PVC |
 | `background` | native sidecar (init container with `restartPolicy: Always`) | agent image, command `mooring-background` | Phase 3: clones, skills sync, GitHub identity; writes status; then idles |
 | `agent` | main container | agent image, entrypoint `mooring-entrypoint` | Phase 2: offline configuration; then the harness session in the background and sshd in the foreground |
-| `tls` | main container, only when `ingress.mode: gateway` | tls-proxy image | Terminates TLS and forwards to sshd |
+| `tls` | native sidecar, only when `ingress.mode: gateway` | tls-proxy image | Terminates TLS and forwards to sshd |
 
 ```mermaid
 flowchart LR
@@ -298,7 +298,7 @@ Volumes shared by `fetch`, `background` and `agent`: the PVC at
 `/etc/mooring`, and, per enabled module, the Secrets it declares under
 `/var/run/secrets/mooring/<module>/`.
 
-In `loadBalancer` and `none` modes there is no `tls` container: sshd listens
+In `loadBalancer` and `none` modes there is no `tls` sidecar: sshd listens
 on `0.0.0.0:2222` inside the pod and the Service points at it directly. In
 `gateway` mode sshd stays on `127.0.0.1:2223` and only `tls` listens on
 `:2222`.
@@ -434,7 +434,7 @@ chart/agent-mooring/modules/<name>.yaml   # the module's Kubernetes side (see be
 | Field | Meaning |
 | --- | --- |
 | `name`, `description` | Identity and one-line summary |
-| `kind` | `harness`, `plugin` or `integration` |
+| `kind` | `harness`, `plugin`, `integration` or `runtime` (a session multiplexer such as Rex) |
 | `plugin.for` | For plugins: the harness it belongs to (`claude-code`) |
 | `version` | Pinned upstream version, with a `# renovate:` comment on the line above |
 | `fetch` | Optional: `method` (`sha256` or `gpg-manifest`), `url` template, per-architecture checksums or key fingerprint, `timeout`, `chartVersion` (whether the chart may choose the version) |
@@ -600,8 +600,8 @@ flowchart LR
     A concurrency group runs one release at a time.
 *   **Tags.** Plain semver without `v`, created with the workflow's
     `GITHUB_TOKEN` (the tag ruleset blocks deletion, update and force-push,
-    not creation). The 241 old tags and their GitHub releases are deleted
-    once, before `1.0.0`; old GHCR images stay until the maintainer's
+    not creation). The 243 old tags (`chart-*` and `v*`) and their GitHub releases are
+    deleted once, before `1.0.0`; old GHCR images stay until the maintainer's
     sessions have moved.
 *   **Failures** open a GitHub issue with the run link and failed step.
 *   **Rulesets** are stored in `.github/rulesets/` as JSON and applied by
@@ -946,19 +946,180 @@ The image records the sha256 per architecture; Renovate bumps the pin.
     becomes a problem.
 *   **Ruleset drift check** applied by a workflow with an admin token.
 *   **ACP** as a module that fetches the Agent SDK.
+*   **Cluster-wide read access** through an optional ClusterRole; 1.0
+    grants access only in the release namespace.
 
 --------------------------------------------------------------------------------
 
 ## Detailed Implementation Plan
 
-The work lands as seven pull requests in this order; each leaves `main`
-releasable. Files are listed once, under the pull request that changes them.
-Shell scripts use `bash` with `set -euo pipefail`, source
-`/usr/local/lib/mooring/lib.sh`, and pass shellcheck.
+The work lands as seven pull requests into the integration branch
+`refactoring-for-v1`, not into `main`. Each pull request leaves that branch
+passing the new `ci.yml` (PR 2 adds it, triggered on pull requests into the
+branch). Until the cut-over at the end of this plan, `main` keeps the 0.x
+`ci.yml` and `release.yml` unchanged, so 0.x keeps receiving releases and
+no `1.0.0` can be released early. Files are listed once, under the pull
+request that changes them; "the 0.x code" means commit `32f6d35`, cited as
+`32f6d35:<path>`.
 
-### PR 1: Plugin and session checks (no code shipped)
+Scripts installed in the image (`rootfs/`, `modules/`) use `bash` with
+`set -euo pipefail`, source `/usr/local/lib/mooring/lib.sh` with a
+`# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh` directive, and
+pass shellcheck. Scripts that run outside the image (`scripts/`,
+`tools/install.sh`, `tests/`) do not source `lib.sh`.
 
-Confirms the two open questions the rest depends on.
+### Contracts
+
+The interfaces below are referenced by the file entries. They are the
+single definition; a file entry that disagrees with them is wrong.
+
+#### C1. Chart values
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `session` | string, `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, max 50 | required | Session name; resources are named `mooring-<session>` |
+| `image.repository` | string | `ghcr.io/janwelker/agent-mooring` | Agent image |
+| `image.tag` | string | `.Chart.AppVersion` | Used when `image.digest` is empty |
+| `image.digest` | string | `""` | Wins over `image.tag` when set; the release fills it in the packaged chart |
+| `image.pullPolicy` | string | `IfNotPresent` | |
+| `tls.image.repository`, `.tag`, `.digest` | as `image` | `ghcr.io/janwelker/agent-mooring-tls-proxy` | tls-proxy image |
+| `ssh.authorizedKeys` | list of strings, min 1 | required | Public keys for user `agent` |
+| `ingress.mode` | `gateway`, `loadBalancer`, `none` | `none` | How SSH is reached |
+| `ingress.domain` | string | `""` | Required in `gateway` mode; host is `<session>.<domain>` |
+| `ingress.gateway.name`, `.namespace`, `.sectionName` | strings | `""` | Required in `gateway` mode; TLSRoute parent |
+| `ingress.loadBalancer.annotations` | map | `{}` | Service annotations in `loadBalancer` mode |
+| `tls.source` | `certManager`, `existingSecret` | `certManager` | Used only in `gateway` mode |
+| `tls.certManager.issuerRef` | `{name, kind}` | `{name: "", kind: ClusterIssuer}` | Required with `certManager` |
+| `tls.existingSecret` | string | `""` | Required with `existingSecret` |
+| `networkPolicy.type` | `cilium`, `kubernetes`, `none` | `kubernetes` | |
+| `extraEgress` | list of `{host, ports}` | `[]` | Added to the merged module egress |
+| `secrets.source` | `existingSecret`, `externalSecrets` | `existingSecret` | |
+| `secrets.externalSecrets.store` | `{name, kind}` | `{name: "", kind: ClusterSecretStore}` | Required with `externalSecrets` |
+| `rbac.create` | bool | `true` | Create ServiceAccount, Role, RoleBinding |
+| `rbac.access` | `none`, `read`, `write` | `none` | See file entry for `role.yaml` |
+| `persistence.size` | quantity | `20Gi` | |
+| `persistence.storageClass` | string | `""` | Empty uses the cluster default |
+| `persistence.existingClaim` | string | `""` | Use this PVC instead of creating one |
+| `resources.agent`, `.background`, `.fetch`, `.tls` | resource maps | today's agent and tls values; `background` and `fetch` 50m/128Mi requests, 1Gi limit | Per container |
+| `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `podLabels` | maps or lists | empty | Scheduling keys |
+| `extraEnv` | list of EnvVar | `[]` | Added to all agent-image containers |
+| `fetch.mirror` | string | `""` | Sets `MOORING_FETCH_MIRROR` |
+| `modules.<name>.enabled` | bool | `false` | One entry per module |
+| `modules.<name>.secret.name` | string | `""` | With `existingSecret`: Secret to mount |
+| `modules.<name>.secret.key` | string | `token` | Key inside the Secret |
+| `modules.<name>.secret.remoteKey` | string | `""` | With `externalSecrets`: remote key |
+| `modules.claude-code.version` | string | tested version (Renovate) | Claude Code version to fetch |
+| `modules.claude-code.signingKeyFingerprint` | string | Anthropic's fingerprint | Overridden only by the kind test |
+| `modules.claude-code.settings` | map | `{}` | Merged into `/etc/claude-code/managed-settings.json` |
+| `modules.claude-code.claudeMd` | string | `""` | Written to `~/.claude/CLAUDE.md` by `configure.sh` from `/etc/mooring/claude-code/CLAUDE.md` |
+| `modules.mcp.servers` | map | `{}` | MCP servers, as today's `mcpServers` |
+| `modules.repos.list` | list of `{repo, path?}` | `[]` | `repo` is `owner/name`; `path` defaults to `~/<name>` |
+| `modules.skills.repo`, `.ref`, `.path` | strings | `""`, `main`, `~/.claude/skills` | |
+| `modules.argocd.server` | string | `""` | Argo CD host |
+| `modules.argocd.backend` | `{namespace, podLabels}` | empty | Cilium rule to the Argo CD server pods |
+| `modules.openappa.policy` | string | `""` | OpenAPPA policy file |
+| `modules.egm.*`, `modules.rex.*` | `enabled` only | | |
+
+The Claude Code version is set only by `modules.claude-code.version`;
+`modules/claude-code/module.yaml` has no `version` line.
+
+#### C2. Module chart fragment
+
+`chart/agent-mooring/modules/<name>.yaml` renders to a map with these keys;
+all are optional except `kind`.
+
+| Key | Shape | Use |
+| --- | --- | --- |
+| `kind` | `harness`, `plugin`, `integration`, `runtime` | Two enabled `harness` fragments cause a template `fail` |
+| `fetch` | bool | Any `true` adds the `fetch` init container |
+| `background` | bool | Any `true` adds the `background` sidecar |
+| `env` | map name → string | Merged; the same name from two modules is a template `fail` |
+| `egress` | list of `{host, ports}`; `host` is a name or `*.` pattern | Cilium `toFQDNs`; ports go to the plain NetworkPolicy |
+| `files` | list of `{path, mode, content}`; `path` relative to `/etc/mooring/<name>/` | ConfigMap entries |
+| `secrets` | list of `{name, key}` | Mounted at `/var/run/secrets/mooring/<name>/<key>` |
+| `settings` | map | Deep-merged into Claude Code managed settings; later modules (name order) win on scalar conflicts |
+
+`_helpers.tpl` loads each enabled fragment with
+`.Files.Get (printf "modules/%s.yaml" $name)`, renders it with `tpl`, and
+parses it with `fromYaml`. `.helmignore` must not exclude `modules/`.
+
+Egress per module (from `32f6d35:chart/agent-mooring/templates/ciliumnetworkpolicy.yaml`):
+
+| Module | Hosts (TCP 443 unless stated) |
+| --- | --- |
+| `claude-code` | `api.anthropic.com`, `claude.ai`, `claude.com`, `platform.claude.com`, `downloads.claude.ai`, `statsig.anthropic.com`, `mcp-proxy.anthropic.com`, `code.claude.com`, `raw.githubusercontent.com`, `*.frame.claudeusercontent.com`, `http-intake.logs.us5.datadoghq.com`, `browser-intake-us5-datadoghq.com` |
+| `mcp` | `registry.npmjs.org` |
+| `github`, `repos`, `skills` | `github.com` (443, 22), `api.github.com`, `*.githubusercontent.com`, `ghcr.io`, `pkg-containers.githubusercontent.com` |
+| `rex` | `blob.superlogical.com` |
+| `argocd` | `modules.argocd.server`, plus the backend pod rule and the `ingress` entity as today |
+| `egm`, `openappa` | none at run time (installed at build time) |
+
+#### C3. Environment
+
+Written by the chart as container env, then into `/tmp/mooring/env` by
+phase 2 (no tokens).
+
+| Variable | Set by | Format |
+| --- | --- | --- |
+| `MOORING_SESSION` | chart | `session` value |
+| `MOORING_MODULES` | chart | enabled module names, space-separated, ordered so each module follows its `requires`, otherwise by name |
+| `MOORING_<NAME>_VERSION` | chart, fetch modules with `chartVersion` | `<NAME>` is the module name upper-cased with `-` → `_` (`MOORING_CLAUDE_CODE_VERSION`) |
+| `MOORING_CLAUDE_CODE_FINGERPRINT` | chart | from `signingKeyFingerprint` |
+| `MOORING_SSHD_LISTEN` | chart | `host:port`; `127.0.0.1:2223` in `gateway` mode, `0.0.0.0:2222` otherwise; probes use the same port |
+| `MOORING_SSH_DOMAIN` | chart | `<session>.<ingress.domain>`, empty outside `gateway` mode |
+| `MOORING_FETCH_MIRROR` | chart, `fetch.mirror` | URL whose scheme and host replace those of every fetch URL; path kept |
+| `MOORING_REPOS` | chart | one `owner/name` or `owner/name@path` per line |
+| `MOORING_KUBERNETES_ACCESS` | chart | `none`, `read`, `write` |
+| `MOORING_TOKEN_DIR` | image default `/var/run/secrets/mooring` | overridden only by tests |
+| `MOORING_STATE_VERSION` | Dockerfile `ENV`, `1` | version 1 has no upgrade steps |
+| `XDG_RUNTIME_DIR` | phase 2 | `/dev/shm/mooring` |
+
+#### C4. Module manifests
+
+`module.yaml` fields are those of the Technical Plan, plus `fetch.bin` (list
+of file names in the fetched directory that `mooring-fetch` links into
+`~/.local/bin/`) and the kind `runtime` (a session multiplexer).
+
+| Module | `kind` | `requires` | `fetch` | `background.timeout` |
+| --- | --- | --- | --- | --- |
+| `claude-code` | harness | | `gpg-manifest`, `chartVersion: true`, `bin: [claude]`, `timeout: 600` | |
+| `egm` | plugin (`for: claude-code`) | `claude-code` | | |
+| `openappa` | plugin (`for: claude-code`) | `claude-code` | | |
+| `mcp` | integration | `claude-code` | | |
+| `skills` | integration | `github` | | 600 |
+| `repos` | integration | `github` | | 600 |
+| `github` | integration | | | 60 |
+| `argocd` | integration | | | |
+| `rex` | runtime | | `sha256`, `bin: [rex]`, `timeout: 300` | |
+
+A fetched version directory is complete when it contains `.complete`,
+written last.
+
+#### C5. Tool pins
+
+`tools/<name>.yaml`:
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Pinned version, `# renovate: datasource=… depName=…` on the line above |
+| `url` | Template with `{version}` and `{arch}` |
+| `arch` | Map from Docker architecture to the vendor's name, for example `{amd64: amd64, arm64: arm64}` or `{amd64: x86_64, arm64: aarch64}` |
+| `verify` | `sha256-file` (URL template of a per-file checksum), `checksums-txt` (URL template and file-name pattern) or `gpg` (signature URL and fingerprint); fetched over HTTPS at build time, so the repository holds no hashes |
+| `extract` | Path of the binary inside a tar or zip archive; absent for a bare binary |
+| `install` | Target path; default `/usr/local/bin/<name>`; argocd uses `/usr/local/libexec/argocd` |
+
+The renovate regex custom manager (both `modules/*/module.yaml` and
+`tools/*.yaml`):
+
+```
+#\s*renovate:\s*datasource=(?<datasource>\S+)\s+depName=(?<depName>\S+)\s*\n\s*version:\s*"?(?<currentValue>[^"\s]+)"?(\s*\n\s*digest:\s*"?(?<currentDigest>[^"\s]+)"?)?
+```
+
+### PR 1: Plugin and session checks (no code shipped in the image)
+
+Answers the design's two open questions the rest depends on: (a) whether
+inline plugin directories work in a real Claude Code session, and
+(b) whether OpenAPPA can be installed as a plugin directory.
 
 #### 1. `scripts/spikes/inline-plugins.sh` (Create)
 
@@ -966,644 +1127,844 @@ Confirms the two open questions the rest depends on.
 *   **Proposed Changes**: Builds a directory with two plugins (EGM and a
     minimal test plugin) behind `CLAUDE_CODE_PLUGIN_DIRS`, starts a real
     Claude Code session with `ANTHROPIC_API_KEY`, and checks that both
-    plugins' skills and agents are listed and that a skill runs. Also runs
+    plugins' skills and agents are listed and that a skill runs. Runs
     `appa plugin install claude-code` with a throwaway `HOME` and records
-    which files it writes, to decide whether OpenAPPA can be a plugin
-    directory. Results go into the PR description and into
-    `docs/designs/agent-mooring-1.0.md` (Open Questions resolved).
+    which files it writes. If either answer is no, PR 4 does not start:
+    the design's plugin section is reopened first.
 
-### PR 2: Release workflow, tags and rulesets
+#### 2. `docs/designs/agent-mooring-1.0.md` (Modify)
 
-#### 2. `cliff.toml` (Create)
+*   **Type / Scope**: Design record.
+*   **Proposed Changes**: Open Questions (a) and (b) are replaced with
+    PR 1's results and the Claude Code version they were measured on.
+
+### PR 2: CI, release workflow and rulesets
+
+#### 3. `.github/workflows/ci.yml` (Modify, rewrite)
+
+*   **Type / Scope**: Pull-request CI, triggered on pull requests into
+    `main` and `refactoring-for-v1`.
+*   **Proposed Changes**: Jobs with the required names; each calls one
+    `make` target (file 72), so local runs and CI match:
+    *   `lint`: shellcheck, shfmt, hadolint, Mermaid parse of
+        `docs/**/*.md` with `@mermaid-js/mermaid-cli`.
+    *   `unit`: `bats tests/unit`.
+    *   `modules`: `scripts/check-modules.sh` and `--docs` diff.
+    *   `chart`: `helm lint --strict`, `helm unittest`, kubeconform over
+        `ci/` and `examples/`, helm-docs diff of `docs/values.md`.
+    *   `go`: `gofmt -l`, `go vet`, `go test -race ./...`.
+    *   `image`: build the public image (amd64) and the `test` target,
+        run `tests/image/run.sh`, Trivy on the `verify` output exported
+        with `--output type=local`, `scripts/check-licenses.sh`.
+    *   `e2e`: `tests/e2e/kind.sh`.
+    Jobs whose inputs are added by a later PR pass with a skip message
+    until those files exist. No path filters. Tool versions are workflow
+    `env:` values with `# renovate:` comments: git-cliff, bats-core,
+    shfmt, shellcheck, hadolint, helm, helm-unittest, helm-docs,
+    kubeconform, kind, cosign, trivy.
+
+#### 4. `cliff.toml` (Create)
 
 *   **Type / Scope**: git-cliff configuration.
-*   **Proposed Changes**: Conventional-commit parsing; `feat` gives minor,
-    `fix`, `deps` and `chore(deps)` give patch, `!` and `BREAKING CHANGE`
-    give major; no tag prefix; release-notes template grouped by type.
+*   **Proposed Changes**: Conventional-commit parsing, no tag prefix.
+    `!` or `BREAKING CHANGE` gives major; `feat` gives minor; every other
+    type, including `fix`, `deps`, `chore`, `docs`, `ci`, `refactor`,
+    `perf`, `test`, gives patch (`next-version.sh` decides whether a
+    release happens at all). Release notes grouped by type.
 
-#### 3. `.github/workflows/release.yml` (Modify, rewrite)
+#### 5. `.github/workflows/release.yml` (Modify, rewrite; live at cut-over)
 
-*   **Type / Scope**: GitHub Actions workflow.
+*   **Type / Scope**: GitHub Actions workflow. On the integration branch it
+    runs only by `workflow_dispatch` with `dry-run: true`; on `main` it
+    replaces the 0.x workflow at cut-over.
 *   **Proposed Changes**: Triggers: `push` to `main`, weekly `schedule`,
-    `workflow_dispatch` with a `dry-run` input. Concurrency group
-    `release`, no cancellation. Jobs:
-    *   `plan`: `scripts/release/next-version.sh` returns the version or
-        `skip` (push: git-cliff and the shipped paths; schedule: patch if
-        `scripts/release/cve-improved.sh` reports fewer fixable HIGH or
-        CRITICAL findings than the last release).
-    *   `build`: matrix `amd64` on `ubuntu-24.04`, `arm64` on
-        `ubuntu-24.04-arm`; builds the agent and tls-proxy images and
-        pushes them by digest without tags; joins the per-architecture
-        digests into one manifest list per image.
-    *   `test`: runs `tests/image/run.sh` and `tests/e2e/kind.sh` against
-        the pushed digests.
-    *   `scan`: Trivy gate (fixable CRITICAL fails), Trivy report (fixable
-        HIGH and CRITICAL into the notes), `scripts/check-licenses.sh`.
-    *   `publish`: cosign keyless signature and `cosign attest` of the SBOM
-        and provenance for each digest, then `cosign verify` and
-        `cosign verify-attestation`; tags each digest with the version;
-        `helm package --version <v> --app-version <v>` from a temporary copy
-        of the chart whose `values.yaml` has `image.digest` and
-        `tls.image.digest` filled in; pushes
-        the chart and signs it; creates the git tag and GitHub release last
-        with `git-cliff` notes and `scripts/release/package-diff.sh`
-        output. Every step first checks whether its result exists and
+    `workflow_dispatch` with `dry-run`. The 0.x `version` and `force`
+    inputs are removed on purpose; `dry-run` and a commit replace them.
+    Concurrency group `release`, no cancellation. Environment: `IMAGE:
+    ghcr.io/janwelker/agent-mooring`, `TLS_IMAGE:
+    ghcr.io/janwelker/agent-mooring-tls-proxy`, `CHART_REGISTRY:
+    oci://ghcr.io/janwelker/charts` (as today). Jobs:
+    *   `plan` (`contents: read`): runs `scripts/release/next-version.sh`
+        with `push` or `schedule`; outputs `version` and `ref`. Push:
+        `ref` is the pushed commit. Schedule: `ref` is the latest semver
+        tag; the job builds it to a scratch tag, runs
+        `scripts/release/cve-improved.sh`, and outputs `skip` unless it
+        reports `improved=yes`.
+    *   `build` (`contents: read`, `packages: write`): matrix `amd64` on
+        `ubuntu-24.04`, `arm64` on `ubuntu-24.04-arm`; checks out `ref`;
+        builds both images with `--sbom=true --provenance=mode=max`;
+        pushes by digest without tags; a join step creates one manifest
+        list per image.
+    *   `test` (`contents: read`, `packages: read`): `tests/image/run.sh`
+        on amd64 and arm64, `tests/e2e/kind.sh` on amd64, against the
+        digests.
+    *   `scan` (`contents: read`, `packages: read`): for both images,
+        Trivy gate (fixable CRITICAL fails) and Trivy JSON report (fixable
+        HIGH and CRITICAL); `scripts/check-licenses.sh` on the agent
+        image.
+    *   `publish` (`contents: write`, `packages: write`, `id-token: write`,
+        `attestations: write`; skipped when `dry-run`): cosign keyless
+        signature of each manifest list; `cosign attest --type
+        spdxjson` with the amd64 SBOM and `cosign attest --type vuln` with
+        the Trivy JSON; `cosign verify` and `cosign verify-attestation`;
+        tag each digest with the version; package the chart from a
+        temporary copy whose `values.yaml` has `image.digest` and
+        `tls.image.digest` filled in, `helm package --version <v>
+        --app-version <v>`, push and sign it; then the git tag and GitHub
+        release, with git-cliff notes and `scripts/release/package-diff.sh`
+        output. Each step first checks whether its result exists and
         skips it.
-    *   `notify`: on any failure, `scripts/release/open-issue.sh`.
-    Permissions per job: `contents: write` only in `publish`,
-    `packages: write` in `build` and `publish`, `id-token: write` and
-    `attestations: write` only in `publish`, `issues: write` only in
-    `notify`.
+    *   `notify` (`issues: write`): on any failure,
+        `scripts/release/open-issue.sh`.
 
-#### 4. `scripts/release/next-version.sh` (Create)
-
-*   **Type / Scope**: Release helper, bats-tested.
-*   **Proposed Changes**: Prints the next version or `skip`. Shipped paths:
-    `Dockerfile`, `.dockerignore`, `go.mod`, `go.sum`, `cmd/**`,
-    `rootfs/**`, `modules/**`, `tools/**`, `chart/agent-mooring/**`
-    (excluding `chart/agent-mooring/tests/**`). First release with no
-    semver tag present prints `1.0.0`.
-
-#### 5. `scripts/release/cve-improved.sh` (Create)
+#### 6. `scripts/release/next-version.sh` (Create)
 
 *   **Type / Scope**: Release helper.
-*   **Proposed Changes**: Compares the Trivy JSON of a fresh build with the
-    last release's attested scan result; exits 0 when the count of fixable
-    HIGH and CRITICAL findings fell.
+*   **Proposed Changes**: `next-version.sh push|schedule`. Prints
+    `version=<v>` or `version=skip` for `$GITHUB_OUTPUT`. `push`: `skip`
+    unless a commit since the last semver tag changed a shipped path;
+    otherwise `git-cliff --bumped-version`. `schedule`: next patch of the
+    latest tag. With no semver tag present it prints `1.0.0`. Shipped
+    paths: `Dockerfile`, `.dockerignore`, `go.mod`, `go.sum`, `cmd/**`,
+    `rootfs/**`, `modules/**`, `tools/**`, `chart/agent-mooring/**`,
+    `LICENSE`, `NOTICE`, excluding `**/*.md`, `**/test.sh` and
+    `chart/agent-mooring/tests/**`.
 
-#### 6. `scripts/release/package-diff.sh` (Create)
-
-*   **Type / Scope**: Release helper, bats-tested.
-*   **Proposed Changes**: Takes two SPDX SBOMs and prints added, removed
-    and changed packages as a Markdown table for the release notes.
-
-#### 7. `scripts/release/open-issue.sh` (Create)
+#### 7. `scripts/release/cve-improved.sh` (Create)
 
 *   **Type / Scope**: Release helper.
-*   **Proposed Changes**: Opens or comments on one issue titled
-    `Release failed` with the run URL, trigger and failed job; never more
-    than one open issue at a time.
+*   **Proposed Changes**: `cve-improved.sh <new-image> <last-version>`.
+    Downloads the last release's `vuln` attestation with `cosign download
+    attestation`, scans the new image with Trivy, compares the counts of
+    fixable HIGH and CRITICAL findings, and prints `improved=yes` or
+    `improved=no`. No previous release prints `improved=no`.
 
-#### 8. `scripts/release/delete-old-tags.sh` (Create)
+#### 8. `scripts/release/package-diff.sh` (Create)
 
-*   **Type / Scope**: One-time maintenance script, run by the maintainer.
-*   **Proposed Changes**: Lists tags matching `chart-*`, `v*`, and
-    `<semver>-<n>` plus bare semver tags below `1.0.0`; with `--apply`,
-    deletes their GitHub releases and remote tags. GHCR images are not
-    touched.
+*   **Type / Scope**: Release helper.
+*   **Proposed Changes**: `package-diff.sh <new-image> <last-version>`.
+    Downloads the last release's `spdxjson` attestation, compares it with
+    the new image's SBOM, and prints added, removed and changed packages
+    as a Markdown table. No previous release prints `Initial release.`
 
-#### 9. `.github/rulesets/main.json` and `.github/rulesets/release-tags.json` (Create)
+#### 9. `scripts/release/open-issue.sh` (Create)
 
-*   **Type / Scope**: Repository rulesets as code.
-*   **Proposed Changes**: `main`: pull request required, squash only, no
+*   **Type / Scope**: Release helper.
+*   **Proposed Changes**: Opens, or comments on, the one open issue titled
+    `Release failed` with the run URL, trigger and failed job.
+
+#### 10. `scripts/release/delete-old-tags.sh` (Create)
+
+*   **Type / Scope**: One-time maintenance script.
+*   **Proposed Changes**: Lists the remote tags matching `chart-*` and
+    `v*` (today 123, 42 and 78 of the forms `chart-N.N.N`, `vN.N.N`,
+    `vN.N.N-N`). With `--apply`, deletes their GitHub releases, then the
+    tags. GHCR images are untouched. Runs before the `release-tags`
+    ruleset exists, because that ruleset blocks deletion.
+
+#### 11. `.github/rulesets/main.json` and `.github/rulesets/release-tags.json` (Create)
+
+*   **Type / Scope**: Repository rulesets as `gh api
+    repos/{owner}/{repo}/rulesets` request bodies.
+*   **Proposed Changes**: `main`: pull request required with 0 required
+    approvals (solo maintainer, Renovate automerge), squash only, no
     deletion or force-push, required checks `lint`, `unit`, `modules`,
-    `chart`, `go`, `image`, `e2e`. `release-tags`: target
-    `refs/tags/[0-9]*`, rules `deletion`, `update`, `non_fast_forward`.
-    Applied by the maintainer with `gh api` as described in
-    `docs/release.md`.
+    `chart`, `go`, `image`, `e2e` bound to integration id 15368 (GitHub
+    Actions), `strict_required_status_checks_policy: false`, no bypass
+    actors. Checked against `JanWelker/renovate-config` #20 before being
+    applied. `release-tags`: target `refs/tags/[0-9]*`, rules `deletion`,
+    `update`, `non_fast_forward`.
 
-#### 10. `docs/release.md` (Create)
+#### 12. `docs/release.md` (Create)
 
 *   **Type / Scope**: Documentation.
 *   **Proposed Changes**: The release flow with its Mermaid diagram, what
     triggers a release, how to read the notes, how to verify images and
-    chart with cosign (identity regex for `release.yml` on `main`), how to
-    re-run a failed release, how to apply the rulesets, and the one-time
-    tag cleanup.
+    chart with cosign (certificate identity regex
+    `^https://github.com/JanWelker/agent-mooring/.github/workflows/release.yml@refs/heads/main$`,
+    issuer `https://token.actions.githubusercontent.com`), how to re-run a
+    failed release, how to apply the rulesets, and the cut-over steps.
+
+#### 13. `Makefile` (Create)
+
+*   **Type / Scope**: Developer and CI entry points.
+*   **Proposed Changes**: Targets `lint`, `unit`, `modules`, `chart`,
+    `go`, `image`, `e2e`, `docs`, `release-dry-run`. CI jobs call these
+    targets.
+
+#### 14. `.shellcheckrc`, `.editorconfig` (Create); `.hadolint.yaml`, `.gitignore` (Modify)
+
+*   **Type / Scope**: Linter and repository configuration.
+*   **Proposed Changes**: `.shellcheckrc`: `external-sources=true`,
+    `source-path=SCRIPTDIR`. `.editorconfig`: shell files use 2-space
+    indent and `switch_case_indent` (read by shfmt). `.hadolint.yaml`:
+    drop the Debian-only DL3008 ignore. `.gitignore`: add `dist/` and
+    `.cr-release-packages/`.
 
 ### PR 3: Tools list and shared runtime library
 
-#### 11. `tools/kubectl.yaml`, `tools/helm.yaml`, `tools/argocd.yaml`, `tools/cilium.yaml`, `tools/bao.yaml`, `tools/yq.yaml` (Create)
+#### 15. `tools/kubectl.yaml`, `tools/helm.yaml`, `tools/argocd.yaml`, `tools/cilium.yaml`, `tools/bao.yaml` (Create)
 
-*   **Type / Scope**: Tool pins.
-*   **Proposed Changes**: Each holds `version` (with a `# renovate:`
-    comment), `url` template with `{version}` and `{arch}`, `verify`
-    (`sha256-url`, `sha256sum-file` or `checksums-txt` with its URL and
-    line pattern), `extract` (path inside an archive, if any) and `install`
-    path. Values are taken from today's Dockerfile tools stage.
+*   **Type / Scope**: Tool pins, format C5.
+*   **Proposed Changes**: Versions, URLs and verify sources taken from
+    `32f6d35:Dockerfile` (tools stage). `yq` is not a pinned tool: it comes
+    from Wolfi's `yq` package, used both by `tools/install.sh` and at run
+    time.
 
-#### 12. `tools/install.sh` (Create)
+#### 16. `tools/install.sh` (Create)
 
 *   **Type / Scope**: Build-time installer.
-*   **Proposed Changes**: Reads every `tools/*.yaml` with a bootstrap copy
-    of `yq` (pinned by sha256 inside the script), downloads, verifies,
-    extracts and installs each tool; fails the build on any mismatch.
+*   **Proposed Changes**: For every `tools/*.yaml`: resolve `{arch}`,
+    download, fetch the checksum or signature named in `verify`, verify,
+    extract, install to `install`. Any mismatch fails the build.
 
-#### 13. `tools/README.md` (Create)
+#### 17. `tools/README.md`, `tools/EGM.md` (Create)
 
-*   **Type / Scope**: Documentation.
-*   **Proposed Changes**: How to add a tool in one file, and the table of
-    tools that `scripts/check-modules.sh --docs` keeps in sync.
+*   **Type / Scope**: Documentation and interface contract.
+*   **Proposed Changes**: How to add a tool in one file; the tool table
+    that `scripts/check-modules.sh --docs` keeps in sync; the C5 format.
 
-#### 14. `rootfs/usr/local/lib/mooring/lib.sh` (Create)
+#### 18. `rootfs/usr/local/lib/mooring/lib.sh` (Create)
 
 *   **Type / Scope**: Shared shell library.
-*   **Proposed Changes**: Functions for log lines with phase and module
-    prefix (`log`, `warn`, `fail`), status files (`status_start`,
-    `status_end <state> <exit> <message>` writing
-    `/tmp/mooring/status/<module>.json` atomically), the enabled module
-    list from `MOORING_MODULES`, reading `module.yaml` fields through `yq`,
-    and `run_step <module> <phase> <timeout> <script>`, which wraps
-    `timeout -k`, prefixes output and records status.
+*   **Proposed Changes**: `log`, `warn`, `fail` (prefix `[<phase>]
+    [<module>]`, stdout or stderr); `status_start <module> <phase>` and
+    `status_end <module> <state> <exit> <message>` writing
+    `/tmp/mooring/status/<module>.json` atomically (`state`, `phase`,
+    `started`, `finished`, `exit`, `message`); `enabled_modules` from
+    `MOORING_MODULES`; `module_field <module> <path>` reading
+    `/opt/mooring/modules/<module>/module.yaml` with `yq`; `run_step
+    <module> <phase> <seconds> <script>`, which wraps `timeout -k 5`,
+    prefixes output and records status.
 
-#### 15. `Dockerfile` (Modify, rewrite)
+#### 19. `Dockerfile` (Modify, rewrite)
 
 *   **Type / Scope**: Image build.
-*   **Proposed Changes**: Stages: `base` (Wolfi digest, apk packages
-    including gh and gnupg, user `agent`), `tools` (`tools/install.sh`),
-    `modules` (runs every `modules/*/install.sh` in name order into
-    `/opt/mooring`), `verify` (CI target: runs `mooring-fetch` for every
-    module with a `fetch` section into a scratch `HOME`, so pins are
-    checked and the binaries can be scanned; never copied), `tls-proxy`
-    unchanged, final stage copying `rootfs/`, `/usr/local/bin` tools and
-    `/opt/mooring`, then `chmod -R a-w /opt/mooring`. Build argument
-    `MOORING_BAKE` lists modules whose fetched files are copied from
-    `verify` into `/opt/mooring/baked/<name>/`. Labels: version from the
-    `VERSION` build argument, `Apache-2.0`. No `CLAUDE_CODE_VERSION`,
-    `ARG` per tool, `acp` steps or rex stage. Entrypoint
-    `tini -- /usr/local/bin/mooring-entrypoint`.
+*   **Proposed Changes**: Stages:
+    *   `base`: Wolfi digest; `WOLFI_REFRESH` argument and the
+        `/etc/apk/world` unpin as today; packages: today's final-stage
+        list (`bash ca-certificates-bundle curl gh git jq less nodejs-24
+        npm openssh-client openssh-keygen openssh-server
+        openssh-sftp-server procps python-3.14 ripgrep rsync shadow tini
+        tmux`) plus `coreutils gnupg yq`; host-key removal, `/run/sshd`,
+        group and user `agent` (1000:1000) as today.
+    *   `tools`: `FROM base`, runs `tools/install.sh`.
+    *   `modules`: `FROM base`; copies `tools` output, `lib.sh` and
+        `modules/` to `/opt/mooring/modules/`; runs each
+        `/opt/mooring/modules/*/install.sh` that exists, in name order.
+    *   `verify` (CI only): runs `mooring-fetch` for every module with a
+        `fetch` section into a scratch `HOME`, so pins are checked and the
+        binaries can be scanned.
+    *   `tls-proxy`: unchanged.
+    *   final: `FROM base`; copies `tools` output (argocd to
+        `/usr/local/libexec/argocd`), `/opt/mooring` from `modules`,
+        `rootfs/`; appends `. /etc/profile.d/mooring-env.sh` to
+        `/etc/bash.bashrc`; `chmod -R a-w /opt/mooring`. `MOORING_BAKE`
+        (empty by default) copies the fetched files of the named modules
+        from `verify` into `/opt/mooring/baked/<name>/`; the `verify`
+        output is copied for those modules only. `ENV` as today minus
+        `CLAUDE_CODE_EXECUTABLE` and `AGENT_EGM_VERSION`, plus
+        `MOORING_STATE_VERSION=1`. `USER 1000:1000`, `WORKDIR
+        /home/agent`, `EXPOSE 2222 2223`, labels with `VERSION` and
+        `Apache-2.0`, entrypoint `tini -- /usr/local/bin/mooring-entrypoint`.
+    *   `test` (CI only): final plus `MOORING_BAKE=claude-code,rex`;
+        never pushed.
 
-#### 16. `.dockerignore` (Create)
+#### 20. `.dockerignore` (Create)
 
 *   **Type / Scope**: Build context filter.
-*   **Proposed Changes**: Excludes `.git`, `docs/`, `tests/`, `examples/`,
-    `chart/` and `**/*.md`, so contract, design and README files never
-    reach the build context or the image.
+*   **Proposed Changes**: Excludes `.git`, `docs/`, `tests/`,
+    `examples/`, `chart/`, `scripts/` and `**/*.md`. `modules/*/test.sh`
+    stays in the context, because the image tests run it from
+    `/opt/mooring/modules/`.
 
-#### 17. `renovate.json` (Modify)
+#### 21. `renovate.json` (Modify)
 
 *   **Type / Scope**: Renovate configuration.
-*   **Proposed Changes**: One regex custom manager for
-    `modules/*/module.yaml` and `tools/*.yaml` reading the `# renovate:`
-    comment above `version:`; one for `chart/agent-mooring/values.yaml`
-    `modules.claude-code.version` with an npm datasource for
-    `@anthropic-ai/claude-code`; remove the managers for Dockerfile `ARG`s
-    that no longer exist; keep the shared preset and the CRDs catalog rule.
+*   **Proposed Changes**: Add the C5 regex custom manager for
+    `modules/*/module.yaml` and `tools/*.yaml`; add one for
+    `chart/agent-mooring/values.yaml` `modules.claude-code.version` with
+    datasource `npm`, depName `@anthropic-ai/claude-code`. Keep
+    `customDatasources.rex`. Narrow the 0.x `ARG` manager's file patterns
+    to `.github/workflows/*.yml` and keep it, so workflow tool pins
+    (file 3) stay updated. Keep the shared preset and the
+    `kubernetes-crds` catalog rule.
 
 ### PR 4: Start-up phases and modules
 
-#### 18. `rootfs/usr/local/bin/mooring-entrypoint` (Create; replaces `entrypoint.sh`)
+#### 22. `rootfs/usr/local/bin/mooring-entrypoint` (Create; replaces `entrypoint.sh`)
 
 *   **Type / Scope**: Phase 2 entrypoint.
-*   **Proposed Changes**: The phase-2 steps of the Technical Plan in order:
-    state-version check (`MOORING_STATE_VERSION=1` in the image), host
-    keys, `authorized_keys`, `XDG_RUNTIME_DIR=/dev/shm/mooring`, env file
-    `/tmp/mooring/env` (no tokens), sshd config (`ListenAddress` and `Port`
-    from `MOORING_SSHD_LISTEN`, set by the chart per `ingress.mode`), each
-    enabled module's `configure.sh` through `run_step` with a 30 s limit,
-    `mooring-session &` when a harness is enabled, `exec sshd -D -e`.
-    `mooring-entrypoint check` runs everything except the session and
-    `exec`s `sshd -t`.
+*   **Proposed Changes**: In order:
+    1.  State version: read `~/.mooring/state-version`; missing → write
+        `MOORING_STATE_VERSION`; older → run upgrade steps (none for 1);
+        newer → log both versions, skip steps 6 and 7, go to step 8.
+    2.  Create `/tmp/mooring/status/` and `XDG_RUNTIME_DIR`.
+    3.  Host keys in `~/.ssh/host/`, generated once.
+    4.  `authorized_keys` from `/etc/mooring/ssh/authorized_keys`.
+    5.  Env file `/tmp/mooring/env` from the C3 variables.
+    6.  sshd config `/tmp/mooring/sshd_config`: `ListenAddress` and `Port`
+        from `MOORING_SSHD_LISTEN`, `HostKey` paths,
+        `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
+        `PubkeyAuthentication yes`, `StrictModes no`,
+        `AllowTcpForwarding local`, `X11Forwarding no`,
+        `PidFile /tmp/mooring/sshd.pid`, `AcceptEnv LANG LC_*`,
+        `ForceCommand /usr/local/bin/mooring-shell`.
+    7.  Each enabled module's `configure.sh` through `run_step` with 30 s.
+    8.  Write `/tmp/mooring/ready`.
+    9.  `mooring-session &` when a harness is enabled.
+    10. `exec /usr/sbin/sshd -D -e -f /tmp/mooring/sshd_config`.
+    `mooring-entrypoint check` runs steps 1-8 and then `sshd -t`.
 
-#### 19. `rootfs/usr/local/bin/mooring-fetch` (Create; replaces `agent-rex-install`)
+#### 23. `rootfs/usr/local/bin/mooring-fetch` (Create; replaces `agent-rex-install`)
 
 *   **Type / Scope**: Phase 1, init container command.
 *   **Proposed Changes**: For each enabled module with a `fetch` section,
-    in parallel: use the baked copy if present; otherwise resolve the
-    version (chart value when `chartVersion: true`, else the pin), skip if
-    `~/.local/share/mooring/fetch/<name>/<version>/` is complete, download
-    to a temporary directory under the PVC, verify by `sha256` or
-    `gpg-manifest` (fingerprint compared on the `VALIDSIG` primary key),
-    move into place, update `current`, delete other versions, write status.
-    Honors `MOORING_FETCH_MIRROR`. Exits non-zero if any enabled module
-    failed.
+    in parallel: use `/opt/mooring/baked/<name>/` if present; otherwise
+    resolve the version (`MOORING_<NAME>_VERSION` when `chartVersion`,
+    else the pin), skip if
+    `~/.local/share/mooring/fetch/<name>/<version>/.complete` exists,
+    download into a temporary directory under the PVC, verify by
+    `sha256` (from `/opt/mooring/modules/<name>/fetch.env`) or
+    `gpg-manifest` (fingerprint from `MOORING_<NAME>_FINGERPRINT`, compared
+    on the `VALIDSIG` primary key), write `.complete`, move into place,
+    update `current`, link each `fetch.bin` entry into `~/.local/bin/`,
+    delete other versions, write status. Honors `MOORING_FETCH_MIRROR`.
+    Exits non-zero if any enabled module failed.
 
-#### 20. `rootfs/usr/local/bin/mooring-background` (Create)
+#### 24. `rootfs/usr/local/bin/mooring-background` (Create)
 
 *   **Type / Scope**: Phase 3, sidecar command.
-*   **Proposed Changes**: Sources the env file, runs every enabled module's
-    `background.sh` through `run_step` in parallel with its manifest
-    timeout (default 180 s), waits, then `exec sleep infinity`. Handles
-    SIGTERM by stopping running steps.
+*   **Proposed Changes**: Waits up to 120 s for `/tmp/mooring/ready`; on
+    timeout records each module with a `background.sh` as `failed` with
+    `phase 2 did not finish` and goes to sleep. Otherwise sources the env
+    file, runs every enabled module's `background.sh` through `run_step`
+    in parallel with its `background.timeout` (default 180 s), waits, then
+    `exec sleep infinity`. On SIGTERM stops running steps.
 
-#### 21. `rootfs/usr/local/bin/mooring-session` (Create; replaces `agent-session` and `agent-multiplexer`)
+#### 25. `rootfs/usr/local/bin/mooring-session` (Create; replaces `agent-session` and `agent-multiplexer`)
 
 *   **Type / Scope**: Harness launcher.
-*   **Proposed Changes**: Returns at once if session `main` exists or no
-    harness module is enabled; waits up to 120 s for
-    `/tmp/mooring/status/repos.json` to leave `running`; picks the working
-    directory (single cloned repository, else `$HOME`); starts the harness
-    module's `session.sh` in Rex (`rex` module enabled and `rex version`
-    succeeds) or tmux. Logs to stdout and stderr.
+*   **Proposed Changes**:
+    *   No argument: return if no harness is enabled or session `main`
+        exists (in Rex or tmux). Wait up to 120 s for
+        `/tmp/mooring/status/repos.json` to leave `running`. Working
+        directory: the single cloned repository, else `$HOME`. If `rex`
+        is enabled and `rex version` succeeds: `rex server start
+        --restore=false`, then `rex session inspect main` or `rex new main
+        --cwd <dir> -- <session.sh>`; if any of these fails, log a warning
+        and use tmux. tmux: `tmux new-session -d -s main -c <dir>
+        <session.sh>`. `<session.sh>` is the harness module's
+        `/opt/mooring/modules/<name>/session.sh`.
+    *   `--stop` (used by `preStop`): with `XDG_RUNTIME_DIR` from the env
+        file, `rex server stop` if Rex is running, then `tmux
+        kill-server`; errors ignored; finishes within 20 s.
 
-#### 22. `rootfs/usr/local/bin/mooring-status` (Create)
+#### 26. `rootfs/usr/local/bin/mooring-status` (Create)
 
 *   **Type / Scope**: User command.
-*   **Proposed Changes**: Prints a table of module, phase, state, duration
-    and message from `/tmp/mooring/status/*.json`, followed by the
-    `kubectl logs -c <container>` command for details; `--failed` prints
-    only failures (used by the login message); exit code 1 if any failed.
+*   **Proposed Changes**: Table of module, phase, state, duration and
+    message from `/tmp/mooring/status/*.json`, then the `kubectl logs -c
+    <container>` command for details. `--failed` prints only failures
+    (used at login). Exit 1 if any failed.
 
-#### 23. `rootfs/usr/local/bin/mooring-session-start` (Create; replaces `agent-session-start`)
+#### 27. `rootfs/usr/local/bin/mooring-session-start` (Create; replaces `agent-session-start`)
 
 *   **Type / Scope**: Claude Code `SessionStart` hook.
-*   **Proposed Changes**: Prints what the agent can reach (from enabled
-    modules and status files instead of live calls), then runs each enabled
-    module's `session-start.sh` with a 10 s limit. Always exits 0.
+*   **Proposed Changes**: Prints what the agent can reach, from
+    `MOORING_MODULES`, the status files, the repository list and
+    `MOORING_KUBERNETES_ACCESS` (same lines as
+    `32f6d35:rootfs/usr/local/bin/agent-session-start`, without live
+    calls), then runs each enabled module's `session-start.sh` with 10 s.
+    Always exits 0.
 
-#### 24. `rootfs/usr/local/bin/mooring-shell` (Create; replaces `agent-shell`)
+#### 28. `rootfs/usr/local/bin/mooring-shell` (Create; replaces `agent-shell`)
 
 *   **Type / Scope**: sshd `ForceCommand`.
-*   **Proposed Changes**: Sources the env file, prints
-    `mooring-status --failed`, then: no command and session `main` in
-    tmux → `exec tmux new -A -s main`; session in Rex → Rex client hint
-    and `exec bash -l`; no session → `exec bash -l`; with a command →
-    `exec sh -c "$SSH_ORIGINAL_COMMAND"`.
+*   **Proposed Changes**: Sources the env file, prints `mooring-status
+    --failed`, runs `mooring-session` (restarts a dead session, as 0.x
+    does), then: no command and session `main` in tmux → `exec tmux new
+    -A -s main`; session in Rex → print `rex attach
+    ssh://agent@$MOORING_SSH_DOMAIN main` and `exec bash -l`; no session
+    → `exec bash -l`; with a command → `exec bash -c
+    "$SSH_ORIGINAL_COMMAND"`.
 
-#### 25. `rootfs/usr/local/bin/mooring-token` (Create; replaces `agent-token`)
+#### 29. `rootfs/usr/local/bin/mooring-token` (Create; replaces `agent-token`)
 
 *   **Type / Scope**: Token reader.
 *   **Proposed Changes**: `mooring-token <module>` prints
-    `/var/run/secrets/mooring/<module>/token` with whitespace removed; exits
-    1 when the file is missing or empty after trimming (fixes today's
-    whitespace-only case).
+    `$MOORING_TOKEN_DIR/<module>/token` with whitespace removed. Missing,
+    empty, or whitespace-only: nothing on stdout, `no token for <module>`
+    on stderr, exit 1.
 
-#### 26. `rootfs/usr/local/bin/gh` and `rootfs/usr/local/bin/argocd` (Modify)
+#### 30. `rootfs/usr/local/bin/gh` and `rootfs/usr/local/bin/argocd` (Modify)
 
 *   **Type / Scope**: Token wrappers.
 *   **Proposed Changes**: Call `mooring-token github` and `mooring-token
-    argocd`; when it fails, unset `GH_TOKEN` or `ARGOCD_AUTH_TOKEN` instead
-    of keeping an inherited value, so a removed token stops working.
+    argocd`; on failure unset `GH_TOKEN` or `ARGOCD_AUTH_TOKEN` instead of
+    keeping an inherited value. Then `exec` `/usr/bin/gh` or
+    `/usr/local/libexec/argocd`.
 
-#### 27. `rootfs/etc/profile.d/mooring-env.sh` (Create; replaces `agent-env.sh`)
+#### 31. `rootfs/etc/profile.d/mooring-env.sh` (Create; replaces `agent-env.sh`)
 
-*   **Type / Scope**: Shell hook.
-*   **Proposed Changes**: Sources `/tmp/mooring/env` once per shell tree;
-    exports no tokens (the wrappers read them per call).
+*   **Type / Scope**: Shell hook, sourced by login shells and, through
+    `/etc/bash.bashrc`, by tmux and Rex panes.
+*   **Proposed Changes**: Sources `/tmp/mooring/env` once per shell tree
+    (guard variable); exports no tokens.
 
-#### 28. `rootfs/etc/tmux.conf` (Keep)
+#### 32. `rootfs/etc/tmux.conf` (Keep)
 
 *   **Type / Scope**: tmux configuration; unchanged.
 
-#### 29. `rootfs/usr/local/bin/entrypoint.sh`, `agent-claude`, `agent-multiplexer`, `agent-rex-install`, `agent-session`, `agent-session-start`, `agent-shell`, `agent-token`, `rootfs/etc/profile.d/agent-env.sh` (Delete)
+#### 33. Deleted 0.x files (Delete)
 
-*   **Type / Scope**: Replaced scripts.
-*   **Proposed Changes**: Removed; their behaviour moves to the files
-    above and to the modules below.
+*   **Type / Scope**: Replaced scripts and removed feature.
+*   **Proposed Changes**: Delete `rootfs/usr/local/bin/entrypoint.sh`,
+    `rootfs/usr/local/bin/agent-claude`,
+    `rootfs/usr/local/bin/agent-multiplexer`,
+    `rootfs/usr/local/bin/agent-rex-install`,
+    `rootfs/usr/local/bin/agent-session`,
+    `rootfs/usr/local/bin/agent-session-start`,
+    `rootfs/usr/local/bin/agent-shell`,
+    `rootfs/usr/local/bin/agent-token`,
+    `rootfs/etc/profile.d/agent-env.sh`, `acp/package.json`,
+    `acp/package-lock.json` (ACP is out of scope for 1.0). Delete the
+    untracked contracts `rootfs/EGM.md`, `rootfs/etc/EGM.md`,
+    `rootfs/etc/profile.d/EGM.md`, `rootfs/usr/EGM.md`,
+    `rootfs/usr/local/EGM.md`, `rootfs/usr/local/bin/EGM.md`; their
+    content moves to the module READMEs and `docs/architecture.md`.
 
-#### 30. `modules/claude-code/` (Create): `module.yaml`, `install.sh`, `configure.sh`, `session.sh`, `test.sh`, `README.md`
+#### 34. `modules/claude-code/` (Create): `module.yaml`, `install.sh`, `configure.sh`, `session.sh`, `test.sh`, `README.md`
 
-*   **Type / Scope**: Harness module.
-*   **Proposed Changes**: `module.yaml`: `kind: harness`; `fetch` with
-    `method: gpg-manifest`, `chartVersion: true`, the manifest and binary
-    URL templates, `timeout: 600`. `install.sh`: stores Anthropic's public
-    key and fingerprint (today's `CLAUDE_CODE_KEY`). `configure.sh`: links
-    `~/.local/bin/claude` to the fetched binary, merges trust for the
-    working directories into `~/.claude.json`, writes
-    `/run/mooring/plugins/` links for enabled plugins and sets
-    `CLAUDE_CODE_PLUGIN_DIRS`. `session.sh`: today's `agent-claude` loop
-    (Remote Control name `mooring-<session>`, hold file, backoff, OpenAPPA
-    launcher when `openappa` is enabled). `test.sh`: with a fake fetched
-    binary, checks links, plugin directory and settings.
+*   **Type / Scope**: Harness module (C4).
+*   **Proposed Changes**:
+    *   `module.yaml`: `fetch` with the manifest URL
+        `https://downloads.claude.ai/claude-code-releases/{version}/manifest.json`,
+        its `.sig`, and the binary URL template from
+        `32f6d35:Dockerfile`.
+    *   `install.sh`: stores Anthropic's public key from
+        `32f6d35:Dockerfile` (`CLAUDE_CODE_KEY`) in
+        `/opt/mooring/modules/claude-code/key.asc`.
+    *   `configure.sh`: if `fetch/claude-code/current` is missing, log
+        `binary not fetched` and skip the binary-dependent steps (no
+        failure). Trust `$HOME` and every `MOORING_REPOS` target directory
+        in `~/.claude.json`, whether it exists yet or not. Write
+        `~/.claude/CLAUDE.md` from `claudeMd`. Create
+        `/run/mooring/plugins/` links for enabled plugin modules and
+        export `CLAUDE_CODE_PLUGIN_DIRS` into the env file.
+    *   `session.sh`: the loop of `32f6d35:rootfs/usr/local/bin/agent-claude`
+        (Remote Control name `mooring-<session>`, renamed on purpose from
+        `claude-<session>`; hold file `~/.mooring-hold`; backoff;
+        `clappa` launcher when `openappa` is enabled).
+    *   `test.sh`: in the `test` image, checks the link, the plugin
+        directory list, trust entries and `claude doctor` on the managed
+        settings.
 
-#### 31. `modules/egm/` (Create): `module.yaml`, `install.sh`, `test.sh`, `README.md`
+#### 35. `modules/egm/` (Create): `module.yaml`, `install.sh`, `test.sh`, `README.md`
 
-*   **Type / Scope**: Plugin module (`plugin.for: claude-code`).
-*   **Proposed Changes**: `install.sh` downloads the pinned EGM release
-    archive from GitHub, checks its sha256 (pinned in `module.yaml`),
-    unpacks it to `/opt/mooring/plugins/egm/`. `test.sh`: `claude
-    --plugin-dir /opt/mooring/plugins/egm plugin list --json` shows
-    `egm@inline` with a stub config directory.
+*   **Type / Scope**: Plugin module.
+*   **Proposed Changes**: `module.yaml` pins `version` (git tag) and
+    `digest` (its commit) with `# renovate: datasource=github-tags
+    depName=<EGM repository>`. `install.sh` downloads the tag's source
+    archive, checks that the archive's commit matches `digest`, and unpacks
+    the plugin to `/opt/mooring/plugins/egm/`. `test.sh` (in the `test`
+    image): `claude --plugin-dir /opt/mooring/plugins/egm plugin list
+    --json` lists `egm@inline`.
 
-#### 32. `modules/openappa/` (Create): `module.yaml`, `install.sh`, `configure.sh`, `test.sh`, `README.md`
+#### 36. `modules/openappa/` (Create): `module.yaml`, `install.sh`, `configure.sh`, `test.sh`, `README.md`
 
-*   **Type / Scope**: Plugin module (`plugin.for: claude-code`).
-*   **Proposed Changes**: `install.sh` installs the `appa` binary (moved
-    from the tools stage) and, if PR 1 showed it is possible, the Claude
-    Code plugin directory into `/opt/mooring/plugins/openappa/`.
-    `configure.sh` applies the chart policy (staged, `appa describe`
-    check, `.bak`, as today). If PR 1 showed OpenAPPA cannot be a plugin
-    directory, `configure.sh` instead copies the baked install tree into
-    the PVC offline. Disabling no longer removes its registration.
+*   **Type / Scope**: Plugin module.
+*   **Proposed Changes**: `module.yaml` pins `appa` (`version`, URL with
+    `{arch}` map `{amd64: x86_64, arm64: aarch64}`, `verify: sha256-file`).
+    `install.sh` installs `appa` to `/usr/local/bin/appa` and the Claude
+    Code plugin directory to `/opt/mooring/plugins/openappa/` (as PR 1
+    measured). `configure.sh` applies the chart policy (staged, `appa
+    describe` check, `.bak`, as `32f6d35:rootfs/usr/local/bin/entrypoint.sh`)
+    and adds `/appa-guide/` to the skills clone's `.git/info/exclude` when
+    `skills` is enabled. `test.sh`: `appa describe` on a sample policy;
+    `plugin list` shows the plugin.
 
-#### 33. `modules/mcp/` (Create): `module.yaml`, `configure.sh`, `test.sh`, `README.md`
-
-*   **Type / Scope**: Integration module for Claude Code.
-*   **Proposed Changes**: `configure.sh`: today's MCP merge from
-    `/etc/mooring/mcp/servers.json` into `~/.claude.json` with the
-    `~/.claude/mooring-mcp-servers.json` record, unchanged on `jq` failure.
-
-#### 34. `modules/skills/` (Create): `module.yaml`, `background.sh`, `session-start.sh`, `test.sh`, `README.md`
+#### 37. `modules/mcp/` (Create): `module.yaml`, `configure.sh`, `test.sh`, `README.md`
 
 *   **Type / Scope**: Integration module.
-*   **Proposed Changes**: `background.sh`: today's skills clone,
-    fast-forward and ref switch with set-aside copy. `session-start.sh`:
-    `git pull --ff-only` under the 10 s limit.
+*   **Proposed Changes**: `configure.sh`: the MCP merge of
+    `32f6d35:rootfs/usr/local/bin/entrypoint.sh` from
+    `/etc/mooring/mcp/servers.json` (moved from
+    `/etc/agent-mooring/mcp.json`) into `~/.claude.json`, with the record
+    in `~/.claude/mooring-mcp-servers.json` (renamed from
+    `agent-mcp-servers.json`); `~/.claude.json` is left unchanged on a
+    `jq` failure.
 
-#### 35. `modules/repos/` (Create): `module.yaml`, `background.sh`, `test.sh`, `README.md`
-
-*   **Type / Scope**: Integration module, `requires: [github]`.
-*   **Proposed Changes**: `background.sh`: clones each repository once
-    with `gh repo clone` under the step timeout; never pulls or resets.
-
-#### 36. `modules/github/` (Create): `module.yaml`, `configure.sh`, `background.sh`, `test.sh`, `README.md`
+#### 38. `modules/skills/` (Create): `module.yaml`, `background.sh`, `session-start.sh`, `test.sh`, `README.md`
 
 *   **Type / Scope**: Integration module.
-*   **Proposed Changes**: `configure.sh`: git credential helpers through the
-    `gh` wrapper (rewritten on every start; removed when the token is
-    missing). `background.sh`: sets `user.name` and `user.email` from
-    `gh api user` when unset.
+*   **Proposed Changes**: `background.sh`: the skills clone, fast-forward
+    and ref switch with set-aside copy of `32f6d35:rootfs/usr/local/bin/entrypoint.sh`.
+    `session-start.sh`: `git pull --ff-only` within 10 s.
 
-#### 37. `modules/argocd/` (Create): `module.yaml`, `configure.sh`, `test.sh`, `README.md`
+#### 39. `modules/repos/` (Create): `module.yaml`, `background.sh`, `test.sh`, `README.md`
 
 *   **Type / Scope**: Integration module.
-*   **Proposed Changes**: `configure.sh` writes `ARGOCD_SERVER` and
-    gRPC-web options into the env file.
+*   **Proposed Changes**: `background.sh`: for each `MOORING_REPOS`
+    entry, `gh repo clone <repo> <path>` if `<path>` does not exist; never
+    pulls or resets.
 
-#### 38. `modules/rex/` (Create): `module.yaml`, `install.sh`, `test.sh`, `README.md`
+#### 40. `modules/github/` (Create): `module.yaml`, `configure.sh`, `background.sh`, `test.sh`, `README.md`
 
-*   **Type / Scope**: Session runtime module.
-*   **Proposed Changes**: `module.yaml`: `fetch` with `method: sha256`.
-    `install.sh`: today's rex stage logic (query the release API, check the
-    stable version equals the pin, write URL and sha256 per architecture
-    into `fetch.env`).
+*   **Type / Scope**: Integration module.
+*   **Proposed Changes**: `configure.sh`: git credential helper through
+    the `gh` wrapper for `github.com` and `gist.github.com`, rewritten on
+    every start, removed when `mooring-token github` fails.
+    `background.sh`: sets `user.name` and `user.email` from `gh api user`
+    when unset.
 
-#### 39. `scripts/check-modules.sh` (Create)
+#### 41. `modules/argocd/` (Create): `module.yaml`, `configure.sh`, `test.sh`, `README.md`
+
+*   **Type / Scope**: Integration module.
+*   **Proposed Changes**: `configure.sh` writes
+    `ARGOCD_SERVER=<server>:443`, `ARGOCD_OPTS=--grpc-web` and
+    `GRPC_ENFORCE_ALPN_ENABLED=false` into the env file.
+
+#### 42. `modules/rex/` (Create): `module.yaml`, `install.sh`, `test.sh`, `README.md`
+
+*   **Type / Scope**: Runtime module (C4).
+*   **Proposed Changes**: `module.yaml`: `# renovate: datasource=custom.rex`
+    pin. `install.sh`: the logic of `32f6d35:Dockerfile` (rex stage):
+    query the release API, check that the stable version equals the pin,
+    write `/opt/mooring/modules/rex/fetch.env` with `URL_AMD64`,
+    `URL_ARM64`, `SHA256_AMD64`, `SHA256_ARM64`. `test.sh` (in the `test`
+    image): `rex version`, then `mooring-session` creates and `--stop`
+    removes session `main`.
+
+#### 43. `modules/EGM.md`, `modules/README.md` (Create)
+
+*   **Type / Scope**: Interface contract and guide.
+*   **Proposed Changes**: The module layout, C2 and C4, and how to write a
+    module.
+
+#### 44. `scripts/check-modules.sh` (Create)
 
 *   **Type / Scope**: CI check.
 *   **Proposed Changes**: For every `modules/<name>/`: `module.yaml` valid
-    (required fields, known `kind`), declared scripts executable, `test.sh`
-    and `README.md` present, `chart/agent-mooring/modules/<name>.yaml`
-    present, `modules.<name>` in `values.yaml` and in `values.schema.json`;
-    no `curl`, `wget`, `git clone`, `gh repo clone`, `npm` or `apk` in any
+    per C4; declared scripts executable; `test.sh` and `README.md`
+    present; `chart/agent-mooring/modules/<name>.yaml` present;
+    `modules.<name>` in `values.yaml` and `values.schema.json`; no `curl`,
+    `wget`, `git clone`, `gh repo clone`, `npm` or `apk` in any
     `configure.sh`. `--docs` rewrites the tables in `docs/modules.md` and
-    `tools/README.md`; CI fails on a diff.
+    `tools/README.md`. Until PR 5 the chart checks are skipped when
+    `chart/agent-mooring/modules/` does not exist.
 
-#### 40. `scripts/check-licenses.sh` (Create)
+#### 45. `scripts/check-licenses.sh` and `scripts/licenses-allowed.txt` (Create)
 
-*   **Type / Scope**: CI check.
-*   **Proposed Changes**: Reads the image SBOM, fails on licenses outside
-    the allow list in `scripts/licenses-allowed.txt`, and fails if
-    `/opt/mooring/baked` exists in a public build.
+*   **Type / Scope**: CI check and data.
+*   **Proposed Changes**: `check-licenses.sh <image>` reads the SPDX SBOM
+    with `docker buildx imagetools inspect --format '{{json .SBOM}}'` and
+    fails on a license outside `licenses-allowed.txt`; it runs `docker
+    run --rm --entrypoint ls <image> /opt/mooring/baked` and fails if the
+    directory exists (public builds never set `MOORING_BAKE`). Allowed:
+    MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0,
+    GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-or-later, LGPL-2.1-or-later,
+    Zlib, curl, OpenSSL, PSF-2.0, Unlicense.
 
-#### 41. `scripts/licenses-allowed.txt` (Create)
+#### 46. `scripts/EGM.md` (Create)
 
-*   **Type / Scope**: Data file.
-*   **Proposed Changes**: SPDX identifiers allowed in the public image.
-
-#### 42. `acp/package.json`, `acp/package-lock.json` (Delete)
-
-*   **Type / Scope**: Removed feature.
-*   **Proposed Changes**: ACP is out of scope for 1.0.
+*   **Type / Scope**: Interface contract for `scripts/`.
 
 ### PR 5: Chart
 
-#### 43. `chart/agent-mooring/Chart.yaml` (Modify)
+#### 47. `chart/agent-mooring/Chart.yaml` (Modify)
 
 *   **Type / Scope**: Chart metadata.
-*   **Proposed Changes**: `version` and `appVersion` `0.0.0` in git (set by
-    the release); description without Claude Code as the only harness;
-    `kubeVersion: ">=1.29.0-0"`; keywords add `coding-agent`.
+*   **Proposed Changes**: `version` and `appVersion` `0.0.0` in git (set
+    by the release); description names Claude Code as the first harness,
+    not the only one; `kubeVersion: ">=1.29.0-0"`; keyword `coding-agent`.
 
-#### 44. `chart/agent-mooring/values.yaml` (Modify, rewrite)
+#### 48. `chart/agent-mooring/values.yaml` and `values.schema.json` (Modify, rewrite)
 
-*   **Type / Scope**: Chart values.
-*   **Proposed Changes**: Keys: `session`, `image`, `tls.image`,
-    `networkPolicy`, `ingress`, `tls`, `secrets`, `rbac`, `ssh`,
-    `persistence`, `resources`, `extraEnv`, `extraEgress`, scheduling keys,
-    and `modules` with one entry per module (all `enabled: false`). Old to
-    new: `repos` → `modules.repos.list`; `skills.*` → `modules.skills.*`;
-    `kubernetes.access` → `rbac.access`; `argocd.*` → `modules.argocd.*`;
-    `multiplexer: rex` → `modules.rex.enabled`; `appa.*` →
-    `modules.openappa.*`; `egm.*` → `modules.egm.*`; `mcpServers`,
-    `settings`, `claudeMd` → `modules.claude-code.*` (MCP servers under
-    `modules.mcp.servers`); `secretStore` → `secrets.externalSecrets.store`;
-    `extraEgressFQDNs` → `extraEgress`; `ssh.gateway`, `ssh.domain` →
-    `ingress.gateway`, `ingress.domain`; `tls.existingSecret`,
-    `tls.issuerRef` → `tls.source` with its settings; `repo` and `acp`
-    removed. Comments in helm-docs format.
+*   **Type / Scope**: Chart values and schema, exactly C1.
+*   **Proposed Changes**: Comments in helm-docs format. Schema: the C1
+    types and enums; `gateway` mode requires `ingress.domain`,
+    `ingress.gateway.name` and the `tls.source` settings; `secrets.source:
+    externalSecrets` requires the store. 0.x to 1.0 key mapping, for
+    `docs/operations.md`: `repos` → `modules.repos.list`; `skills.*` →
+    `modules.skills.*`; `kubernetes.access` → `rbac.access`; `argocd.*` →
+    `modules.argocd.*`; `multiplexer: rex` → `modules.rex.enabled`;
+    `appa.*` → `modules.openappa.*`; `egm.*` → `modules.egm.*`;
+    `settings`, `claudeMd` → `modules.claude-code.*`; `mcpServers` →
+    `modules.mcp.servers`; `secretStore` →
+    `secrets.externalSecrets.store`; `extraEgressFQDNs` → `extraEgress`;
+    `ssh.gateway`, `ssh.domain` → `ingress.gateway.*`, `ingress.domain`;
+    `tls.issuerRef` → `tls.certManager.issuerRef`; `repo`, `acp` removed.
 
-#### 45. `chart/agent-mooring/values.schema.json` (Modify, rewrite)
+#### 49. `chart/agent-mooring/modules/claude-code.yaml`, `egm.yaml`, `openappa.yaml`, `mcp.yaml`, `skills.yaml`, `repos.yaml`, `github.yaml`, `argocd.yaml`, `rex.yaml` (Create)
 
-*   **Type / Scope**: Values schema.
-*   **Proposed Changes**: Matches the new values; enums for the four
-    switches; `gateway` mode requires `ingress.domain`, `ingress.gateway`
-    and `tls.source`; at most one module of kind harness enabled
-    (`modules.claude-code` is the only one in 1.0, so expressed as a
-    comment and a template check); one entry per module.
+*   **Type / Scope**: Module fragments, format C2, egress per C2's table.
 
-#### 46. `chart/agent-mooring/modules/claude-code.yaml`, `egm.yaml`, `openappa.yaml`, `mcp.yaml`, `skills.yaml`, `repos.yaml`, `github.yaml`, `argocd.yaml`, `rex.yaml` (Create)
-
-*   **Type / Scope**: Module chart fragments.
-*   **Proposed Changes**: Each returns its `env`, `egress`, `files`,
-    `secrets` and `settings` (for example `claude-code`: version env,
-    egress to `downloads.claude.ai`, `api.anthropic.com`,
-    `claude.ai`; `github`: secret `token`, egress to GitHub hosts;
-    `openappa`: policy file).
-
-#### 47. `chart/agent-mooring/templates/_helpers.tpl` (Modify, rewrite)
+#### 50. `chart/agent-mooring/templates/_helpers.tpl` (Modify, rewrite)
 
 *   **Type / Scope**: Template helpers.
-*   **Proposed Changes**: `mooring.modules` renders each enabled module's
-    fragment with `tpl` and merges the maps; `mooring.env`,
-    `mooring.egress`, `mooring.files`, `mooring.secretMounts`,
-    `mooring.settings` read from it; names use `mooring-<session>`; the
-    managed-settings defaults move under the `claude-code` fragment; a
-    `fail` when more than one harness module is enabled.
+*   **Proposed Changes**: `mooring.modules` loads and merges the enabled
+    fragments per C2, including the conflict and two-harness `fail`s;
+    `mooring.env` (C3), `mooring.egress`, `mooring.files`,
+    `mooring.secretMounts`, `mooring.settings`, `mooring.image`
+    (digest over tag); names `mooring-<session>`; the managed-settings
+    defaults move into the `claude-code` fragment.
 
-#### 48. `chart/agent-mooring/templates/statefulset.yaml` (Modify, rewrite)
+#### 51. `chart/agent-mooring/templates/statefulset.yaml` (Modify, rewrite)
 
 *   **Type / Scope**: Workload.
-*   **Proposed Changes**: Init container `fetch` (only when an enabled
-    module has a fetch section), native sidecar `background` (only when an
-    enabled module has `background.sh`; known from a per-module flag in
-    the fragment), container `agent`, container `tls` only in `gateway`
-    mode; shared volumes; per-module secret mounts; `preStop` stops tmux
-    or Rex through `mooring-session --stop`; probes check sshd only.
+*   **Proposed Changes**:
+    *   Containers: init container `fetch` (when any fragment has
+        `fetch: true`); native sidecars `tls` (gateway mode; with its
+        `startupProbe`, as today) and `background` (when any fragment has
+        `background: true`); main container `agent`. All agent-image
+        containers mount the PVC at `/home/agent`, one `emptyDir` at
+        `/tmp` (`sizeLimit: 4Gi`), the ConfigMap at `/etc/mooring`, the
+        managed settings at `/etc/claude-code`, and the module Secrets.
+    *   Kept from 0.x: `terminationGracePeriodSeconds: 60`, pod
+        `fsGroup: 1000` with `fsGroupChangePolicy: OnRootMismatch`,
+        `seccompProfile: RuntimeDefault`, `enableServiceLinks: false`, the
+        `checksum/config` annotation, each container's securityContext
+        (uid 1000, read-only root, all capabilities dropped, no privilege
+        escalation), `serviceAccountName`.
+    *   `preStop`: `mooring-session --stop`.
+    *   Probes: TCP to the `MOORING_SSHD_LISTEN` port (2223 in gateway
+        mode, 2222 otherwise).
 
-#### 49. `chart/agent-mooring/templates/networkpolicy.yaml` (Create)
+#### 52. `chart/agent-mooring/templates/networkpolicy.yaml` (Create)
 
-*   **Type / Scope**: Plain Kubernetes NetworkPolicy, `networkPolicy.type:
+*   **Type / Scope**: Plain NetworkPolicy, `networkPolicy.type:
     kubernetes`.
-*   **Proposed Changes**: Ingress only to the SSH port from anywhere (port
-    forwarding and LoadBalancer traffic arrive there); egress to DNS and
-    to TCP 443 and 22 anywhere, because FQDN rules are not possible.
+*   **Proposed Changes**: Ingress: TCP 2222 from anywhere. Egress: DNS
+    (UDP and TCP 53) and, to any address, the union of ports in the merged
+    egress (at least TCP 443 and 22), plus TCP 443 and 6443 when
+    `rbac.access` is not `none`; a plain NetworkPolicy cannot match host
+    names.
 
-#### 50. `chart/agent-mooring/templates/ciliumnetworkpolicy.yaml` (Modify)
+#### 53. `chart/agent-mooring/templates/ciliumnetworkpolicy.yaml` (Modify)
 
 *   **Type / Scope**: Cilium policy, `networkPolicy.type: cilium`.
-*   **Proposed Changes**: FQDN egress from the merged module egress plus
-    `extraEgress`; ingress from the Gateway only in `gateway` mode.
+*   **Proposed Changes**: Egress: DNS with `matchPattern: "*"` as today;
+    `toFQDNs` from the merged egress plus `extraEgress`; the
+    kube-apiserver rule (443 and 6443) when `rbac.access` is not `none`;
+    the Argo CD `ingress` entity and backend-pod rule when `argocd` is
+    enabled. Ingress on TCP 2222: from the `ingress` entity in `gateway`
+    mode, from `world` in `loadBalancer` mode, from `cluster` in `none`
+    mode (port-forward).
 
-#### 51. `chart/agent-mooring/templates/service.yaml` (Modify)
+#### 54. `chart/agent-mooring/templates/service.yaml`, `tlsroute.yaml`, `certificate.yaml` (Modify)
 
-*   **Type / Scope**: Service.
-*   **Proposed Changes**: `ClusterIP` for `none` and `gateway`,
-    `LoadBalancer` for `loadBalancer`; target port 2222 in all modes.
+*   **Type / Scope**: Service and gateway resources.
+*   **Proposed Changes**: Service `ClusterIP` for `none` and `gateway`,
+    `LoadBalancer` with `ingress.loadBalancer.annotations` for
+    `loadBalancer`; target port 2222 in all modes (tls-proxy in gateway
+    mode, sshd otherwise). TLSRoute only in `gateway` mode; Certificate
+    only in `gateway` mode with `tls.source: certManager`.
 
-#### 52. `chart/agent-mooring/templates/tlsroute.yaml` and `certificate.yaml` (Modify)
-
-*   **Type / Scope**: Gateway mode resources.
-*   **Proposed Changes**: Rendered only in `gateway` mode; certificate only
-    with `tls.source: certManager`.
-
-#### 53. `chart/agent-mooring/templates/externalsecrets.yaml` (Modify)
+#### 55. `chart/agent-mooring/templates/externalsecrets.yaml` (Modify)
 
 *   **Type / Scope**: Secrets.
-*   **Proposed Changes**: Rendered only with `secrets.source:
-    externalSecrets`; one ExternalSecret per module secret, remote key
-    from `modules.<name>.secret.remoteKey`. With `existingSecret`, the
+*   **Proposed Changes**: Only with `secrets.source: externalSecrets`: one
+    ExternalSecret per enabled module with a `secrets` entry, target
+    `mooring-<session>-<module>`, remote key
+    `modules.<name>.secret.remoteKey`. With `existingSecret` the
     statefulset mounts `modules.<name>.secret.name`.
 
-#### 54. `chart/agent-mooring/templates/serviceaccount.yaml` (Modify), `role.yaml` and `rolebinding.yaml` (Create)
+#### 56. `chart/agent-mooring/templates/serviceaccount.yaml` (Modify), `role.yaml`, `rolebinding.yaml` (Create)
 
-*   **Type / Scope**: RBAC.
-*   **Proposed Changes**: The chart's own ServiceAccount; with `rbac.access`
-    `read` or `write`, a namespaced Role and RoleBinding (read: get, list,
-    watch on common resources; write: adds create, update, patch, delete).
+*   **Type / Scope**: RBAC; supersedes the brief's decision 12 (reader and
+    writer ServiceAccounts created outside the chart).
+*   **Proposed Changes**: With `rbac.create`, a ServiceAccount
+    `mooring-<session>`, `automountServiceAccountToken: false` for `none`.
+    For `read` and `write`, a Role in the release namespace and its
+    RoleBinding. `read`: `get`, `list`, `watch` on `""` pods, pods/log,
+    services, endpoints, configmaps, events, persistentvolumeclaims,
+    serviceaccounts; `apps` deployments, statefulsets, daemonsets,
+    replicasets; `batch` jobs, cronjobs; `networking.k8s.io` ingresses,
+    networkpolicies; `gateway.networking.k8s.io` httproutes, tlsroutes.
+    Secrets are never included. `write`: the same resources with
+    `create`, `update`, `patch`, `delete` added, plus `create` on
+    pods/exec and pods/portforward. No ClusterRole in 1.0.
 
-#### 55. `chart/agent-mooring/templates/configmap.yaml`, `persistentvolumeclaim.yaml`, `NOTES.txt` (Modify)
+#### 57. `chart/agent-mooring/templates/configmap.yaml`, `persistentvolumeclaim.yaml`, `NOTES.txt` (Modify)
 
 *   **Type / Scope**: Remaining templates.
-*   **Proposed Changes**: ConfigMap holds `authorized_keys`, managed
-    settings and module files; PVC honours `existingClaim` and an empty
-    storage class; NOTES print the connection command for the chosen
-    `ingress.mode`.
+*   **Proposed Changes**: ConfigMap: `ssh/authorized_keys`, the managed
+    settings, and the merged module `files`. PVC: skipped with
+    `existingClaim`; keeps `helm.sh/resource-policy: keep` and
+    `argocd.argoproj.io/sync-options: Prune=false`. NOTES: the connection
+    command for the chosen `ingress.mode`; ACP text removed.
 
-#### 56. `chart/agent-mooring/.helmignore` (Modify)
+#### 58. `chart/agent-mooring/.helmignore` (Modify)
 
 *   **Type / Scope**: Package filter.
-*   **Proposed Changes**: Also exclude `tests/`.
+*   **Proposed Changes**: Exclude `tests/` and `README.md.gotmpl`; keep
+    `modules/`.
 
-#### 57. `chart/agent-mooring/ci/*.yaml` (Delete five, Create three)
+#### 59. `chart/agent-mooring/README.md.gotmpl` (Create)
+
+*   **Type / Scope**: helm-docs template.
+*   **Proposed Changes**: Renders the values table; `make docs` writes it
+    to `docs/values.md`.
+
+#### 60. `chart/agent-mooring/ci/` (Modify)
 
 *   **Type / Scope**: CI values.
-*   **Proposed Changes**: Replace `full`, `minimal`, `repos`, `skills`,
-    `tls` with `default-values.yaml` (empty), `gateway-values.yaml`
-    (gateway, cert-manager, Cilium) and `all-modules-values.yaml`.
+*   **Proposed Changes**: Delete `full-values.yaml`, `minimal-values.yaml`,
+    `repos-values.yaml`, `skills-values.yaml`, `tls-values.yaml`. Create
+    `default-values.yaml` (`session` and `ssh.authorizedKeys` only),
+    `gateway-values.yaml` (gateway, cert-manager, Cilium) and
+    `all-modules-values.yaml`.
 
-#### 58. `chart/agent-mooring/tests/*_test.yaml` (Create)
+#### 61. `chart/agent-mooring/tests/` (Create)
 
 *   **Type / Scope**: helm-unittest suites.
-*   **Proposed Changes**: One suite per switch and per module: rendered
-    containers, mounts, env, egress, files; schema rejections (bad enum,
-    gateway without domain, two harnesses).
+*   **Proposed Changes**: Files and their cases:
+    *   `ingress_test.yaml`: each mode renders the right Service type,
+        `tls` sidecar, TLSRoute and Certificate.
+    *   `networkpolicy_test.yaml`: each `networkPolicy.type`; egress from
+        two modules merged; apiserver rule with `rbac.access: read`.
+    *   `rbac_test.yaml`: `none` has no Role and no token automount;
+        `read` and `write` rules; no `secrets` resource in any rule.
+    *   `secrets_test.yaml`: both sources.
+    *   `statefulset_test.yaml`: default values have no `fetch` and no
+        `background`; `claude-code` adds `fetch`; `repos` adds
+        `background`; probe ports per mode; kept 0.x fields.
+    *   `modules_test.yaml`: one case per module for env, egress, files.
+    *   `schema_test.yaml`: rejects a bad enum, `gateway` without domain,
+        `session: Bad_Name`; with `tests/fixtures/second-harness.yaml`
+        loaded as an extra fragment, two harnesses `fail`.
+    *   `tests/fixtures/second-harness.yaml`: a dummy harness fragment.
 
-#### 59. `examples/homelab-values.yaml` (Create)
+#### 62. `examples/homelab-values.yaml` (Create)
 
 *   **Type / Scope**: Example values.
-*   **Proposed Changes**: The maintainer's setup: Cilium, gateway mode with
-    `apps-gateway`, cert-manager `letsencrypt-prod`, ExternalSecrets with
-    the `openbao` store, `rook-ceph-block`, and the modules used today.
+*   **Proposed Changes**: Cilium, gateway mode with `apps-gateway`,
+    cert-manager `letsencrypt-prod`, ExternalSecrets with the `openbao`
+    store, `rook-ceph-block`, and the modules the maintainer's sessions
+    use: `claude-code`, `egm`, `openappa`, `mcp`, `skills`, `repos`,
+    `github`, `argocd`, `rex`.
 
-### PR 6: Tests and CI
+### PR 6: Tests
 
-#### 60. `.github/workflows/ci.yml` (Modify, rewrite)
+#### 63. `tests/unit/` (Create)
 
-*   **Type / Scope**: Pull-request CI.
-*   **Proposed Changes**: Jobs with the required names: `lint`
-    (shellcheck, shfmt, hadolint, Mermaid parse of `docs/**/*.md`),
-    `unit` (bats), `modules` (`check-modules.sh` and `--docs` diff),
-    `chart` (lint, helm-unittest, kubeconform over `ci/` and `examples/`),
-    `go` (`gofmt`, `go vet`, `go test -race`), `image` (build amd64 and
-    the `verify` target, `tests/image/run.sh`, Trivy on the fetched
-    binaries, license check), `e2e` (`tests/e2e/kind.sh`). No path filters
-    on required jobs.
+*   **Type / Scope**: bats suites, one file per subject, each listing its
+    cases with the expected outcome.
+*   **Proposed Changes**: Suites: `fetch.bats`, `entrypoint.bats`,
+    `background.bats`, `session.bats`, `shell.bats`,
+    `session-start.bats`, `status.bats`, `token.bats`, `lib.bats`,
+    `tools-install.bats`, `check-modules.bats`, `check-licenses.bats`,
+    `release-next-version.bats`, `release-package-diff.bats`,
+    `release-cve-improved.bats`, `release-open-issue.bats`,
+    `delete-old-tags.bats`, and `module-<name>.bats` for each of the nine
+    modules. Required cases include: cache hit, sha256 mismatch, bad
+    signature, wrong fingerprint, mirror, baked copy, prune (fetch); state
+    version newer, older, missing, configure failure recorded and the loop
+    continuing, `check` (entrypoint); missing ready marker (background);
+    Rex failure falls back to tmux, `--stop` (session); whitespace-only
+    token, removed token unsets the variable (token); first release
+    without a tag prints `1.0.0` (next-version). Stubs in
+    `tests/unit/stubs/`: `curl`, `gpg`, `gh`, `git`, `claude`, `tmux`,
+    `rex`, `sshd`, `cosign`, `trivy`; each appends its arguments to
+    `$STUB_LOG` and returns `$STUB_<NAME>_OUT` and `$STUB_<NAME>_EXIT`.
+    `tests/unit/helpers.bash` sets `MOORING_TOKEN_DIR`, `HOME` and `PATH`
+    to temporary directories.
 
-#### 61. `tests/unit/*.bats` and `tests/unit/stubs/*` (Create)
-
-*   **Type / Scope**: bats suites with stub binaries for `curl`, `gpg`,
-    `gh`, `git`, `claude`, `tmux`, `rex`, `sshd`.
-*   **Proposed Changes**: `fetch.bats` (cache hit, sha256 mismatch, bad
-    signature, wrong fingerprint, mirror, baked copy, prune);
-    `entrypoint.bats` (state-version newer, older, missing; configure
-    failure recorded and loop continues; `check`); `background.bats`
-    (timeout, parallel, status); `session.bats` (wait for repos, working
-    directory rule, no harness); `status.bats`; `token.bats`
-    (whitespace-only file, removed token unsets variable); module script
-    suites; `release.bats` for `next-version.sh` and `package-diff.sh`.
-
-#### 62. `tests/image/run.sh` (Create)
+#### 64. `tests/image/run.sh` (Create)
 
 *   **Type / Scope**: Image tests.
-*   **Proposed Changes**: Against an image reference: empty pod (no
-    harness, sshd answers, `mooring-status` clean); phase 2 with
-    `--network none` and every module enabled; tools `--version`;
-    `/opt/mooring` read-only; no `claude`, Rex or Agent SDK files; each
-    module's `test.sh` with only that module enabled.
+*   **Proposed Changes**: `run.sh <public-image> <test-image>`. Public
+    image: empty pod (no harness, sshd answers, `mooring-status` clean);
+    phase 2 with `--network none` and every module enabled; every tool's
+    `--version`; `/opt/mooring` read-only; no `claude`, Rex or Agent SDK
+    files. Test image: each module's `test.sh` with only that module and
+    its `requires` enabled.
 
-#### 63. `tests/e2e/kind.sh`, `tests/e2e/kind-config.yaml`, `tests/e2e/fake-downloads/` (Create)
+#### 65. `tests/e2e/kind.sh`, `tests/e2e/kind-config.yaml`, `tests/e2e/make-fake-downloads.sh`, `tests/e2e/fake-downloads.yaml` (Create)
 
 *   **Type / Scope**: End-to-end test.
-*   **Proposed Changes**: Creates a kind cluster (Kubernetes 1.29 minimum
-    node image), loads the image, installs the chart with default values,
-    waits for Ready, connects through `kubectl port-forward` with a
-    generated key, runs `mooring-status`. Second install with
-    `claude-code` enabled and `MOORING_FETCH_MIRROR` pointing at
-    `fake-downloads/` (an in-cluster web server with a test GPG key, a
-    signed manifest and a stub binary): checks a successful fetch, then a
-    tampered binary keeps the pod in `Init`. The test key's fingerprint is
-    injected through a test-only values override.
+*   **Proposed Changes**: `kind.sh <agent-image> <tls-image>` creates a
+    kind cluster (node image pinned to Kubernetes 1.29), loads both
+    images, and sets `image.repository` and `image.digest` (or `tag`).
+    Install 1: default values; waits for Ready; connects with `kubectl
+    port-forward` and a generated key; runs `mooring-status`. Install 2:
+    `claude-code` enabled, `fetch.mirror` pointing at the fake server,
+    `modules.claude-code.signingKeyFingerprint` set to the test key;
+    checks a successful fetch, then replaces the binary and checks the pod
+    stays in `Init`. Install 3: `gateway` mode with `tls.source:
+    existingSecret` and a self-signed certificate; connects with `openssl
+    s_client` through port-forward to the `tls` sidecar on 2222; rotates
+    the GitHub token Secret and checks `gh auth status` follows.
+    `make-fake-downloads.sh` generates a throwaway GPG key, a stub
+    binary, a manifest and its signature at test time, in the URL layout
+    of `downloads.claude.ai`, into a ConfigMap; `fake-downloads.yaml`
+    serves it with the Wolfi `nginx` image. No private key is committed.
 
-### PR 7: Documentation and 1.0.0
+### PR 7: Documentation
 
-#### 64. `README.md` (Modify, rewrite)
+#### 66. `README.md` (Modify, rewrite)
 
 *   **Type / Scope**: Quick start.
 *   **Proposed Changes**: What it is, the empty-pod install from CUJ 1,
     enabling Claude Code, links to `docs/`; keeps the Trademarks and
-    License sections.
+    License sections; removes ACP and `AGENT_*` references.
 
-#### 65. `docs/index.md`, `docs/architecture.md`, `docs/modules.md`, `docs/operations.md`, `docs/security.md`, `docs/glossary.md`, `docs/values.md` (Create)
+#### 67. `docs/index.md`, `docs/architecture.md`, `docs/modules.md`, `docs/operations.md`, `docs/security.md`, `docs/glossary.md`, `docs/values.md` (Create)
 
 *   **Type / Scope**: Documentation.
 *   **Proposed Changes**: Architecture with the pod, start-up and image
-    diagrams; modules page with the table `check-modules.sh --docs`
-    maintains and a guide to writing a module; operations (status, logs,
-    upgrades, PVC snapshots, offline mirror, baking); security and threat
-    model with a trust-boundary diagram; glossary (session, module,
-    harness, plugin, tool, phase, empty pod); values reference generated by
-    helm-docs and checked in CI.
+    diagrams; modules page with the generated table and a guide to
+    writing a module; operations (status, logs, upgrades, the 0.x to 1.0
+    key mapping, PVC snapshots, offline mirror, baking); security and
+    threat model with a trust-boundary diagram; glossary (session,
+    module, harness, plugin, runtime, tool, phase, empty pod); values
+    reference generated by helm-docs.
 
-#### 66. `CONTRIBUTING.md` and `SECURITY.md` (Create)
+#### 68. `CONTRIBUTING.md`, `SECURITY.md` (Create)
 
 *   **Type / Scope**: Project documentation.
-*   **Proposed Changes**: How to build and test locally (`make`), commit
-    message conventions (they drive versions), how to add a module or
-    tool; how to report a vulnerability.
+*   **Proposed Changes**: Building and testing with `make`, commit
+    conventions (they drive versions), adding a module or tool; reporting
+    a vulnerability.
 
-#### 67. `Makefile` (Create)
-
-*   **Type / Scope**: Developer entry points.
-*   **Proposed Changes**: `lint`, `unit`, `modules`, `chart`, `image`,
-    `e2e`, `docs` targets running the same commands as CI.
-
-#### 68. `EGM.md` (Modify), `cmd/EGM.md` and `cmd/tls-proxy/EGM.md` (Keep, commit)
+#### 69. `EGM.md` (Modify); `cmd/EGM.md`, `cmd/tls-proxy/EGM.md` (Keep unchanged)
 
 *   **Type / Scope**: Interface contracts.
 *   **Proposed Changes**: Root contract rewritten for the new layout
-    (modules, tools, phases, chart switches). The untracked
-    `rootfs/**/EGM.md` files are not committed; their content moves into
-    the module READMEs and `docs/architecture.md`.
+    (modules, tools, scripts, phases, chart switches), linking
+    `modules/EGM.md`, `tools/EGM.md` and `scripts/EGM.md`.
 
-#### 69. `docs/designs/agent-mooring-1.0.md` and `docs/designs/agent-mooring-1.0-brief.md` (Modify)
+### Cut-over
 
-*   **Type / Scope**: Design records.
-*   **Proposed Changes**: Both were moved here at design finalization
-    (from `design_draft.md` and `concepts_brief.md`). PR 1 updates the
-    design's Open Questions with its results.
+Done by the maintainer once PRs 1-7 are merged into `refactoring-for-v1`:
+
+1.  Dry-run release from the branch (`workflow_dispatch`, `dry-run:
+    true`) passes.
+2.  `scripts/release/delete-old-tags.sh --apply`.
+3.  Apply `.github/rulesets/main.json` and `release-tags.json` with `gh
+    api`.
+4.  Merge `refactoring-for-v1` into `main` as one squash commit titled
+    `feat!: agent-mooring 1.0`. Its push runs the new `release.yml`; with
+    no semver tag left, `next-version.sh` prints `1.0.0`.
 
 ### Verification Plan
 
-*   **Compilation/Build**: `docker buildx build --target verify .` and the
-    default target for amd64 and arm64; `go build ./...`;
-    `helm package chart/agent-mooring`.
-*   **Unit Tests**: `bats tests/unit`; `go test -race ./...`;
-    `helm unittest chart/agent-mooring`.
-*   **Static Analysis & Linting**: `shellcheck` and `shfmt -d` over
-    `rootfs/`, `modules/`, `tools/`, `scripts/`, `tests/`; `hadolint
-    Dockerfile`; `helm lint --strict` over `ci/` and `examples/`;
-    `kubeconform`; Mermaid parse; `scripts/check-modules.sh`;
-    `scripts/check-licenses.sh`.
-*   **Test Coverage Requirement**: every script in `rootfs/usr/local/bin`,
-    every module script and every release helper has at least one bats
-    case for its success path and one for each documented failure path;
-    every chart switch value and every module has a helm-unittest case.
-*   **E2E/Integration**: `tests/image/run.sh <image>`; `tests/e2e/kind.sh`
-    with default values and with `claude-code` against the fake download
-    server; the manual real-session check from PR 1 repeated before
-    `1.0.0`; a dry-run release (`workflow_dispatch`, `dry-run: true`)
-    before deleting the old tags.
+*   **Compilation/Build**: `docker buildx build` for the default, `verify`
+    and `test` targets on amd64 and arm64; `go build ./...`; `helm
+    package chart/agent-mooring`.
+*   **Unit Tests**: `make unit` (bats); `go test -race ./...`; `helm
+    unittest chart/agent-mooring`.
+*   **Static Analysis & Linting**: `make lint` (shellcheck, shfmt,
+    hadolint, Mermaid); `helm lint --strict` over `ci/` and `examples/`;
+    kubeconform; `scripts/check-modules.sh`; `scripts/check-licenses.sh`;
+    helm-docs diff.
+*   **Test Coverage Requirement**: every suite in file 63 exists and
+    covers its listed cases; every chart switch value and every module has
+    a case in file 61.
+*   **E2E/Integration**: `tests/image/run.sh`; `tests/e2e/kind.sh` (three
+    installs); PR 1's real-session check repeated before the cut-over; the
+    dry-run release of the cut-over.
 
 --------------------------------------------------------------------------------
 
