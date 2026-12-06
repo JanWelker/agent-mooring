@@ -24,6 +24,7 @@ E2E_AGENT_IMAGE ?= agent-mooring:e2e
 E2E_TLS_IMAGE ?= agent-mooring-tls-proxy:e2e
 # CI sets the pinned values; these defaults are for local runs.
 CRDS_CATALOG_REF ?= main
+GOVULNCHECK_VERSION ?= latest
 MERMAID_CLI_VERSION ?= latest
 CRDS_SCHEMA := https://raw.githubusercontent.com/datreeio/CRDs-catalog/$(CRDS_CATALOG_REF)/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 
@@ -157,6 +158,8 @@ go:
 	fi
 	go vet ./...
 	go test -race ./...
+	# Reports only the vulnerabilities the code can reach. CI pins the version.
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 # The public image and the tls-proxy image go to $(REGISTRY) with an SBOM;
 # the test image (Claude Code and Rex baked in) is only loaded locally. The
@@ -171,6 +174,8 @@ image:
 	docker buildx build --platform $(PLATFORM) --push --target tls-proxy -t $(TLS_IMAGE) .
 	docker pull -q $(AGENT_IMAGE)
 	docker pull -q $(TLS_IMAGE)
+	# The tls-proxy image ships to users too: a fixable CRITICAL fails here.
+	trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 $(TLS_IMAGE)
 	if has_stage test; then
 	  docker buildx build --platform $(PLATFORM) --load --target test --build-arg CLAUDE_CODE_VERSION="$$cc_version" -t $(TEST_IMAGE) .
 	else

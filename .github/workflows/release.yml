@@ -347,19 +347,26 @@ jobs:
           echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
           tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
       # A fixable CRITICAL blocks the release: a rebuild or a pin bump is due.
-      - name: Trivy gate, fixable CRITICAL
+      # Each published platform is scanned on its own: without --platform the
+      # scan of the index covers only the runner's architecture. The tls-proxy
+      # image is a static binary on a minimal base, so a fixable HIGH blocks
+      # it as well; the agent image stays at CRITICAL (HIGH is reported below).
+      - name: Trivy gate
         run: |
-          for ref in "${IMAGE}@${DIGEST}" "${TLS_IMAGE}@${TLS_DIGEST}"; do
-            trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 "$ref"
+          for platform in linux/amd64 linux/arm64; do
+            trivy image --image-src remote --platform "$platform" --scanners vuln \
+              --severity CRITICAL --ignore-unfixed --exit-code 1 "${IMAGE}@${DIGEST}"
+            trivy image --image-src remote --platform "$platform" --scanners vuln \
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${TLS_IMAGE}@${TLS_DIGEST}"
           done
-      # The reports become the images' vuln attestations, which the weekly
-      # run compares against.
+      # The reports (amd64) become the images' vuln attestations, which the
+      # weekly run compares against.
       - name: Trivy report, fixable HIGH and CRITICAL
         run: |
           mkdir -p trivy
-          trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+          trivy image --quiet --image-src remote --platform linux/amd64 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --format json --output trivy/agent.json "${IMAGE}@${DIGEST}"
-          trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+          trivy image --quiet --image-src remote --platform linux/amd64 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --format json --output trivy/tls.json "${TLS_IMAGE}@${TLS_DIGEST}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -382,7 +389,6 @@ jobs:
       contents: write
       packages: write
       id-token: write
-      attestations: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       LAST: ${{ needs.plan.outputs.last }}
@@ -446,6 +452,8 @@ jobs:
             if has "$ref" spdxjson; then
               echo "skip: ${ref} has an spdxjson attestation"
             else
+              # The SBOM is the amd64 image's, attested on the index: the
+              # attestation describes that platform only (docs/release.md).
               docker buildx imagetools inspect "$ref" \
                 --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > "sbom-${name}.json"
               jq -e '.spdxVersion' "sbom-${name}.json" >/dev/null
