@@ -4,9 +4,10 @@
 # stubs and fixture modules in $BATS_TEST_TMPDIR/modules.
 #
 # Start-up steps:
-#   empty PVC                                    exit 0; state-version 1 written; host keys, authorized_keys (0600), env, sshd_config, ready; sshd -D -e started
+#   empty PVC                                    exit 0; state-version 1 written; host keys, env, sshd_config, ready; sshd -D -e started
 #   host keys exist                              not generated again
-#   authorized_keys source missing               warning; empty authorized_keys
+#   authorized_keys                              sshd reads the ConfigMap file; PermitUserRC no; an old ~/.ssh/authorized_keys removed
+#   authorized_keys source missing               warning; sshd still starts
 #   env file                                     exports with quoting; no HOME, tokens or MOORING_PHASE; mode 0600
 #   MOORING_SSHD_LISTEN                          host and port in sshd_config; a value without a port: exit 1
 #   stale ready marker                           removed before the modules run
@@ -75,15 +76,13 @@ wait_for_log() {
   [ "$(bash -c '. "$1"; printf %s "$PATH"' _ "$MOORING_RUN_DIR/env")" = "$MOORING_SYSTEM_PATH" ]
 }
 
-@test "an empty PVC gets state version, host keys, authorized_keys, env, sshd config and ready" {
+@test "an empty PVC gets state version, host keys, env, sshd config and ready" {
   export GH_TOKEN=secret-token FOO="a'b c"
   run "$entry"
   [ "$status" -eq 0 ]
   [ "$(cat "$HOME/.mooring/state-version")" = 1 ]
   [ -s "$HOME/.ssh/host/ssh_host_ed25519_key" ]
   [ -s "$HOME/.ssh/host/ssh_host_ecdsa_key.pub" ]
-  [ "$(cat "$HOME/.ssh/authorized_keys")" = 'ssh-ed25519 AAAA test@example' ]
-  [ "$(stat -c %a "$HOME/.ssh/authorized_keys")" = 600 ]
   [ -f "$MOORING_RUN_DIR/ready" ]
   logged_re "^sshd -D -e -f $MOORING_RUN_DIR/sshd_config\$"
   grep -qx 'Port 2222' "$MOORING_RUN_DIR/sshd_config"
@@ -116,13 +115,24 @@ wait_for_log() {
   [ "$(cat "$HOME/.ssh/host/ssh_host_ed25519_key")" = kept ]
 }
 
+@test "sshd reads authorized_keys from the ConfigMap, not from the home volume" {
+  mkdir -p "$HOME/.ssh"
+  echo 'ssh-ed25519 BBBB added-by-hand' >"$HOME/.ssh/authorized_keys"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  grep -qx "AuthorizedKeysFile $MOORING_ETC_DIR/ssh/authorized_keys" "$MOORING_RUN_DIR/sshd_config"
+  grep -qx 'PermitUserRC no' "$MOORING_RUN_DIR/sshd_config"
+  [ "$(grep -c '^AuthorizedKeysFile' "$MOORING_RUN_DIR/sshd_config")" -eq 1 ]
+  [ ! -e "$HOME/.ssh/authorized_keys" ]
+}
+
 @test "without an authorized_keys source nobody can log in" {
   rm "$MOORING_ETC_DIR/ssh/authorized_keys"
   run "$entry"
   [ "$status" -eq 0 ]
   [[ "$output" == *"nobody can log in"* ]]
-  [ ! -s "$HOME/.ssh/authorized_keys" ]
-  [ "$(stat -c %a "$HOME/.ssh/authorized_keys")" = 600 ]
+  [ ! -e "$HOME/.ssh/authorized_keys" ]
+  logged_re '^sshd -D '
 }
 
 @test "MOORING_SSHD_LISTEN sets host and port, and must have both" {

@@ -70,6 +70,7 @@ container keeps its log while the pod exists.
 | Pod stays in `Init:0/1` or `Init:Error` | `kubectl logs -c fetch`, `kubectl describe pod` | The download or a check failed. The log names the module, the URL and the reason. Nothing unverified was installed |
 | Pod Ready, no Claude Code in the session | `mooring-status`, `kubectl logs -c agent` | The binary was not fetched, or `session.sh` failed. Check the `claude-code` row |
 | `repos`, `skills` or `github` row failed | `kubectl logs -c background` | GitHub is unreachable, the token is missing or too narrow. The pod and SSH still work. The session starts in `$HOME` once it has waited at most 120 s for the clone |
+| `Permission denied (publickey)` | `ssh.authorizedKeys` in your values, `kubectl logs -c agent` | The key is not in `ssh.authorizedKeys`. sshd reads only that list, from `/etc/mooring/ssh/authorized_keys`; a key added to `~/.ssh/authorized_keys` in the pod is ignored |
 | Login works, no tmux session | `ls ~/.mooring-hold` | The hold file exists. Remove it and run `/opt/mooring/modules/claude-code/session.sh` |
 | A `mooring` row failed with "state version" | `mooring-status` | The volume was written by a newer image. See below |
 
