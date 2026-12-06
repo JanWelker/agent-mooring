@@ -1,7 +1,7 @@
 # agent-mooring 1.0: modular, production-ready open-source release
 
 *   **Author:** Jan Welker
-*   **Status:** Draft
+*   **Status:** Proposed
 *   **Date:** 2026-12-06
 
 --------------------------------------------------------------------------------
@@ -624,7 +624,7 @@ flowchart LR
 ## Alternatives Considered
 
 Grouped by the decision they belong to. Alternatives rejected during the
-brainstorm come from `concepts_brief.md`; the rest were weighed while
+brainstorm come from [`agent-mooring-1.0-brief.md`](./agent-mooring-1.0-brief.md); the rest were weighed while
 drafting the Technical Plan.
 
 ### What the image contains and where software comes from
@@ -927,9 +927,9 @@ The image records the sha256 per architecture; Renovate bumps the pin.
 
 ### Additional Resources
 
-*   `concepts_brief.md`: the brainstorm brief with its decisions and
+*   [`agent-mooring-1.0-brief.md`](./agent-mooring-1.0-brief.md): the brainstorm brief with its decisions and
     reviewer findings.
-*   `EGM.md` and `cmd/tls-proxy/EGM.md`: interface contracts of the
+*   [`EGM.md`](../../EGM.md) and [`cmd/tls-proxy/EGM.md`](../../cmd/tls-proxy/EGM.md): interface contracts of the
     current code.
 *   Plugin spike notes (scratchpad, 2026-12-06): read-only plugin
     directories load through `CLAUDE_CODE_PLUGIN_DIRS` with no writes or
@@ -1576,11 +1576,12 @@ Confirms the two open questions the rest depends on.
     `rootfs/**/EGM.md` files are not committed; their content moves into
     the module READMEs and `docs/architecture.md`.
 
-#### 69. `design_draft.md` → `docs/designs/agent-mooring-1.0.md`, `concepts_brief.md` → `docs/designs/agent-mooring-1.0-brief.md` (Move)
+#### 69. `docs/designs/agent-mooring-1.0.md` and `docs/designs/agent-mooring-1.0-brief.md` (Modify)
 
 *   **Type / Scope**: Design records.
-*   **Proposed Changes**: Moved at design finalization; Open Questions
-    updated with PR 1's results.
+*   **Proposed Changes**: Both were moved here at design finalization
+    (from `design_draft.md` and `concepts_brief.md`). PR 1 updates the
+    design's Open Questions with its results.
 
 ### Verification Plan
 
