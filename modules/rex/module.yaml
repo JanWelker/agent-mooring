@@ -1,0 +1,13 @@
+name: rex
+description: Rex session multiplexer; runs the harness session when enabled, with tmux as fallback
+kind: runtime
+# The release API names only the current stable build, so install.sh fails on
+# a stale pin until Renovate's bump lands.
+# renovate: datasource=custom.rex depName=rex
+version: 1.0.1
+release: https://blob.superlogical.com/api/releases/rex/stable
+fetch:
+  method: sha256
+  extract: rex
+  bin: [rex]
+  timeout: 300

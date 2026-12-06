@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Prints the start-up status of every module: phase (fetch, configure,
+# background), state, duration and the last error line, from
+# $MOORING_STATUS_DIR/*.json, then where the full log is.
+#
+#   mooring-status            every status file
+#   mooring-status --failed   only failed steps; nothing when none failed
+#                             (printed at login)
+#
+# Exit 1 when any step failed, else 0.
+set -euo pipefail
+
+export MOORING_PHASE="" MOORING_MODULE=""
+# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
+. "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+
+only_failed=false
+case "${1:-}" in
+  "") ;;
+  --failed) only_failed=true ;;
+  *)
+    echo "usage: mooring-status [--failed]" >&2
+    exit 2
+    ;;
+esac
+
+shopt -s nullglob
+files=("$MOORING_STATUS_DIR"/*.json)
+if [ "${#files[@]}" -eq 0 ]; then
+  [ "$only_failed" = true ] || echo "No start-up status recorded in $MOORING_STATUS_DIR."
+  exit 0
+fi
+
+# One TSV row per file: module, phase, state, duration, message.
+rows="$(
+  for f in "${files[@]}"; do
+    m="${f##*/}"
+    jq -r --arg m "${m%.json}" --argjson now "$(date +%s)" '
+      def secs: if . == null then null else (try fromdateiso8601 catch null) end;
+      (.started | secs) as $s
+      | ((.finished | secs) // $now) as $e
+      | [$m, (.phase // "?"), (.state // "?"),
+         (if $s == null then "-" else "\($e - $s)s" end),
+         ((.message // "") | gsub("[\t\n]"; " "))]
+      | @tsv' "$f" 2>/dev/null || printf '%s\t?\tunreadable\t-\t%s\n' "${m%.json}" "$f"
+  done
+)"
+failed_rows="$(awk -F '\t' '$3 == "failed" || $3 == "unreadable"' <<<"$rows")"
+
+container() {
+  case "$1" in
+    fetch) echo fetch ;;
+    background) echo background ;;
+    *) echo agent ;;
+  esac
+}
+
+print_table() {
+  {
+    printf 'MODULE\tPHASE\tSTATE\tTIME\tMESSAGE\n'
+    printf '%s\n' "$1"
+  } | awk -F '\t' '
+    { for (i = 1; i <= NF; i++) { cell[NR, i] = $i; if (i < NF && length($i) > w[i]) w[i] = length($i) } n[NR] = NF }
+    END {
+      for (r = 1; r <= NR; r++) {
+        line = ""
+        for (i = 1; i < n[r]; i++) line = line sprintf("%-" w[i] "s  ", cell[r, i])
+        print line cell[r, n[r]]
+      }
+    }'
+}
+
+pod="mooring-${MOORING_SESSION:-<session>}-0"
+if [ "$only_failed" = true ]; then
+  [ -n "$failed_rows" ] || exit 0
+  echo "Start-up steps failed:"
+  print_table "$failed_rows"
+else
+  print_table "$rows"
+fi
+if [ -n "$failed_rows" ]; then
+  echo
+  echo "Details (from a machine with access to the namespace):"
+  cut -f 2 <<<"$failed_rows" | sort -u | while IFS= read -r phase; do
+    echo "  kubectl logs $pod -c $(container "$phase")"
+  done
+  exit 1
+fi

@@ -1,0 +1,11 @@
+name: egm
+description: The Elephant-Goldfish Model plugin for Claude Code, loaded in place from the image
+kind: plugin
+plugin:
+  for: claude-code
+requires: [claude-code]
+# A git tag and its commit: install.sh checks the archive against the commit.
+# renovate: datasource=github-tags depName=google/elephant-goldfish-model
+version: v0.2.0
+digest: 95a088f4348798a1e0053d026d27d9b4b81ec613
+source: https://github.com/google/elephant-goldfish-model/archive/refs/tags/{version}.tar.gz

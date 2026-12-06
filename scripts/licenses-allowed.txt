@@ -1,0 +1,17 @@
+# SPDX license identifiers allowed in the agent image, one per line; read by
+# scripts/check-licenses.sh. Lines starting with # are comments.
+MIT
+Apache-2.0
+BSD-2-Clause
+BSD-3-Clause
+ISC
+MPL-2.0
+GPL-2.0-only
+GPL-2.0-or-later
+GPL-3.0-or-later
+LGPL-2.1-or-later
+Zlib
+curl
+OpenSSL
+PSF-2.0
+Unlicense

@@ -1,0 +1,6 @@
+name: skills
+description: A shared skills repository cloned into ~/.claude/skills and kept current by fast-forward
+kind: integration
+requires: [github]
+background:
+  timeout: 600

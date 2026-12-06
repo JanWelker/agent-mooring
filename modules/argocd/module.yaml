@@ -1,0 +1,3 @@
+name: argocd
+description: The argocd CLI pointed at the chart's Argo CD server, with the token read on every call
+kind: integration

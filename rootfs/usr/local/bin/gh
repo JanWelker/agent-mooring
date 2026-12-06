@@ -1,7 +1,13 @@
-#!/bin/bash
-# gh with the current GitHub token; see agent-token. git's credential helper
-# points here too, so pushes pick up a rotated token.
-if token="$(/usr/local/bin/agent-token github)"; then
+#!/usr/bin/env bash
+# gh with the current GitHub token, read on every call through mooring-token,
+# so a rotated token needs no restart. git's credential helper calls this
+# wrapper too. Without a token, an inherited GH_TOKEN is dropped.
+set -euo pipefail
+
+if token="$(mooring-token github 2>/dev/null)"; then
   export GH_TOKEN="$token"
+else
+  unset GH_TOKEN
 fi
-exec /usr/bin/gh "$@"
+unset token
+exec "${MOORING_REAL_GH:-/usr/bin/gh}" "$@"

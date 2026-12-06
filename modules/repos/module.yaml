@@ -1,0 +1,6 @@
+name: repos
+description: Work repositories cloned once into the PVC; never pulled or reset
+kind: integration
+requires: [github]
+background:
+  timeout: 600
