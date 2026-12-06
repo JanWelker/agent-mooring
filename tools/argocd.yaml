@@ -1,0 +1,10 @@
+# renovate: datasource=github-releases depName=argoproj/argo-cd
+version: 3.6.4
+url: https://github.com/argoproj/argo-cd/releases/download/v{version}/argocd-linux-{arch}
+arch: {amd64: amd64, arm64: arm64}
+verify:
+  method: checksums-txt
+  url: https://github.com/argoproj/argo-cd/releases/download/v{version}/cli_checksums.txt
+  file: argocd-linux-{arch}
+# The token wrapper in rootfs/ is /usr/local/bin/argocd and runs this binary.
+install: /usr/local/libexec/argocd
