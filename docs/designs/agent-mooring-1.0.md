@@ -1014,6 +1014,7 @@ single definition; a file entry that disagrees with them is wrong.
 | `secrets.source` | `existingSecret`, `externalSecrets` | `existingSecret` | |
 | `secrets.externalSecrets.store` | `{name, kind}` | `{name: "", kind: ClusterSecretStore}` | Required with `externalSecrets` |
 | `rbac.create` | bool | `true` | Create ServiceAccount, Role, RoleBinding |
+| `rbac.serviceAccountName` | string | `""` | Existing ServiceAccount to run as; only with `rbac.create: false` (added for the homelab rollout: the platform binds a cluster-wide read role to `claude-reader` and selects it in network policies) |
 | `rbac.access` | `none`, `read`, `write` | `none` | See file entry for `role.yaml` |
 | `persistence.size` | quantity | `20Gi` | |
 | `persistence.storageClass` | string | `""` | Empty uses the cluster default |

@@ -183,6 +183,11 @@ The Role never names Secrets. Know the limits:
   give the session its own namespace.
 - With `rbac.create: false`, you create a ServiceAccount named
   `mooring-<session>` yourself and own its rights.
+- With `rbac.create: false` and `rbac.serviceAccountName`, the pod runs as
+  that existing ServiceAccount. Use it when the cluster already binds a role
+  to a ServiceAccount, for example a cluster-wide read role, or when network
+  policies select the pod by its ServiceAccount. `rbac.access` then only
+  decides whether the token is mounted (`none` mounts no token).
 
 ## Supply chain
 

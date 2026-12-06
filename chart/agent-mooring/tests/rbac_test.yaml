@@ -69,3 +69,23 @@ tests:
         template: role.yaml
       - hasDocuments: {count: 0}
         template: rolebinding.yaml
+  - it: an existing ServiceAccount is used and nothing is created
+    set:
+      rbac: {create: false, serviceAccountName: cluster-reader, access: read}
+    asserts:
+      - hasDocuments: {count: 0}
+        template: serviceaccount.yaml
+      - hasDocuments: {count: 0}
+        template: role.yaml
+      - hasDocuments: {count: 0}
+        template: rolebinding.yaml
+      - equal: {path: spec.template.spec.serviceAccountName, value: cluster-reader}
+        template: statefulset.yaml
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: true}
+        template: statefulset.yaml
+  - it: an existing ServiceAccount with rbac.create fails
+    set:
+      rbac: {create: true, serviceAccountName: cluster-reader}
+    asserts:
+      - failedTemplate: {errorMessage: "rbac.serviceAccountName names an existing ServiceAccount; set rbac.create: false with it"}
+        template: statefulset.yaml
