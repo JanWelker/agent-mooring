@@ -9,7 +9,7 @@
 # Steps:
 #   1. state version of the PVC (~/.mooring/state-version)
 #   2. status directory and XDG_RUNTIME_DIR
-#   3. host keys in ~/.ssh/host/, generated once
+#   3. host keys: from a Secret, or generated once in ~/.ssh/host/
 #   4. authorized_keys: sshd reads $MOORING_ETC_DIR/ssh/authorized_keys;
 #      a ~/.ssh/authorized_keys left by an older image is removed
 #   5. the env file $MOORING_RUN_DIR/env
@@ -74,17 +74,38 @@ else
 fi
 [ ! -d "${XDG_RUNTIME_DIR:-/nonexistent}" ] || chmod 0700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 
-# 3. Host keys, once, on the PVC, so the fingerprint survives restarts.
-host_dir="$HOME/.ssh/host"
-mkdir -p "$host_dir"
-for type in ed25519 ecdsa; do
-  key="$host_dir/ssh_host_${type}_key"
-  if [ ! -s "$key" ]; then
-    log "generating the $type host key"
-    rm -f "$key" "$key.pub"
-    ssh-keygen -q -t "$type" -N '' -C "mooring-${MOORING_SESSION:-agent}" -f "$key"
+# 3. Host keys. With a Secret mounted at $MOORING_HOST_KEYS_SRC
+# (ssh.hostKeys.existingSecret) they are copied to a 0600 tmpfs path, because
+# the mount is group-readable (fsGroup) and sshd refuses such keys; nothing
+# is generated and nothing goes on the PVC. Otherwise generated once on the
+# PVC, so the fingerprint survives restarts.
+host_src="${MOORING_HOST_KEYS_SRC:-/var/run/secrets/mooring-ssh-host-keys}"
+mkdir -p "$HOME/.ssh"
+if [ -d "$host_src" ]; then
+  host_dir="${MOORING_HOST_KEYS_DIR:-/dev/shm/mooring/host-keys}"
+  if ! mkdir -p "$host_dir" 2>/dev/null; then
+    host_dir="$MOORING_RUN_DIR/host-keys"
+    mkdir -p "$host_dir"
   fi
-done
+  chmod 0700 "$host_dir"
+  for type in ed25519 ecdsa; do
+    [ -s "$host_src/ssh_host_${type}_key" ] ||
+      fail "$host_src/ssh_host_${type}_key is missing or empty; ssh.hostKeys.existingSecret needs both keys"
+    install -m 0600 "$host_src/ssh_host_${type}_key" "$host_dir/ssh_host_${type}_key"
+  done
+  log "host keys from $host_src"
+else
+  host_dir="$HOME/.ssh/host"
+  mkdir -p "$host_dir"
+  for type in ed25519 ecdsa; do
+    key="$host_dir/ssh_host_${type}_key"
+    if [ ! -s "$key" ]; then
+      log "generating the $type host key"
+      rm -f "$key" "$key.pub"
+      ssh-keygen -q -t "$type" -N '' -C "mooring-${MOORING_SESSION:-agent}" -f "$key"
+    fi
+  done
+fi
 
 # 4. authorized_keys: sshd reads the ConfigMap's file on the read-only
 # mount, never one on the home volume, which the agent can write. Images

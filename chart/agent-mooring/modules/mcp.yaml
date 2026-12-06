@@ -9,3 +9,14 @@ files:
   - path: servers.json
     mode: 0644
     content: {{ dict "mcpServers" (.Module.servers | default dict) | toPrettyJson | toJson }}
+{{- if .Module.secretEnv }}
+{{- $sec := include "mooring.moduleSecret" . | fromJson }}
+# One file per variable under /var/run/secrets/mooring/mcp/, named like it;
+# the session exports them to Claude Code, which expands ${NAME} in servers.
+secrets:
+  {{- range $n := .Module.secretEnv }}
+  - name: {{ $sec.name | quote }}
+    key: {{ $n | quote }}
+    path: {{ $n | quote }}
+  {{- end }}
+{{- end }}

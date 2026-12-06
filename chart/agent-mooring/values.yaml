@@ -17,6 +17,14 @@ image:
 ssh:
   # -- Required. Public key lines for user `agent`, at least one.
   authorizedKeys: []
+  hostKeys:
+    # -- Optional. A Secret in the release namespace with the sshd host keys
+    # as the keys `ssh_host_ed25519_key` and `ssh_host_ecdsa_key` (OpenSSH
+    # private key format, both required). Mounted read-only outside the home
+    # volume and copied to a 0600 tmpfs path at start; sshd uses them and the
+    # entrypoint generates nothing. Empty: the keys are generated once into
+    # `~/.ssh/host/` on the home volume.
+    existingSecret: ""
 
 ingress:
   # -- How SSH is reached: `gateway` (TLS passthrough on a Gateway API
@@ -194,7 +202,9 @@ modules:
     # release manifest's signature must come from it.
     signingKeyFingerprint: 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
     # -- Merged over the chart's default managed settings
-    # (`/etc/claude-code/managed-settings.json`).
+    # (`/etc/claude-code/managed-settings.json`). WARNING: stored in a plain
+    # ConfigMap and in the Helm release; never put a secret (for example
+    # `env.ANTHROPIC_API_KEY`) here.
     settings: {}
     # -- Written to `~/.claude/CLAUDE.md` on every start, replacing what is
     # there. The default allows subagents and tells Claude to choose a model
@@ -252,8 +262,25 @@ modules:
     # -- Integration: user-scope MCP servers for Claude Code. Requires `claude-code`.
     enabled: false
     # -- MCP servers, merged into `~/.claude.json` on start; a server removed
-    # here is removed there, servers added by hand are kept.
+    # here is removed there, servers added by hand are kept. WARNING: stored
+    # in a plain ConfigMap and in the Helm release; never put a token, an
+    # `Authorization` header or any other secret here. Write `${NAME}` and
+    # list NAME in `secretEnv`.
     servers: {}
+    # -- Names of environment variables whose values come from the module's
+    # Secret (an ExternalSecret or `secret.name`, like the other modules), one
+    # key per name. Each is a file under `/var/run/secrets/mooring/mcp/` and is
+    # exported only to the Claude Code session, which expands `${NAME}` in
+    # `servers` (`url`, `headers`, `env`, `args`). Read at session start:
+    # restart Claude Code after a rotation. Empty: nothing changes.
+    secretEnv: []
+    secret:
+      # -- With `existingSecret`: the Secret holding one key per `secretEnv`
+      # name; empty uses `mooring-<session>-mcp`.
+      name: ""
+      # -- With `externalSecrets`: the store path whose properties are the
+      # `secretEnv` names.
+      remoteKey: ""
   skills:
     # -- Integration: a shared skills repository, cloned and fast-forwarded.
     # Requires `github`.

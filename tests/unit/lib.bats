@@ -10,6 +10,7 @@
 #   harness_module                               first enabled module of kind harness; status 1 without one
 #   module_field                                 value of a yaml path, nothing when absent
 #   env_quote, env_set                           values with quotes and newlines survive sourcing; later line wins; creates the directory
+#   export_mcp_secrets                           one variable per file of $MOORING_TOKEN_DIR/mcp, value without the final newline; bad names and dot files skipped; no directory: nothing
 #   expand_home                                  ~, ~/x, absolute and relative paths
 #   repo_entries                                 `owner/name<TAB>dir`, @path, ~ paths, blank lines and spaces ignored
 #   run_step                                     ok: status ok, exit 0, output prefixed; failure: status failed with exit and last line;
@@ -213,4 +214,21 @@ fixture() {
   run L run_step mod session 5 "$BATS_TEST_TMPDIR/s.sh" x "y z"
   [ "$status" -eq 0 ]
   [[ "$output" == *"[session] [mod] args=x y z phase=session module=mod"* ]]
+}
+
+@test "export_mcp_secrets exports the files of the mcp token directory" {
+  d="$MOORING_TOKEN_DIR/mcp"
+  mkdir -p "$d"
+  printf 'Bearer abc def\n' >"$d/DOCS_AUTH"
+  printf 'x' >"$d/ok_1"
+  printf 'bad' >"$d/1BAD"
+  printf 'bad' >"$d/..data"
+  run bash -c 'set -euo pipefail; . "$MOORING_LIB"; export_mcp_secrets; printf "%s|%s|%s|%s" "$DOCS_AUTH" "$ok_1" "$(env | grep -c "^1BAD=")" "$(env | grep -c "^\.\.")"'
+  [ "$output" = "Bearer abc def|x|0|0" ]
+}
+
+@test "export_mcp_secrets without the directory does nothing" {
+  run L export_mcp_secrets
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }

@@ -261,13 +261,33 @@ kubectl annotate externalsecret mooring-<session>-github \
   force-sync=$(date +%s) --overwrite
 ```
 
-For Argo CD, the name ends in `-argocd`. The env file never holds a token,
+MCP credentials from `modules.mcp.secretEnv` are read when Claude Code
+starts, not per call: restart the session (or the pod) after a change. For
+Argo CD, the name ends in `-argocd`. The env file never holds a token,
 so no shell keeps an old one. A process that read the token before the
 change, such as a command you started and left running, still holds the old
 one.
 
 This does not rotate Claude Code's own login, which Claude Code keeps on the
 volume. Run `/login` in the session for that.
+
+## SSH host keys from a Secret
+
+By default the host keys live in `~/.ssh/host/` on the volume. To supply
+them, create a Secret with both keys and name it in `ssh.hostKeys.existingSecret`:
+
+```bash
+ssh-keygen -q -t ed25519 -N '' -f ssh_host_ed25519_key
+ssh-keygen -q -t ecdsa -N '' -f ssh_host_ecdsa_key
+kubectl create secret generic mooring-<session>-hostkeys \
+  --from-file=ssh_host_ed25519_key --from-file=ssh_host_ecdsa_key
+```
+
+The pod then uses these keys, copied to a tmpfs path at every start, and does
+not generate or read `~/.ssh/host/`. A key missing from the Secret stops the
+entrypoint with an error. To rotate, change the Secret and restart the pod;
+clients see a new fingerprint. Switching back (empty value) uses the keys on
+the volume, or generates new ones.
 
 ## Time zone
 

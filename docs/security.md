@@ -132,8 +132,43 @@ runs can read it. Treat the token as the agent's own credential:
 - One token per session. Do not reuse a personal token.
 - Rotate on a schedule. See [Operations](operations.md#token-rotation).
 
+### MCP credentials and the ConfigMap
+
+`modules.mcp.servers` and `modules.claude-code.settings` are rendered into the
+plain ConfigMap `mooring-<session>` (and are in the Helm release and your
+GitOps repository). They must not hold secrets: an `Authorization` header in
+`servers` or `env.ANTHROPIC_API_KEY` in `settings` is readable by every
+container that mounts `/etc/mooring`, and by anyone who may read ConfigMaps
+in the namespace.
+
+For an MCP server that needs a credential, list the variable in
+`modules.mcp.secretEnv` and refer to it as `${NAME}` in `servers`, for
+example `headers: {Authorization: "${DOCS_AUTH}"}`. The value comes from the
+module's Secret, one key per name (`modules.mcp.secret`, or an ExternalSecret
+with `secret.remoteKey`, like the other modules). Each is a file under
+`/var/run/secrets/mooring/mcp/`. The session starter exports them to the
+Claude Code process only: they are not in the env file, not in the container
+environment of sshd or other logins, and not on the PVC. The agent can still
+read the files and the Claude Code process environment, as with any token.
+The files are read when Claude Code starts; restart it after a rotation.
+`secretEnv` is empty by default.
+
 Claude Code's own login is not a token of this kind. Claude Code stores it
 on the volume. Treat the PVC and its snapshots as holding that login.
+
+## SSH host keys
+
+By default sshd's host keys are generated once into `~/.ssh/host/` on the
+PVC, owned by the session user, so anything that can write the volume can
+replace them. Set `ssh.hostKeys.existingSecret` to a Secret with the keys
+`ssh_host_ed25519_key` and `ssh_host_ecdsa_key` (OpenSSH private key format,
+both required) to keep them off the volume. The Secret is mounted read-only
+at `/var/run/secrets/mooring-ssh-host-keys`. Because the mount is
+group-readable through fsGroup, which sshd refuses for a private key, the
+entrypoint copies the keys with mode 0600 to `/dev/shm/mooring/host-keys`
+(tmpfs, not persisted, falling back to `/tmp/mooring/host-keys` when that is
+not writable) and generates nothing. The agent can still read its own host
+key, as it runs sshd. Rotate by updating the Secret and restarting the pod.
 
 ## Network policy
 

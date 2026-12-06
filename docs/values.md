@@ -38,7 +38,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.argocd.server | string | `""` | Required when enabled. Argo CD server host, reached on port 443 with gRPC-Web. |
 | modules.claude-code.claudeMd | string | Guidance on subagents and their model; see `values.yaml` | Written to `~/.claude/CLAUDE.md` on every start, replacing what is there. The default allows subagents and tells Claude to choose a model for each one. Set `""` to leave that file alone. |
 | modules.claude-code.enabled | bool | `false` | Harness: Claude Code, downloaded and verified by the `fetch` init container, run in tmux session `main` with Remote Control. |
-| modules.claude-code.settings | object | `{}` | Merged over the chart's default managed settings (`/etc/claude-code/managed-settings.json`). |
+| modules.claude-code.settings | object | `{}` | Merged over the chart's default managed settings (`/etc/claude-code/managed-settings.json`). WARNING: stored in a plain ConfigMap and in the Helm release; never put a secret (for example `env.ANTHROPIC_API_KEY`) here. |
 | modules.claude-code.signingKeyFingerprint | string | `"31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"` | Fingerprint of Anthropic's Claude Code release signing key; the release manifest's signature must come from it. |
 | modules.claude-code.version | string | `"2.1.337"` | Claude Code version to fetch; the default is the version CI tested, bumped by Renovate. |
 | modules.egm.enabled | bool | `false` | Plugin: the Elephant-Goldfish Model (https://egm.dev) for Claude Code, from the image. Requires `claude-code`. |
@@ -47,7 +47,10 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.github.secret.name | string | `""` | With `existingSecret`: the Secret holding the token; empty uses `mooring-<session>-github`. |
 | modules.github.secret.remoteKey | string | `""` | Required with `externalSecrets`: the remote key. |
 | modules.mcp.enabled | bool | `false` | Integration: user-scope MCP servers for Claude Code. Requires `claude-code`. |
-| modules.mcp.servers | object | `{}` | MCP servers, merged into `~/.claude.json` on start; a server removed here is removed there, servers added by hand are kept. |
+| modules.mcp.secret.name | string | `""` | With `existingSecret`: the Secret holding one key per `secretEnv` name; empty uses `mooring-<session>-mcp`. |
+| modules.mcp.secret.remoteKey | string | `""` | With `externalSecrets`: the store path whose properties are the `secretEnv` names. |
+| modules.mcp.secretEnv | list | `[]` | Names of environment variables whose values come from the module's Secret (an ExternalSecret or `secret.name`, like the other modules), one key per name. Each is a file under `/var/run/secrets/mooring/mcp/` and is exported only to the Claude Code session, which expands `${NAME}` in `servers` (`url`, `headers`, `env`, `args`). Read at session start: restart Claude Code after a rotation. Empty: nothing changes. |
+| modules.mcp.servers | object | `{}` | MCP servers, merged into `~/.claude.json` on start; a server removed here is removed there, servers added by hand are kept. WARNING: stored in a plain ConfigMap and in the Helm release; never put a token, an `Authorization` header or any other secret here. Write `${NAME}` and list NAME in `secretEnv`. |
 | modules.openappa.enabled | bool | `false` | Plugin: OpenAPPA guardrails for Claude Code, from the image. Requires `claude-code`. |
 | modules.openappa.policy | string | `""` | Root OpenAPPA policy (`appa.toml`), installed over `~/.config/appa/appa.toml` when it loads. Empty leaves the policy on the PVC alone. |
 | modules.repos.enabled | bool | `false` | Integration: GitHub repositories cloned once into the home volume; never pulled or reset. Requires `github`. |
@@ -77,6 +80,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | secrets.source | string | `"existingSecret"` | Where module Secrets come from: `existingSecret` (Secrets you create) or `externalSecrets` (one ExternalSecret per module that needs a Secret). |
 | session | string | `""` | Required. Session name, a DNS label of at most 50 characters. Resources are named `mooring-<session>`; in `gateway` mode the SSH host is `<session>.<ingress.domain>`. |
 | ssh.authorizedKeys | list | `[]` | Required. Public key lines for user `agent`, at least one. |
+| ssh.hostKeys.existingSecret | string | `""` | Optional. A Secret in the release namespace with the sshd host keys as the keys `ssh_host_ed25519_key` and `ssh_host_ecdsa_key` (OpenSSH private key format, both required). Mounted read-only outside the home volume and copied to a 0600 tmpfs path at start; sshd uses them and the entrypoint generates nothing. Empty: the keys are generated once into `~/.ssh/host/` on the home volume. |
 | tls.certManager.issuerRef | object | `{"kind":"ClusterIssuer","name":""}` | Required with `certManager`. Issuer of the per-session certificate. |
 | tls.existingSecret | string | `""` | Required with `existingSecret`. A `kubernetes.io/tls` Secret in the release namespace, for example one wildcard shared by every session. |
 | tls.image.digest | string | `""` | Image digest; wins over the tag. The release sets it. |

@@ -60,6 +60,16 @@
             "type": "string",
             "pattern": "^(ssh-|ecdsa-|sk-)\\S+ \\S+"
           }
+        },
+        "hostKeys": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": {
+              "type": "string",
+              "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+            }
+          }
         }
       }
     },
@@ -344,7 +354,16 @@
             "servers": {
               "type": "object",
               "additionalProperties": { "type": "object" }
-            }
+            },
+            "secretEnv": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              }
+            },
+            "secret": { "$ref": "#/definitions/secret" }
           }
         },
         "skills": {
