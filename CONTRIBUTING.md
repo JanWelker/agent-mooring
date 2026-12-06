@@ -30,8 +30,8 @@ pinned as `env:` values in [`.github/workflows/ci.yml`](.github/workflows/ci.yml
 | `make unit` | bats suites in `tests/unit` |
 | `make modules` | `scripts/check-modules.sh`, then regenerates the module tables and fails if they differ from git |
 | `make chart` | `helm lint --strict` and `helm template` through kubeconform for every values file in `chart/agent-mooring/ci/` and `examples/`, helm-unittest, and a check that `docs/values.md` is current |
-| `make go` | `gofmt`, `go vet` and `go test -race` |
-| `make image` | Builds the images, scans, runs the image tests and the license check. Needs Docker and a local registry |
+| `make go` | `gofmt`, `go vet`, `go test -race` and `govulncheck` (run with `go run`, so it needs the network) |
+| `make image` | Builds the images, scans both, runs the image tests and the license check. Needs Docker and a local registry |
 | `make e2e` | Builds both images and runs the kind end-to-end test |
 | `make docs` | Regenerates `docs/values.md`, the table in `docs/modules.md` and the table in `tools/README.md` |
 | `make release-dry-run` | Prints the version and the notes a push to `main` would release |

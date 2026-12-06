@@ -271,12 +271,16 @@ The Role never names Secrets. Know the limits:
 
 **Images.** The release workflow builds both images on native runners,
 tests and scans the exact digest, and only then signs and tags it. The Trivy
-gate fails the release on a fixable CRITICAL finding. A weekly rebuild picks
+gate scans the amd64 and the arm64 image and fails the release on a fixable
+CRITICAL finding, and for the tls-proxy image on a fixable HIGH one. CI runs
+`govulncheck` on the Go code and scans the tls-proxy image as well. A weekly rebuild picks
 up base package fixes. Images and chart are signed with cosign, keyless, from
 the repository's workflow. The images carry an SBOM and a vulnerability
 attestation. How to verify all of it is in [Releases](release.md#verifying-images-and-chart).
 Pin your install to the digest the signature covers; the packaged chart does
-this for you.
+this for you. A registry tag is not immutable: the refusal to retag lives in
+the release workflow, not in GHCR. So verify with cosign against the identity
+`release.yml@refs/heads/main`, or pull by digest, instead of trusting a tag.
 
 **What the image contains.** Wolfi packages, the tools in `tools/` and the
 module payloads. A license check in CI fails on a license outside the allow

@@ -19,7 +19,7 @@ flowchart TB
   plan --> build["build<br/>amd64 and arm64 on native runners<br/>push by digest, no tag"]
   build --> manifest["manifest<br/>one manifest list per image, by digest"]
   manifest --> test["test<br/>image tests on both architectures<br/>kind end-to-end on amd64"]
-  manifest --> scan["scan<br/>Trivy gate, Trivy report<br/>license check"]
+  manifest --> scan["scan<br/>Trivy gate per platform, Trivy report<br/>license check"]
   test --> publish
   scan --> publish
   publish["publish (skipped in a dry run)<br/>sign, attest, verify<br/>tag images, push and sign the chart<br/>git tag and GitHub release last"]
@@ -70,9 +70,10 @@ the package changes.
 ## Verifying images and chart
 
 Every image and the chart are signed with cosign, keyless, by the release
-workflow on `main`. The images also carry an SPDX SBOM attestation (amd64)
-and a vulnerability attestation (the Trivy report of fixable HIGH and
-CRITICAL findings at release time). Build provenance is attached by BuildKit
+workflow on `main`. The images also carry an SPDX SBOM attestation and a
+vulnerability attestation (the Trivy report of fixable HIGH and CRITICAL
+findings at release time). Both attestations are attached to the multi-arch
+index and describe the amd64 image only; the arm64 image has none of its own. Build provenance is attached by BuildKit
 (`mode=max`).
 
 ```bash
@@ -92,6 +93,14 @@ cosign verify-attestation --type spdxjson ghcr.io/janwelker/agent-mooring:1.0.0 
 cosign verify-attestation --type vuln ghcr.io/janwelker/agent-mooring:1.0.0 \
   --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
 ```
+
+Registry tags are not immutable. The refusal to retag a version is in the
+release workflow, and GHCR itself would let any workflow with `packages:
+write` move a tag. A tag you pulled without `cosign verify` can therefore
+point at other content. Verify the signature against the identity above (the
+workflow `release.yml` on `refs/heads/main`), or pin by digest:
+`ghcr.io/janwelker/agent-mooring@sha256:...`. The digests of a release are in
+its GitHub release notes, and `cosign verify` prints the digest it checked.
 
 The packaged chart's `values.yaml` sets `image.digest` and
 `tls.image.digest` to the released digests, so a chart version always runs
