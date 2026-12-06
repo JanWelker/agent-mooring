@@ -27,6 +27,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | ingress.gateway.namespace | string | `""` | Gateway namespace; empty uses the release namespace. |
 | ingress.gateway.sectionName | string | `""` | Gateway listener; empty attaches to every matching listener. |
 | ingress.loadBalancer.annotations | object | `{}` | Service annotations in `loadBalancer` mode. |
+| ingress.loadBalancer.sourceRanges | list | `[]` | Client CIDRs allowed to reach SSH in `loadBalancer` mode, such as `203.0.113.0/24`. Empty allows every source. When set, the Service gets `loadBalancerSourceRanges` and `externalTrafficPolicy: Local` (so the pod sees the client address), and the network policy's ingress rule admits only these CIDRs. |
 | ingress.mode | string | `"none"` | How SSH is reached: `gateway` (TLS passthrough on a Gateway API TLSRoute, terminated by the `tls` sidecar), `loadBalancer` (a Service of type LoadBalancer) or `none` (`kubectl port-forward`). |
 | modules.argocd.backend.namespace | string | `""` | Cilium only: namespace of the Argo CD server pods, for a server behind a Cilium Gateway in this cluster. Empty omits the rule. |
 | modules.argocd.backend.podLabels | object | `{}` | Cilium only: labels of the Argo CD server pods. |
@@ -56,6 +57,8 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.skills.path | string | `"~/.claude/skills"` | Where the clone lives. |
 | modules.skills.ref | string | `"main"` | Branch to check out. |
 | modules.skills.repo | string | `""` | Required when enabled. Skills repository, `owner/name`. |
+| networkPolicy.dns.to | list | the `k8s-app: kube-dns` pods in `kube-system` | With `kubernetes`: where DNS (UDP and TCP 53) may go, as a list of NetworkPolicy peers. The default is the cluster's kube-dns pods. Set other selectors if your resolver has other labels, or `[]` to allow DNS to any address, for example with a node-local DNS cache. |
+| networkPolicy.exceptCIDRs | list | `[]` | With `kubernetes`: IPv4 CIDRs the egress on TCP 443, 22 and the modules' ports may not reach, such as the pod, Service and node CIDRs and `169.254.0.0/16`. The rule then allows `0.0.0.0/0` except these, so no IPv6 destination, and TCP 6443 for the Kubernetes API (with `rbac.access` not `none`) gets its own rule to any address. Empty allows any address. |
 | networkPolicy.type | string | `"kubernetes"` | `cilium` (a CiliumNetworkPolicy with host names), `kubernetes` (a plain NetworkPolicy, ports only) or `none`. |
 | nodeSelector | object | `{}` | Pod node selector. |
 | persistence.existingClaim | string | `""` | Use this PVC instead of creating `mooring-<session>`. |

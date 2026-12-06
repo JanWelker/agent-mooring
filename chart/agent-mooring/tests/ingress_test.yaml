@@ -35,6 +35,26 @@ tests:
         template: tlsroute.yaml
       - notExists: {path: spec.template.spec.initContainers}
         template: statefulset.yaml
+      - notExists: {path: spec.loadBalancerSourceRanges}
+        template: service.yaml
+      - notExists: {path: spec.externalTrafficPolicy}
+        template: service.yaml
+  - it: loadBalancer sourceRanges limit the Service and keep the client address
+    set:
+      ingress.mode: loadBalancer
+      ingress.loadBalancer.sourceRanges: [203.0.113.0/24, "2001:db8::/32"]
+    template: service.yaml
+    asserts:
+      - equal: {path: spec.loadBalancerSourceRanges, value: [203.0.113.0/24, "2001:db8::/32"]}
+      - equal: {path: spec.externalTrafficPolicy, value: Local}
+  - it: sourceRanges are ignored outside loadBalancer mode
+    set:
+      ingress.loadBalancer.sourceRanges: [203.0.113.0/24]
+    template: service.yaml
+    asserts:
+      - equal: {path: spec.type, value: ClusterIP}
+      - notExists: {path: spec.loadBalancerSourceRanges}
+      - notExists: {path: spec.externalTrafficPolicy}
   - it: gateway adds the tls sidecar, TLSRoute and Certificate
     set: &gateway
       ingress.mode: gateway

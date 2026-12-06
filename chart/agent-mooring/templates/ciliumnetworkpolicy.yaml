@@ -8,6 +8,10 @@
 {{- $_ := set $groups $key (append (index $groups $key | default list) $h) }}
 {{- end }}
 {{- $from := dict "gateway" "ingress" "loadBalancer" "world" "none" "cluster" }}
+{{- $sources := list }}
+{{- if eq .Values.ingress.mode "loadBalancer" }}
+{{- $sources = .Values.ingress.loadBalancer.sourceRanges | default list }}
+{{- end }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -22,12 +26,18 @@ spec:
     matchLabels:
       {{- include "mooring.selectorLabels" . | nindent 6 }}
   ingress:
+    {{- if $sources }}
+    # ingress.loadBalancer.sourceRanges, as on the Service.
+    - fromCIDR:
+        {{- toYaml $sources | nindent 8 }}
+    {{- else }}
     - fromEntities:
         - {{ index $from .Values.ingress.mode }}
         {{- if eq .Values.ingress.mode "gateway" }}
         # The kubelet's TCP startup probe of the tls sidecar.
         - host
         {{- end }}
+    {{- end }}
       toPorts:
         - ports:
             - port: "2222"

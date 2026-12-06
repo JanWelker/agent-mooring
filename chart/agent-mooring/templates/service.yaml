@@ -11,6 +11,13 @@ metadata:
   {{- end }}
 spec:
   type: {{ ternary "LoadBalancer" "ClusterIP" $lb }}
+  {{- if and $lb .Values.ingress.loadBalancer.sourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml .Values.ingress.loadBalancer.sourceRanges | nindent 4 }}
+  # Keeps the client address, which the network policy's ingress rule checks
+  # against the same ranges.
+  externalTrafficPolicy: Local
+  {{- end }}
   selector:
     {{- include "mooring.selectorLabels" . | nindent 4 }}
   ports:
