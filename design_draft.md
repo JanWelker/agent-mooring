@@ -619,3 +619,271 @@ flowchart LR
 | End to end | kind | every PR and release | default values: pod Ready, SSH through port-forward, `mooring-status` clean; with `claude-code` and a local fake download server: fetch verification and failure keeps pod in `Init` |
 | Go | `go test -race` | every PR | tls-proxy |
 | Real session | Claude Code with an API key secret | manual and weekly, not required | inline plugins load and work |
+
+## Alternatives Considered
+
+Grouped by the decision they belong to. Alternatives rejected during the
+brainstorm come from `concepts_brief.md`; the rest were weighed while
+drafting the Technical Plan.
+
+### What the image contains and where software comes from
+
+#### Alternative A1: The chart installs tools and harnesses at start-up
+
+Pinned downloads or OCI image volumes chosen in the values file.
+
+*   **Pros**: Small base image; users add tools without rebuilding; no
+    rebuild for a new tool version.
+*   **Cons**: What runs is no longer one scanned, signed image but whatever
+    the values file says. Every start depends on the network. Many more
+    artefacts to pin, verify and keep current.
+*   **Reason for Rejection**: Rejected by author: it breaks the single
+    scanned and signed image and makes start-up depend on the network.
+    Only software that may not be redistributed is fetched, and only with a
+    pin or signature check.
+
+#### Alternative A2: Bake Claude Code into the public image
+
+*   **Pros**: No download at start; Trivy scans the binary in place; works
+    offline from the first start.
+*   **Cons**: Claude Code (408 MB), Rex and the Claude Agent SDK are not
+    open source, and the public image would redistribute them.
+*   **Reason for Rejection**: Rejected by author: the public image ships
+    only open-source software. The `MOORING_BAKE` build argument keeps
+    baking available for private registries.
+
+#### Alternative A3: One image per harness
+
+*   **Pros**: Each image carries only its harness, so a smaller CVE surface
+    and fewer rebuilds per image.
+*   **Cons**: Several images to build, scan, sign and test, and the chart
+    must pick one; tools and shared scripts are duplicated.
+*   **Reason for Rejection**: Rejected during review: it breaks the
+    one-signed-image goal and multiplies the release matrix.
+
+#### Alternative A4: Debian trixie-slim or Ubuntu 24.04 LTS as base image
+
+*   **Pros**: A stable package set that changes only through security
+    updates, reproducible builds through `snapshot.debian.org`, familiar
+    `apt`, no dependence on one vendor's free tier.
+*   **Cons**: More CVEs reported (mostly unfixed or "will not fix"); older
+    Node.js and Python, so Node 24 would need another verified source; a
+    larger image.
+*   **Reason for Rejection**: Rejected by author in favour of Wolfi: fewer
+    CVEs and current runtimes outweigh the stable package set. The release
+    notes' SBOM package diff answers "what changed" for Wolfi's continuous
+    updates.
+
+#### Alternative A5: Keep ACP (`claude-agent-acp`)
+
+*   **Pros**: Zed users keep their integration.
+*   **Cons**: It pulls in the proprietary Claude Agent SDK, which would need
+    the fetch pattern too, for one editor.
+*   **Reason for Rejection**: Rejected by author for 1.0; it can return as a
+    module.
+
+### Modules and harnesses
+
+#### Alternative B1: A shared harness interface
+
+*   **Pros**: One way to start, configure and stop any harness.
+*   **Cons**: Harnesses differ in exactly the parts that matter (Remote
+    Control, plugins, settings, hooks), so the interface would shrink to
+    "start a process" while each harness still needs its own code.
+*   **Reason for Rejection**: Rejected by author: each harness is its own
+    module.
+
+#### Alternative B2: Every CLI as a module with its own switch
+
+*   **Pros**: One concept for everything; users can hide CLIs they do not
+    want.
+*   **Cons**: Six full module directories for stateless binaries; hiding a
+    binary from `PATH` gives no security benefit.
+*   **Reason for Rejection**: Rejected by author: plain CLIs are a `tools/`
+    list, one line each; only CLIs that need configuration or secrets get a
+    small module.
+
+#### Alternative B3: OpenCode and Pi in 1.0
+
+*   **Pros**: The multi-harness goal is visible from the first release.
+*   **Cons**: The module contract would be designed against three harnesses
+    at once, before it is proven on one.
+*   **Reason for Rejection**: Deferred by author to 1.1, where adding them
+    tests that a new harness needs only its module.
+
+#### Alternative B4: A generator for the chart side of modules (shell or Go)
+
+`scripts/generate.sh` with `yq` and `jq`, or a Go program
+`cmd/mooring-gen`, building `values.schema.json`, the values defaults, the
+egress data and the docs table from each module's manifest.
+
+*   **Pros**: A module would be exactly one directory; the schema could not
+    drift from the module.
+*   **Cons**: A generator and its drift check become their own maintenance
+    surface; the shell version gets awkward as the manifest grows, the Go
+    version adds code in a second language.
+*   **Reason for Rejection**: Rejected by author in favour of a Helm-only
+    chart side: a module is its directory plus its chart fragment and its
+    values and schema entries, and CI checks that all exist.
+
+### Plugins
+
+#### Alternative C1: Install plugins from a local marketplace in phase 2
+
+`claude plugin marketplace add /opt/mooring/plugins/<name>` plus `claude
+plugin install`.
+
+*   **Pros**: Plugins keep their normal identity (`egm@egm`) through
+    documented commands; verified offline in the spike.
+*   **Cons**: About 4.4 MB copied into the PVC per plugin and fresh PVC; a
+    version check and an uninstall step per plugin, the same kind of state
+    logic the design removes elsewhere.
+*   **Reason for Rejection**: Rejected by author: inline plugin directories
+    need the least machinery per plugin and overall.
+
+#### Alternative C2: Claude Code's plugin seed directory
+
+`CLAUDE_CODE_PLUGIN_SEED_DIR`, prepared at image build time.
+
+*   **Pros**: Claude Code's own mechanism for plugins in a read-only layer,
+    with a normal plugin identity.
+*   **Cons**: The spike could not verify it without a real session; its
+    layout was inferred from the binary.
+*   **Reason for Rejection**: Rejected by author: unverified, and more
+    machinery than inline directories.
+
+### Claude Code version
+
+#### Alternative D1: Pin Claude Code in the image
+
+The image records the sha256 per architecture; Renovate bumps the pin.
+
+*   **Pros**: Every image runs a Claude Code version CI tested; no GPG at
+    run time; the simplest fetch.
+*   **Cons**: Users cannot move to a new Claude Code version until an
+    agent-mooring release; every Claude Code release is an image release.
+*   **Reason for Rejection**: Rejected by author: a chart value checked
+    against Anthropic's signed manifest lets users pin, hold back or move
+    ahead, while the default stays the tested version.
+
+#### Alternative D2: Track the newest Claude Code version
+
+*   **Pros**: Always current with no release at all.
+*   **Cons**: A restart can change the version silently; nothing is
+    reproducible or tested; the network is needed on every start.
+*   **Reason for Rejection**: Rejected by author: a bad Claude Code release
+    would reach every session on its next restart.
+
+### Start-up
+
+#### Alternative E1: Keep the serial entrypoint with sshd last
+
+*   **Pros**: No change; easy to read top to bottom.
+*   **Cons**: Up to about 15 minutes of timeouts before sshd against a
+    5-minute start-up probe, so a slow network causes a restart loop with no
+    SSH.
+*   **Reason for Rejection**: Rejected by author for the three-phase model.
+
+#### Alternative E2: Repo and skills clones in an init container
+
+*   **Pros**: Clone failures are visible to `kubectl`; the agent container
+    starts with everything in place.
+*   **Cons**: A bad repository name or expired token keeps the whole session
+    down.
+*   **Reason for Rejection**: Rejected by author: clones are user data and
+    stay best-effort in phase 3.
+
+#### Alternative E3: Phase 3 as bash jobs in the entrypoint
+
+*   **Pros**: The least new code; tested with bats.
+*   **Cons**: Weak supervision and signal handling, no retries, output mixed
+    into the agent container.
+*   **Reason for Rejection**: Rejected by author in favour of a native
+    sidecar, which Kubernetes supervises and whose output `kubectl logs -c
+    background` shows separately.
+
+#### Alternative E4: A Go supervisor (`mooring`)
+
+*   **Pros**: Retries, ordering and signal handling are straightforward;
+    tested with `go test`; JSON status.
+*   **Cons**: More code in a second language; a supervisor bug affects every
+    module and sshd at once.
+*   **Reason for Rejection**: Rejected by author in favour of the native
+    sidecar.
+
+#### Alternative E5: Persistent log files on the PVC
+
+*   **Pros**: Logs readable from inside the pod and across restarts.
+*   **Cons**: Logs outside Kubernetes' collection; rotation and disk use to
+    manage.
+*   **Reason for Rejection**: Rejected by author: all logs go to stdout and
+    stderr; status files keep only the last error line.
+
+### Releases
+
+#### Alternative F1: Keep the hourly "build whatever is latest" job
+
+*   **Pros**: Picks up every Claude Code release within an hour.
+*   **Cons**: The version tracks Claude Code, not the project, which
+    conflicts with semver as a stability promise; with Claude Code fetched,
+    there is nothing for it to bundle.
+*   **Reason for Rejection**: Rejected during review: releases follow merged
+    pin bumps, and a weekly job picks up base-package fixes.
+
+#### Alternative F2: release-please
+
+*   **Pros**: A widely used tool with a reviewable release PR and changelog.
+*   **Cons**: Its release PR needs a merge, or a second bot loop to
+    automerge it, and adds nothing when nobody reviews it.
+*   **Reason for Rejection**: Rejected by author's goal of not being
+    involved: releases are cut on every merge.
+
+#### Alternative F3: A nightly batch release
+
+*   **Pros**: At most one release a day.
+*   **Cons**: Up to a day of lag; a broken night is noticed later.
+*   **Reason for Rejection**: Rejected: release on every merge is just as
+    hands-off without the lag.
+
+#### Alternative F4: Copy fest.wollbi.ch's release workflow
+
+*   **Pros**: Short and simple.
+*   **Cons**: No smoke test, scan, signing, SBOM or provenance; one
+    architecture.
+*   **Reason for Rejection**: Rejected: it is weaker than the current
+    `release.yml`; only plain semver tags carry over.
+
+#### Alternative F5: `v`-prefixed tags and floating image tags
+
+`v1.4.2`, and image tags `1`, `1.4` and `latest` moved on each release.
+
+*   **Pros**: Common conventions; floating tags give users automatic
+    compatible updates.
+*   **Cons**: A floating tag can change what a restart runs; moving several
+    tags per release adds partial-failure cases.
+*   **Reason for Rejection**: Rejected by author: plain semver tags without
+    `v` (matching today's image tags), and exact image tags only.
+
+#### Alternative F6: An aggregate CI-OK check
+
+*   **Pros**: Adding a check needs no ruleset change.
+*   **Cons**: One more workflow that waits on others.
+*   **Reason for Rejection**: Rejected by author: removed from the shared
+    configuration in renovate-config #20; the `main` ruleset lists every
+    required check.
+
+### Scope
+
+#### Alternative G1: Several sessions in one pod
+
+*   **Pros**: Fewer pods and PVCs.
+*   **Cons**: Sessions share a process space, network policy and secrets.
+*   **Reason for Rejection**: Rejected by author: isolation per release is
+    the core concept.
+
+#### Alternative G2: A migration path for 0.x sessions
+
+*   **Pros**: Existing sessions upgrade in place.
+*   **Cons**: Conversion code for values and PVC state that serves one user.
+*   **Reason for Rejection**: Rejected by author: only the general
+    configuration concepts carry over.
