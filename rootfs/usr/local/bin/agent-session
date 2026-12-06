@@ -7,13 +7,16 @@ set -euo pipefail
 workdir="$(cat /tmp/agent/workdir 2>/dev/null || echo "$HOME")"
 
 # agent-claude restarts Claude whenever it exits.
+# Sessions are not restored after a restart: a restored pane would hold a
+# shell, not agent-claude. Start is a no-op when the server runs. A Rex that
+# fails here leaves the session to tmux.
 if [ "$(agent-multiplexer)" = rex ]; then
-  # Sessions are not restored after a restart: a restored pane would hold a
-  # shell, not agent-claude. Start is a no-op when the server runs.
-  rex server start --restore=false >/dev/null
-  rex session inspect main >/dev/null 2>&1 \
-    || rex new main --cwd "$workdir" -- /usr/local/bin/agent-claude >/dev/null
-  exit 0
+  if rex server start --restore=false >/dev/null \
+    && { rex session inspect main >/dev/null 2>&1 \
+      || rex new main --cwd "$workdir" -- /usr/local/bin/agent-claude >/dev/null; }; then
+    exit 0
+  fi
+  echo "agent-session: Rex failed; starting the session in tmux" >&2
 fi
 
 if tmux has-session -t main 2>/dev/null; then

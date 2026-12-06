@@ -163,8 +163,9 @@ jobs:
           [ "$(cat out.txt)" = "$(printf 'password=ci-token-2\nci-token-2')" ]
       - name: With Rex, the main session runs in a Rex server
         run: |
+          # Rex runs from $HOME, as on the PVC; Docker's tmpfs is noexec by default.
           docker run -d --name agent-rex --read-only --user 1000:1000 \
-            --tmpfs /tmp --tmpfs /home/agent:uid=1000,gid=1000 \
+            --tmpfs /tmp --tmpfs /home/agent:uid=1000,gid=1000,exec \
             -v "$PWD/keys:/etc/agent-mooring:ro" -e AGENT_SESSION=ci -e AGENT_MULTIPLEXER=rex \
             agent-mooring:ci
           for _ in $(seq 120); do
