@@ -213,3 +213,129 @@ func TestConnectionLimit(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// sshd closes a connection whose client stays silent (LoginGraceTime). The
+// slot must come free a grace period later, though the client never reads,
+// writes or closes. The probe fails while the slot is taken.
+func TestSlotFreedWhenBackendCloses(t *testing.T) {
+	dir := t.TempDir()
+	writePair(t, dir, "silent.test")
+
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	closeNow := make(chan struct{})
+	go func() {
+		for {
+			c, err := backend.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				<-closeNow
+				c.Close()
+			}()
+		}
+	}()
+
+	store, err := newCertStore(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{GetCertificate: store.get})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go serve(ln, backend.Addr().String(), 1)
+
+	silent, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+
+	if err := probe(ln.Addr().String()); err == nil {
+		t.Fatal("the probe passed with every slot taken")
+	}
+
+	closed := time.Now()
+	close(closeNow)
+	deadline := closed.Add(closeGrace + 5*time.Second)
+	for probe(ln.Addr().String()) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the slot of a silent client was not freed after the backend closed")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// The silent client got the backend's EOF.
+	_ = silent.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadAll(silent); err != nil {
+		t.Fatalf("silent client: %v", err)
+	}
+}
+
+// After the client's half-close, sshd may still answer, within the grace
+// period; the answer arrives and the slot comes free.
+func TestHalfCloseAnswerAfterClientEOF(t *testing.T) {
+	dir := t.TempDir()
+	writePair(t, dir, "half.test")
+
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	go func() {
+		for {
+			c, err := backend.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				data, _ := io.ReadAll(c)
+				time.Sleep(time.Second)
+				_, _ = c.Write(data)
+			}()
+		}
+	}()
+
+	store, err := newCertStore(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{GetCertificate: store.get})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go serve(ln, backend.Addr().String(), 1)
+
+	c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte("late")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(c)
+	c.Close()
+	if err != nil || string(got) != "late" {
+		t.Fatalf("answer after the half-close: %q, %v", got, err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for probe(ln.Addr().String()) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the slot was not freed after both sides closed")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

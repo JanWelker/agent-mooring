@@ -50,6 +50,8 @@ tests:
         template: statefulset.yaml
       - exists: {path: "spec.template.spec.initContainers[0].startupProbe.tcpSocket"}
         template: statefulset.yaml
+      - equal: {path: "spec.template.spec.initContainers[0].livenessProbe.exec.command", value: [/tls-proxy, probe]}
+        template: statefulset.yaml
       - notExists: {path: "spec.template.spec.containers[0].ports"}
         template: statefulset.yaml
       - equal: {path: "spec.hostnames[0]", value: test.ssh.example.com}

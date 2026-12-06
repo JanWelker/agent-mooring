@@ -75,6 +75,15 @@ spec:
               port: ssh
             periodSeconds: 2
             failureThreshold: 30
+          # A TCP connect succeeds even with every connection slot taken. The
+          # probe completes a TLS handshake, so a starved proxy fails it and
+          # restarts, which drops the connections that hold the slots.
+          livenessProbe:
+            exec:
+              command: ["/tls-proxy", "probe"]
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 3
           resources:
             {{- toYaml .Values.resources.tls | nindent 12 }}
           securityContext:
