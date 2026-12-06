@@ -1265,15 +1265,26 @@ inline plugin directories work in a real Claude Code session, and
 #### 11. `.github/rulesets/main.json` and `.github/rulesets/release-tags.json` (Create)
 
 *   **Type / Scope**: Repository rulesets as `gh api
-    repos/{owner}/{repo}/rulesets` request bodies.
-*   **Proposed Changes**: `main`: pull request required with 0 required
-    approvals (solo maintainer, Renovate automerge), squash only, no
-    deletion or force-push, required checks `lint`, `unit`, `modules`,
-    `chart`, `go`, `image`, `e2e` bound to integration id 15368 (GitHub
-    Actions), `strict_required_status_checks_policy: false`, no bypass
-    actors. Checked against `JanWelker/renovate-config` #20 before being
-    applied. `release-tags`: target `refs/tags/[0-9]*`, rules `deletion`,
-    `update`, `non_fast_forward`.
+    repos/{owner}/{repo}/rulesets` request bodies, following the
+    "Required checks" section of `JanWelker/renovate-config` (checked
+    against #20 and the live rulesets on 2026-12-06).
+*   **Proposed Changes**:
+    *   `main.json` is the existing ruleset `main: CI` (id 24467078),
+        applied with `PUT .../rulesets/24467078`, not created, so the
+        repository keeps one branch ruleset. It keeps the live settings:
+        target `~DEFAULT_BRANCH`; rules `deletion`, `non_fast_forward`;
+        `pull_request` with 0 required approvals (one writer, Renovate
+        automerge), `allowed_merge_methods: [squash]`,
+        `require_extra_approval_for_unattributed_changes: true`; bypass
+        actor `RepositoryRole` 5 (admin) in `pull_request` mode. Changed:
+        `required_status_checks` becomes `lint`, `unit`, `modules`,
+        `chart`, `go`, `image`, `e2e`, each with `integration_id` 15368
+        (GitHub Actions), `strict_required_status_checks_policy: false`.
+    *   `release-tags.json` is created: target `tag`, include
+        `refs/tags/[0-9]*`, rules `deletion`, `update`,
+        `non_fast_forward`, no bypass actors (as `fest.wollbi.ch`'s
+        `release tags`). If the API rejects the character class, use
+        include `refs/tags/*` with exclude `refs/tags/chart-*`.
 
 #### 12. `docs/release.md` (Create)
 
@@ -1942,8 +1953,10 @@ Done by the maintainer once PRs 1-7 are merged into `refactoring-for-v1`:
 1.  Dry-run release from the branch (`workflow_dispatch`, `dry-run:
     true`) passes.
 2.  `scripts/release/delete-old-tags.sh --apply`.
-3.  Apply `.github/rulesets/main.json` and `release-tags.json` with `gh
-    api`.
+3.  Apply `.github/rulesets/main.json` (`PUT` on ruleset 24467078) and
+    create `release-tags.json` with `gh api`. From here until step 4,
+    pull requests on `main` wait for the new checks, so step 4 follows
+    at once.
 4.  Merge `refactoring-for-v1` into `main` as one squash commit titled
     `feat!: agent-mooring 1.0`. Its push runs the new `release.yml`; with
     no semver tag left, `next-version.sh` prints `1.0.0`.
