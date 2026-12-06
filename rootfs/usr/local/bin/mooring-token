@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Prints the token of a module, read from the Secret the chart mounts at
 # $MOORING_TOKEN_DIR/<module>/token, with all whitespace removed. The kubelet
 # refreshes the file when the Secret changes, so every call sees the current

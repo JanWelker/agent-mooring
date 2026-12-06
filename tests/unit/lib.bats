@@ -53,6 +53,15 @@ fixture() {
   [ "$stderr" = "[fetch] [x] error: broken" ]
 }
 
+@test "sourcing sets PATH to the system directories; user_bin_path appends ~/.local/bin" {
+  run env -u MOORING_SYSTEM_PATH PATH="$HOME/.local/bin:/usr/bin:/bin" /bin/bash -c '. "$MOORING_LIB"; echo "$PATH"; user_bin_path; echo "$PATH"'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ]
+  [ "${lines[1]}" = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin" ]
+  MOORING_SYSTEM_PATH=/a:/b run /bin/bash -c '. "$MOORING_LIB"; echo "$PATH"'
+  [ "$output" = /a:/b ]
+}
+
 @test "MOORING_PREFIXED removes the prefix" {
   MOORING_PREFIXED=1 MOORING_PHASE=fetch MOORING_MODULE=x run L log plain
   [ "$output" = plain ]

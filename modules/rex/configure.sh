@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 2, offline. With claude-code enabled and the fetched rex working:
 # `rex skill setup --agent claude` writes Rex's skill (~/.claude/skills/rex/)
 # and its SessionStart hook (~/.claude/settings.json); safe to repeat. The
@@ -10,6 +10,8 @@ set -euo pipefail
 : "${HOME:=/home/agent}"
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+# rex, verified by mooring-fetch, is linked into ~/.local/bin.
+user_bin_path
 
 if ! module_enabled claude-code; then
   log "claude-code is not enabled; no Rex skill set up"

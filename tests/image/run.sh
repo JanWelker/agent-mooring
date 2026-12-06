@@ -231,13 +231,13 @@ check_empty_pod() {
     -v "$vol:/home/agent" -v "$etc:/etc/mooring:ro" \
     -p 127.0.0.1::2222 "$PUBLIC" >/dev/null
 
-  echo "waiting for sshd (the chart's probe: bash -c '</dev/tcp/127.0.0.1/2222'), at most 60 s"
+  echo "waiting for sshd (the chart's probe: /bin/bash -c '</dev/tcp/127.0.0.1/2222'), at most 60 s"
   for ((i = 0; ; i++)); do
     if [ "$(docker inspect -f '{{.State.Running}}' "$c")" != true ]; then
       echo "the container exited"
       return 1
     fi
-    docker exec "$c" bash -c '</dev/tcp/127.0.0.1/2222' 2>/dev/null && break
+    docker exec "$c" /bin/bash -c '</dev/tcp/127.0.0.1/2222' 2>/dev/null && break
     [ "$i" -lt 60 ] || {
       echo "sshd did not answer within 60 s"
       return 1

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 2, offline. Restores OpenAPPA's Claude Code integration from the
 # bundle in the image when the installed release differs from the image's
 # (hooks in ~/.claude/settings.json, the `appa` MCP server, the appa-guide
@@ -12,6 +12,8 @@ set -euo pipefail
 : "${MOORING_PLUGINS_DIR:=/opt/mooring/plugins}"
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+# appa registers with claude, which mooring-fetch links into ~/.local/bin.
+user_bin_path
 
 dir="$MOORING_PLUGINS_DIR/openappa"
 bundle="$dir/bundle.tar.gz"

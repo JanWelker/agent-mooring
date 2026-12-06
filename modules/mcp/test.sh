@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Image test (uid 1000, no network): a server from the chart is merged, a
 # hand-added one is kept, a dropped one is removed, and invalid input leaves
 # ~/.claude.json unchanged.

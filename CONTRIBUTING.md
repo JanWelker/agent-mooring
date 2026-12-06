@@ -146,12 +146,17 @@ and have production defaults. Do not set them in a chart:
 `MOORING_MODULES_DIR`, `MOORING_TOKEN_DIR`, `MOORING_BAKED_DIR`,
 `MOORING_PLUGINS_DIR`, `MOORING_PLUGIN_LINK_DIR`, `MOORING_LIB`,
 `MOORING_REAL_GH`, `MOORING_REAL_ARGOCD`, `MOORING_READY_TIMEOUT`,
-`MOORING_SESSION_WAIT`, `MOORING_SERVICEACCOUNT_DIR`, `DESTDIR` (for
-`install.sh` scripts and `tools/install.sh`), `TOOLS_DIR` and `TARGETARCH`.
+`MOORING_SESSION_WAIT`, `MOORING_SERVICEACCOUNT_DIR`, `MOORING_SYSTEM_PATH`,
+`MOORING_SSHD`, `DESTDIR` (for `install.sh` scripts and `tools/install.sh`),
+`TOOLS_DIR` and `TARGETARCH`.
 
 Scripts call external programs by bare name (`curl`, `gpg`, `gh`, `git`,
-`claude`, `tmux`, `rex`, `sshd`, `jq`, `yq`), so a test puts a stub first on
-`PATH`.
+`claude`, `tmux`, `rex`, `jq`, `yq`), so a test puts a stub first on
+`PATH`. `lib.sh` resets `PATH` to `MOORING_SYSTEM_PATH`, so a test sets that
+too (the unit tests' `setup_env` does), and `mooring-entrypoint` starts
+`MOORING_SSHD` (default `/usr/sbin/sshd`). Scripts that ship in the image
+start with `#!/bin/bash`, not `#!/usr/bin/env bash`: the agent can write
+`~/.local/bin`, so nothing at start-up may look a command up there.
 
 If you run the scripts on a machine where `REX_SERVER` is set, unset it, and
 use a temporary `HOME`, `XDG_RUNTIME_DIR`, `TMUX_TMPDIR` and

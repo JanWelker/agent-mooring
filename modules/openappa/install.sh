@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Build time: installs appa to $DESTDIR/usr/local/bin/appa (checked against
 # the release's SHA256SUMS), runs `appa plugin install claude-code` for the
 # same release in a scratch HOME, and exports the result with `appa bundle`

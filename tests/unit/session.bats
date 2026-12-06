@@ -19,6 +19,7 @@
 #   --stop with Rex                              rex server stop and tmux kill-server, exit 0 even when both fail
 #   --stop without Rex                           tmux kill-server only
 #   unknown argument                             exit 1
+#   PATH of the session                          system directories, then ~/.local/bin
 
 load helpers
 
@@ -48,6 +49,14 @@ setup() {
   logged "tmux new-session -d -s main -c $HOME $pane"
   [ "$(call_count rex)" -eq 0 ]
   [ ! -e "$MOORING_RUN_DIR/session.lock" ]
+}
+
+@test "the session gets ~/.local/bin after the system directories" {
+  enable h
+  export STUB_ENV_VARS=PATH
+  PATH="$HOME/.local/bin:$PATH" run "$sess"
+  [ "$status" -eq 0 ]
+  logged "env PATH=$MOORING_SYSTEM_PATH:$HOME/.local/bin"
 }
 
 @test "tmux: a running session is left alone" {

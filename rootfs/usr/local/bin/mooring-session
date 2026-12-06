@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Starts the harness session "main", unless it runs already (in Rex it is
 # found by its recorded ID, so it may be renamed): in Rex when the
 # rex module is enabled and `rex version` works, in tmux otherwise or when
@@ -27,6 +27,10 @@ if [ -r "$MOORING_ENV_FILE" ]; then
   # shellcheck source=/dev/null
   . "$MOORING_ENV_FILE"
 fi
+# rex and the harness are fetched into ~/.local/bin, which comes after the
+# system directories, so nothing there shadows a system command. The
+# session's panes inherit this PATH.
+user_bin_path
 
 rex_usable() {
   module_enabled rex && rex version >/dev/null 2>&1

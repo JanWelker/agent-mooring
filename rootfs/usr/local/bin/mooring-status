@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Prints the start-up status of every module: phase (fetch, configure,
 # background), state, duration and the last error line, from
 # $MOORING_STATUS_DIR/*.json, then where the full log is.

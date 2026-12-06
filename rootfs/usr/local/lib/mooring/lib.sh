@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Shared shell library of the agent image. Source it; do not run it.
 #
 #   # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
@@ -18,7 +18,12 @@
 #                        sshd config)
 #   MOORING_STATUS_DIR   $MOORING_RUN_DIR/status
 #   MOORING_MODULES_DIR  /opt/mooring/modules
-# Set by the library: MOORING_ENV_FILE, $MOORING_RUN_DIR/env.
+#   MOORING_SYSTEM_PATH  /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Set by the library: MOORING_ENV_FILE, $MOORING_RUN_DIR/env, and PATH,
+# which is $MOORING_SYSTEM_PATH. The home volume, ~/.local/bin included, is
+# writable by the agent, so nothing that sources this library looks up a
+# command there; `user_bin_path` adds ~/.local/bin after the system
+# directories for the scripts that start fetched software (claude, rex).
 #
 # Status files: $MOORING_STATUS_DIR/<module>.json with the keys state
 # (running, ok, failed, skipped), phase, started, finished, exit, message.
@@ -27,7 +32,18 @@
 : "${MOORING_RUN_DIR:=/tmp/mooring}"
 : "${MOORING_STATUS_DIR:=$MOORING_RUN_DIR/status}"
 : "${MOORING_MODULES_DIR:=/opt/mooring/modules}"
+: "${MOORING_SYSTEM_PATH:=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 MOORING_ENV_FILE="$MOORING_RUN_DIR/env"
+PATH="$MOORING_SYSTEM_PATH"
+export PATH
+
+# user_bin_path: PATH is the system directories, then ~/.local/bin, where
+# mooring-fetch links the verified binaries (claude, rex) and the openappa
+# module installs clappa. A file there cannot shadow a system command.
+user_bin_path() {
+  PATH="$MOORING_SYSTEM_PATH:$HOME/.local/bin"
+  export PATH
+}
 
 # _prefix: "[phase] [module] " from MOORING_PHASE and MOORING_MODULE;
 # empty inside run_step, which prefixes the lines itself.

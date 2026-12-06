@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Phase 3. For each MOORING_REPOS entry (`owner/name` or `owner/name@path`,
 # one per line), `gh repo clone` into the path (default ~/<name>) when the
 # path does not exist. Existing paths are never pulled, reset or replaced.

@@ -221,9 +221,29 @@ contain:
 | Rex | The archive's sha256 must equal the value pinned in the image | The release API response at image build time |
 
 A failed check keeps the pod in `Init`, and nothing unverified is installed.
+The files live on the home volume, which the agent can write, so the checks
+run again on every start: the cached binary must still match the pinned
+archive sha256 (Rex), or the stored manifest must still carry a valid
+signature from the pinned key and the binary must match it (Claude Code). A
+cached version that fails is deleted and downloaded again. Because the trust
+root is in the image, a file the agent replaced or a version directory it
+created in advance does not pass. A cache written by an image before this
+check has no stored archive or signature and is downloaded once more.
 `fetch.mirror` redirects the download, not the trust. The value
 `modules.claude-code.signingKeyFingerprint` exists for tests. Leave it at
 its default; changing it changes which key you trust.
+
+**Commands on the home volume.** `~/.local/bin` is on the home volume. The
+image's `PATH` holds only the system directories. The start-up scripts
+(`mooring-fetch`, `mooring-entrypoint`, `mooring-background`, the module
+scripts they run, `mooring-session-start`) start with `#!/bin/bash`, set
+`PATH` to the system directories and start sshd by its path, and the probes
+run `/bin/bash`. Login shells, tmux and Rex panes and the harness session
+add `~/.local/bin` after the system directories: `claude`, `rex`, `clappa`
+and what you install there still run, but a file there cannot replace a
+system command such as `bash`, `gpg` or `sshd`. Files the programs read
+from the home directory, such as `~/.bashrc` in login shells and panes, are
+not covered by this.
 
 ## Pod hardening
 

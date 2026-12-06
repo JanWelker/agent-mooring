@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Image test (uid 1000, no network): the credential helper follows the
 # token, the gh wrapper exports and drops GH_TOKEN, and background.sh sets
 # the git identity from a `gh` stand-in.

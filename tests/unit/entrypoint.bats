@@ -10,6 +10,7 @@
 #   env file                                     exports with quoting; no HOME, tokens or MOORING_PHASE; mode 0600
 #   MOORING_SSHD_LISTEN                          host and port in sshd_config; a value without a port: exit 1
 #   stale ready marker                           removed before the modules run
+#   commands planted in ~/.local/bin, first on PATH  none runs; the env file's PATH is the system PATH
 # State version:
 #   missing                                      written (1), modules configured
 #   older                                        upgraded, modules configured
@@ -56,6 +57,22 @@ wait_for_log() {
     sleep 0.1
   done
   return 1
+}
+
+@test "a command planted in ~/.local/bin is not run" {
+  mkdir -p "$HOME/.local/bin"
+  for c in bash ssh-keygen jq install mktemp sshd mooring-session; do
+    printf '#!/bin/sh\necho %s >>"%s"\nexit 1\n' "$c" "$BATS_TEST_TMPDIR/planted" >"$HOME/.local/bin/$c"
+    chmod +x "$HOME/.local/bin/$c"
+  done
+  module h harness
+  enable h
+  PATH="$HOME/.local/bin:$PATH" run "$entry"
+  [ "$status" -eq 0 ]
+  [ ! -e "$BATS_TEST_TMPDIR/planted" ]
+  logged_re '^sshd -D '
+  # Logins and panes get the system PATH from the env file, not ~/.local/bin first.
+  [ "$(bash -c '. "$1"; printf %s "$PATH"' _ "$MOORING_RUN_DIR/env")" = "$MOORING_SYSTEM_PATH" ]
 }
 
 @test "an empty PVC gets state version, host keys, authorized_keys, env, sshd config and ready" {

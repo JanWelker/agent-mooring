@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # shellcheck disable=SC2016 # jq programs and literal dollar signs
 # Image test (uid 1000, no network): the env file gets the CLI settings, and
 # the argocd wrapper exports the token and drops an inherited one.

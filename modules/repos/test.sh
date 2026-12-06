@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Image test (uid 1000, no network): background.sh clones each entry once
 # (a `gh` stand-in runs git clone from local repositories), honours paths,
 # leaves existing directories alone and reports a failed clone.

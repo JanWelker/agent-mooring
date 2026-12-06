@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Run by mooring-session-start when a Claude Code session starts: a quiet
 # fast-forward of the skills clone, at most 10 s. Never fails.
 set -uo pipefail

@@ -36,8 +36,8 @@ mkmod() {
   local d="$ROOT/modules/$1"
   mkdir -p "$d"
   printf 'name: %s\ndescription: A test module\nkind: %s\n' "$1" "$2" >"$d/module.yaml"
-  printf '#!/usr/bin/env bash\n# no network here\ntrue\n' >"$d/configure.sh"
-  printf '#!/usr/bin/env bash\ntrue\n' >"$d/test.sh"
+  printf '#!/bin/bash\n# no network here\ntrue\n' >"$d/configure.sh"
+  printf '#!/bin/bash\ntrue\n' >"$d/test.sh"
   echo "# $1" >"$d/README.md"
   chmod +x "$d"/*.sh
 }
@@ -162,7 +162,7 @@ finding() {
   printf '# renovate: datasource=a depName=b\nversion: 1\nfetch:\n  method: sha256\n  bin: [x]\n' >>"$ROOT/modules/base/module.yaml"
   run "$chk"
   finding "needs install.sh to write fetch.env"
-  printf '#!/usr/bin/env bash\ntrue\n' >"$ROOT/modules/base/install.sh"
+  printf '#!/bin/bash\ntrue\n' >"$ROOT/modules/base/install.sh"
   chmod +x "$ROOT/modules/base/install.sh"
   run "$chk"
   [ "$status" -eq 0 ]
@@ -172,7 +172,7 @@ finding() {
   printf 'background:\n  timeout: 60\n' >>"$ROOT/modules/base/module.yaml"
   run "$chk"
   finding "background is set but there is no background.sh"
-  printf '#!/usr/bin/env bash\ntrue\n' >"$ROOT/modules/base/background.sh"
+  printf '#!/bin/bash\ntrue\n' >"$ROOT/modules/base/background.sh"
   chmod +x "$ROOT/modules/base/background.sh"
   run "$chk"
   [ "$status" -eq 0 ]
@@ -185,7 +185,7 @@ finding() {
   mkmod h harness
   run "$chk"
   finding "h: a harness module needs session.sh"
-  printf '#!/usr/bin/env bash\ntrue\n' >"$ROOT/modules/h/session.sh"
+  printf '#!/bin/bash\ntrue\n' >"$ROOT/modules/h/session.sh"
   chmod +x "$ROOT/modules/h/session.sh"
   run "$chk"
   [ "$status" -eq 0 ]
@@ -196,9 +196,9 @@ finding() {
   run "$chk"
   finding "configure.sh is not executable"
   chmod +x "$ROOT/modules/base/configure.sh"
-  printf '#!/bin/sh\ntrue\n' >"$ROOT/modules/base/configure.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' >"$ROOT/modules/base/configure.sh"
   run "$chk"
-  finding "does not start with #!/usr/bin/env bash"
+  finding "does not start with #!/bin/bash"
 }
 
 @test "files: test.sh and README.md are required" {
@@ -214,11 +214,11 @@ finding() {
 @test "files: configure.sh must not use the network" {
   local cmd
   for cmd in 'curl -s x' 'git clone x' 'gh repo clone a/b' 'npm install' 'apk add x' 'wget x'; do
-    printf '#!/usr/bin/env bash\n%s\n' "$cmd" >"$ROOT/modules/base/configure.sh"
+    printf '#!/bin/bash\n%s\n' "$cmd" >"$ROOT/modules/base/configure.sh"
     run "$chk"
     finding "configure.sh runs a network command"
   done
-  printf '#!/usr/bin/env bash\n# curl is not used here\ncurlish=1\ntrue\n' >"$ROOT/modules/base/configure.sh"
+  printf '#!/bin/bash\n# curl is not used here\ncurlish=1\ntrue\n' >"$ROOT/modules/base/configure.sh"
   run "$chk"
   [ "$status" -eq 0 ]
 }

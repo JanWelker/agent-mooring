@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Image test (`test` image, uid 1000, no network): Claude Code lists the
 # plugin from the image as egm@inline.
 set -euo pipefail

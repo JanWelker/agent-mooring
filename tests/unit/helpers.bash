@@ -8,7 +8,9 @@
 #   MOORING_ETC_DIR, MOORING_TOKEN_DIR, MOORING_BAKED_DIR,
 #   MOORING_PLUGINS_DIR, MOORING_PLUGIN_LINK_DIR, MOORING_SERVICEACCOUNT_DIR
 # PATH starts with tests/unit/stubs, then rootfs/usr/local/bin (the mooring-*
-# commands), then the original PATH. STUB_LOG is the call log of the stubs.
+# commands), then the original PATH; MOORING_SYSTEM_PATH is the same, because
+# lib.sh resets PATH to it. MOORING_SSHD is the sshd stub. STUB_LOG is the
+# call log of the stubs.
 # MOORING_MODULES_DIR is the source tree's modules/ and MOORING_LIB the
 # source tree's lib.sh. Every other MOORING_* variable, GH_TOKEN,
 # ARGOCD_AUTH_TOKEN, CLAUDE_CONFIG_DIR and REX_SERVER are unset. The
@@ -28,6 +30,8 @@ setup_env() {
   done
   export STUB_REAL_PATH="$PATH"
   export PATH="$STUBS_DIR:$REPO_ROOT/rootfs/usr/local/bin:$PATH"
+  export MOORING_SYSTEM_PATH="$PATH"
+  export MOORING_SSHD="$STUBS_DIR/sshd"
   export HOME="$t/home"
   export XDG_RUNTIME_DIR="$t/xdg"
   export TMUX_TMPDIR="$t/tmux"

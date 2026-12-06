@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # sshd ForceCommand. Without a command: print failed start-up steps, start
 # the session if it is not running (mooring-session), then attach the tmux
 # session "main"; when it runs in Rex, which has no in-terminal attach, print
@@ -12,6 +12,14 @@ if [ -z "${MOORING_ENV_LOADED:-}" ] && [ -r "${MOORING_RUN_DIR:-/tmp/mooring}/en
   . "${MOORING_RUN_DIR:-/tmp/mooring}/env"
   export MOORING_ENV_LOADED=1
 fi
+# The env file's PATH holds the system directories only. ~/.local/bin, with
+# claude, rex and what the user installs there, comes after them, so a file
+# there cannot shadow a system command.
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) PATH="$PATH:$HOME/.local/bin" ;;
+esac
+export PATH
 
 if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then
   exec bash -c "$SSH_ORIGINAL_COMMAND"

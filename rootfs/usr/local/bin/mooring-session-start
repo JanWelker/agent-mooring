@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Claude Code SessionStart hook (managed settings, 30 s). Runs each enabled
 # module's session-start.sh (10 s each, output discarded unless it prints
 # for the agent), then prints what this agent can reach, which Claude Code

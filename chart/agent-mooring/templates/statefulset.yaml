@@ -120,17 +120,17 @@ spec:
           # listens on loopback only, out of reach of kubelet TCP probes.
           startupProbe:
             exec:
-              command: ["bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
+              command: ["/bin/bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
             periodSeconds: 5
             failureThreshold: 60
           livenessProbe:
             exec:
-              command: ["bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
+              command: ["/bin/bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
             periodSeconds: 20
             timeoutSeconds: 5
           readinessProbe:
             exec:
-              command: ["bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
+              command: ["/bin/bash", "-c", "</dev/tcp/127.0.0.1/{{ $sshPort }}"]
             periodSeconds: 10
             timeoutSeconds: 5
           lifecycle:
