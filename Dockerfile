@@ -124,7 +124,7 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 
 LABEL org.opencontainers.image.source="https://github.com/JanWelker/agent-mooring" \
       org.opencontainers.image.description="TLS sidecar of agent-mooring: terminates TLS and forwards to sshd" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="Apache-2.0"
 
 COPY --from=tls-proxy-build /out/tls-proxy /tls-proxy
 EXPOSE 2222
@@ -140,7 +140,7 @@ ARG EGM_VERSION=0.2.0
 
 LABEL org.opencontainers.image.source="https://github.com/JanWelker/agent-mooring" \
       org.opencontainers.image.description="Claude Code as a long-running agent behind sshd, in Rex or tmux" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${CLAUDE_CODE_VERSION}"
 
 # The package names carry the Node.js and Python majors; everything else

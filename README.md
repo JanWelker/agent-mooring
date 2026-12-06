@@ -306,3 +306,9 @@ certificate.
 An independent project, not affiliated with or endorsed by Anthropic. Claude
 and Claude Code are trademarks of Anthropic, PBC, named here only to say what
 the image runs.
+
+## License
+
+[Apache License 2.0](LICENSE). The license covers this repository's code and
+chart, not the third-party software the image installs, which keeps its own
+terms.
