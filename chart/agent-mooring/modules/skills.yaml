@@ -1,0 +1,10 @@
+{{- /* Integration: the shared skills repository, cloned and fast-forwarded. */ -}}
+kind: integration
+requires: [github]
+background: true
+env:
+  MOORING_SKILLS_REPO: {{ .Module.repo | quote }}
+  MOORING_SKILLS_REF: {{ .Module.ref | quote }}
+  MOORING_SKILLS_PATH: {{ .Module.path | quote }}
+egress:
+  {{- include "mooring.githubEgress" . | nindent 2 }}

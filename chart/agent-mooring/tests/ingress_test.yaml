@@ -1,0 +1,83 @@
+suite: ingress modes
+values:
+  - fixtures/base-values.yaml
+templates:
+  - service.yaml
+  - statefulset.yaml
+  - tlsroute.yaml
+  - certificate.yaml
+  - configmap.yaml
+tests:
+  - it: none is a ClusterIP Service to sshd, without tls sidecar, TLSRoute or Certificate
+    asserts:
+      - equal: {path: spec.type, value: ClusterIP}
+        template: service.yaml
+      - equal: {path: "spec.ports[0].targetPort", value: 2222}
+        template: service.yaml
+      - notExists: {path: spec.template.spec.initContainers}
+        template: statefulset.yaml
+      - equal: {path: "spec.template.spec.containers[0].ports[0].containerPort", value: 2222}
+        template: statefulset.yaml
+      - hasDocuments: {count: 0}
+        template: tlsroute.yaml
+      - hasDocuments: {count: 0}
+        template: certificate.yaml
+  - it: loadBalancer is a LoadBalancer Service with the annotations
+    set:
+      ingress.mode: loadBalancer
+      ingress.loadBalancer.annotations: {example.com/pool: ssh}
+    asserts:
+      - equal: {path: spec.type, value: LoadBalancer}
+        template: service.yaml
+      - equal: {path: metadata.annotations, value: {example.com/pool: ssh}}
+        template: service.yaml
+      - hasDocuments: {count: 0}
+        template: tlsroute.yaml
+      - notExists: {path: spec.template.spec.initContainers}
+        template: statefulset.yaml
+  - it: gateway adds the tls sidecar, TLSRoute and Certificate
+    set: &gateway
+      ingress.mode: gateway
+      ingress.domain: ssh.example.com
+      ingress.gateway: {name: gw, namespace: kube-system, sectionName: ssh}
+      tls.certManager.issuerRef.name: letsencrypt
+    asserts:
+      - equal: {path: spec.type, value: ClusterIP}
+        template: service.yaml
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: tls}
+        template: statefulset.yaml
+      - equal: {path: "spec.template.spec.initContainers[0].restartPolicy", value: Always}
+        template: statefulset.yaml
+      - exists: {path: "spec.template.spec.initContainers[0].startupProbe.tcpSocket"}
+        template: statefulset.yaml
+      - notExists: {path: "spec.template.spec.containers[0].ports"}
+        template: statefulset.yaml
+      - equal: {path: "spec.hostnames[0]", value: test.ssh.example.com}
+        template: tlsroute.yaml
+      - equal: {path: "spec.parentRefs[0]", value: {group: gateway.networking.k8s.io, kind: Gateway, name: gw, namespace: kube-system, sectionName: ssh}}
+        template: tlsroute.yaml
+      - equal: {path: spec.secretName, value: mooring-test-tls}
+        template: certificate.yaml
+      - equal: {path: spec.issuerRef.name, value: letsencrypt}
+        template: certificate.yaml
+  - it: gateway with an existing Secret has no Certificate and serves that Secret
+    set:
+      <<: *gateway
+      tls.source: existingSecret
+      tls.existingSecret: wildcard-tls
+    asserts:
+      - hasDocuments: {count: 0}
+        template: certificate.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: tls, secret: {secretName: wildcard-tls}}
+        template: statefulset.yaml
+  - it: the tls image uses its digest over the tag
+    set:
+      <<: *gateway
+      tls.image.digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - equal:
+          path: "spec.template.spec.initContainers[0].image"
+          value: ghcr.io/janwelker/agent-mooring-tls-proxy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        template: statefulset.yaml

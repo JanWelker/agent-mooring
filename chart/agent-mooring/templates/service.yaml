@@ -1,14 +1,20 @@
+{{- $lb := eq .Values.ingress.mode "loadBalancer" }}
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "agent-mooring.fullname" . }}
+  name: {{ include "mooring.fullname" . }}
   labels:
-    {{- include "agent-mooring.labels" . | nindent 4 }}
+    {{- include "mooring.labels" . | nindent 4 }}
+  {{- if and $lb .Values.ingress.loadBalancer.annotations }}
+  annotations:
+    {{- toYaml .Values.ingress.loadBalancer.annotations | nindent 4 }}
+  {{- end }}
 spec:
-  type: ClusterIP
+  type: {{ ternary "LoadBalancer" "ClusterIP" $lb }}
   selector:
-    {{- include "agent-mooring.selectorLabels" . | nindent 4 }}
+    {{- include "mooring.selectorLabels" . | nindent 4 }}
   ports:
+    # The tls sidecar in gateway mode, sshd otherwise.
     - name: ssh
       port: 2222
       targetPort: 2222

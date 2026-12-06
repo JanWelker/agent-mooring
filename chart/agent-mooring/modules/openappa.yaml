@@ -1,0 +1,9 @@
+{{- /* Plugin: OpenAPPA, installed in the image; no egress at run time. */ -}}
+kind: plugin
+requires: [claude-code]
+{{- with .Module.policy }}
+files:
+  - path: policy.toml
+    mode: 0644
+    content: {{ . | toJson }}
+{{- end }}

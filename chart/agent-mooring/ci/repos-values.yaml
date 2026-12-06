@@ -1,9 +1,0 @@
-session: multi
-repos:
-  - JanWelker/homelab
-  - JanWelker/homelab-apps
-  - JanWelker/agent-mooring
-repo: JanWelker/homelab
-skills:
-  repo: JanWelker/claude-skills
-  ref: main

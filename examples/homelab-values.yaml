@@ -1,0 +1,105 @@
+# The maintainer's setup: Cilium, a Gateway with TLS passthrough,
+# cert-manager, ExternalSecrets from OpenBao and Ceph block storage, with the
+# modules his sessions use. Host names and keys are placeholders.
+#
+#   helm template homelab oci://ghcr.io/janwelker/charts/agent-mooring \
+#     -n claude-agents -f examples/homelab-values.yaml
+session: homelab
+
+ssh:
+  authorizedKeys:
+    - ssh-ed25519 AAAA... you@example
+
+ingress:
+  mode: gateway
+  domain: ssh.example.com
+  gateway:
+    name: apps-gateway
+    namespace: kube-system
+    sectionName: ssh
+
+tls:
+  source: certManager
+  certManager:
+    issuerRef:
+      name: letsencrypt-prod
+      kind: ClusterIssuer
+
+networkPolicy:
+  type: cilium
+
+secrets:
+  source: externalSecrets
+  externalSecrets:
+    store:
+      name: openbao
+      kind: ClusterSecretStore
+
+rbac:
+  access: read
+
+persistence:
+  storageClass: rook-ceph-block
+
+# Idle most of the time.
+resources:
+  agent:
+    requests:
+      cpu: 100m
+      memory: 768Mi
+    limits:
+      memory: 4Gi
+
+modules:
+  claude-code:
+    enabled: true
+  egm:
+    enabled: true
+  openappa:
+    enabled: true
+    # The live ~/.config/appa/appa.toml, copied into the values so it
+    # survives a new PVC.
+    policy: |
+      include = ["batteries/claude-code/appa.toml", "batteries/github/appa.toml"]
+
+      [policy]
+      version = 2
+
+      [reporting]
+      agent_yell = false
+  mcp:
+    enabled: true
+    servers:
+      context7:
+        type: http
+        url: https://mcp.context7.com/mcp
+  skills:
+    enabled: true
+    repo: JanWelker/claude-skills
+  repos:
+    enabled: true
+    list:
+      - repo: JanWelker/homelab
+      - repo: JanWelker/homelab-apps
+      - repo: JanWelker/agent-mooring
+  github:
+    enabled: true
+    secret:
+      # One fine-grained token covering every repository above.
+      remoteKey: mooring-homelab/github
+  argocd:
+    enabled: true
+    server: argocd.example.com
+    # The Argo CD server sits behind the cluster's Cilium Gateway.
+    backend:
+      namespace: argocd
+      podLabels:
+        app.kubernetes.io/name: argocd-server
+    secret:
+      remoteKey: mooring-homelab/argocd
+  rex:
+    enabled: true
+
+# The MCP server above.
+extraEgress:
+  - host: mcp.context7.com

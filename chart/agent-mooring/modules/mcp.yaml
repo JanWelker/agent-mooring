@@ -1,0 +1,11 @@
+{{- /* Integration: user-scope MCP servers, merged into ~/.claude.json by configure.sh. */ -}}
+kind: integration
+requires: [claude-code]
+# npx-launched servers install from npm.
+egress:
+  - host: registry.npmjs.org
+    ports: [443]
+files:
+  - path: servers.json
+    mode: 0644
+    content: {{ dict "mcpServers" (.Module.servers | default dict) | toPrettyJson | toJson }}

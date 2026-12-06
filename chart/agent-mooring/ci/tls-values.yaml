@@ -1,3 +1,0 @@
-session: wildcard
-tls:
-  existingSecret: ssh-wildcard-tls

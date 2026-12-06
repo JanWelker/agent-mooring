@@ -1,0 +1,152 @@
+suite: statefulset
+values:
+  - fixtures/base-values.yaml
+templates:
+  - statefulset.yaml
+  - configmap.yaml
+  - persistentvolumeclaim.yaml
+tests:
+  - it: default values have no fetch and no background container
+    template: statefulset.yaml
+    asserts:
+      - notExists: {path: spec.template.spec.initContainers}
+      - lengthEqual: {path: spec.template.spec.containers, count: 1}
+      - notExists: {path: "spec.template.spec.containers[0].command"}
+      - notContains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: managed, mountPath: /etc/claude-code, readOnly: true}
+  - it: claude-code adds the fetch init container and managed settings
+    template: statefulset.yaml
+    set:
+      modules.claude-code.enabled: true
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: fetch}
+      - equal: {path: "spec.template.spec.initContainers[0].command", value: [/usr/local/bin/mooring-fetch]}
+      - notExists: {path: "spec.template.spec.initContainers[0].restartPolicy"}
+      - lengthEqual: {path: spec.template.spec.initContainers, count: 1}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: managed, mountPath: /etc/claude-code, readOnly: true}
+      - contains:
+          path: "spec.template.spec.initContainers[0].volumeMounts"
+          content: {name: managed, mountPath: /etc/claude-code, readOnly: true}
+  - it: repos adds the background sidecar
+    template: statefulset.yaml
+    set:
+      modules.github.enabled: true
+      modules.repos: {enabled: true, list: [{repo: example/one}]}
+    asserts:
+      - lengthEqual: {path: spec.template.spec.initContainers, count: 1}
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: background}
+      - equal: {path: "spec.template.spec.initContainers[0].restartPolicy", value: Always}
+      - equal: {path: "spec.template.spec.initContainers[0].command", value: [/usr/local/bin/mooring-background]}
+  - it: fetch, background and agent share env and mounts
+    template: statefulset.yaml
+    set:
+      modules.claude-code.enabled: true
+      modules.github.enabled: true
+      extraEnv: [{name: EXTRA, value: "1"}]
+    asserts:
+      - equal:
+          path: "spec.template.spec.initContainers[0].env"
+          value: &env
+            - {name: MOORING_SESSION, value: test}
+            - {name: MOORING_MODULES, value: claude-code github}
+            - {name: MOORING_SSHD_LISTEN, value: "0.0.0.0:2222"}
+            - {name: MOORING_SSH_DOMAIN, value: ""}
+            - {name: MOORING_FETCH_MIRROR, value: ""}
+            - {name: MOORING_KUBERNETES_ACCESS, value: none}
+            - {name: MOORING_CLAUDE_CODE_FINGERPRINT, value: 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE}
+            - {name: MOORING_CLAUDE_CODE_VERSION, value: "2.1.289"}
+            - {name: EXTRA, value: "1"}
+      - equal: {path: "spec.template.spec.initContainers[1].env", value: *env}
+      - equal: {path: "spec.template.spec.containers[0].env", value: *env}
+      - equal:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          value: &mounts
+            - {name: home, mountPath: /home/agent}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/mooring}
+            - {name: config, mountPath: /etc/mooring, readOnly: true}
+            - {name: managed, mountPath: /etc/claude-code, readOnly: true}
+            - {name: secrets-github, mountPath: /var/run/secrets/mooring/github, readOnly: true}
+      - equal: {path: "spec.template.spec.initContainers[0].volumeMounts", value: *mounts}
+      - equal: {path: "spec.template.spec.initContainers[1].volumeMounts", value: *mounts}
+  - it: probes and listen address use 2222 outside gateway mode
+    template: statefulset.yaml
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].startupProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2222"]}
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2222"]}
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2222"]}
+  - it: probes and listen address use loopback 2223 in gateway mode
+    template: statefulset.yaml
+    set:
+      ingress.mode: gateway
+      ingress.domain: ssh.example.com
+      ingress.gateway.name: gw
+      tls.certManager.issuerRef.name: le
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].startupProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2223"]}
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.exec.command", value: [bash, -c, "</dev/tcp/127.0.0.1/2223"]}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSHD_LISTEN, value: "127.0.0.1:2223"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSH_DOMAIN, value: test.ssh.example.com}}
+  - it: keeps the 0.x pod settings
+    template: statefulset.yaml
+    asserts:
+      - equal: {path: spec.template.spec.terminationGracePeriodSeconds, value: 60}
+      - equal: {path: spec.template.spec.enableServiceLinks, value: false}
+      - equal:
+          path: spec.template.spec.securityContext
+          value: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: OnRootMismatch, seccompProfile: {type: RuntimeDefault}}
+      - equal:
+          path: "spec.template.spec.containers[0].securityContext"
+          value: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, capabilities: {drop: [ALL]}}
+      - exists: {path: "spec.template.metadata.annotations[\"checksum/config\"]"}
+      - equal: {path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command", value: [/usr/local/bin/mooring-session, --stop]}
+      - contains: {path: spec.template.spec.volumes, content: {name: tmp, emptyDir: {sizeLimit: 4Gi}}}
+      - contains: {path: spec.template.spec.volumes, content: {name: home, persistentVolumeClaim: {claimName: mooring-test}}}
+  - it: image digest wins over the tag; the tag defaults to appVersion
+    template: statefulset.yaml
+    chart:
+      appVersion: 1.2.3
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "ghcr.io/janwelker/agent-mooring:1.2.3"}
+  - it: image digest wins over the tag
+    template: statefulset.yaml
+    set:
+      image.tag: "9.9.9"
+      image.digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "ghcr.io/janwelker/agent-mooring@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  - it: existingClaim replaces the chart's PVC
+    template: statefulset.yaml
+    set:
+      persistence.existingClaim: old-home
+    asserts:
+      - contains: {path: spec.template.spec.volumes, content: {name: home, persistentVolumeClaim: {claimName: old-home}}}
+  - it: pod labels, annotations and scheduling keys pass through
+    template: statefulset.yaml
+    set:
+      podLabels: {team: a}
+      podAnnotations: {note: b}
+      nodeSelector: {kubernetes.io/arch: arm64}
+      tolerations: [{key: k, operator: Exists}]
+    asserts:
+      - equal: {path: spec.template.metadata.labels.team, value: a}
+      - equal: {path: spec.template.metadata.annotations.note, value: b}
+      - equal: {path: spec.template.spec.nodeSelector, value: {kubernetes.io/arch: arm64}}
+      - equal: {path: spec.template.spec.tolerations, value: [{key: k, operator: Exists}]}
+  - it: the chart's PVC keeps its data and is skipped with existingClaim
+    template: persistentvolumeclaim.yaml
+    set:
+      persistence.storageClass: fast
+    asserts:
+      - equal: {path: metadata.annotations, value: {argocd.argoproj.io/sync-options: Prune=false, helm.sh/resource-policy: keep}}
+      - equal: {path: spec.storageClassName, value: fast}
+      - equal: {path: spec.resources.requests.storage, value: 20Gi}
+  - it: no PVC with existingClaim
+    template: persistentvolumeclaim.yaml
+    set:
+      persistence.existingClaim: old-home
+    asserts:
+      - hasDocuments: {count: 0}

@@ -1,0 +1,184 @@
+suite: modules
+values:
+  - fixtures/base-values.yaml
+set:
+  networkPolicy.type: cilium
+templates:
+  - statefulset.yaml
+  - configmap.yaml
+  - ciliumnetworkpolicy.yaml
+tests:
+  - it: claude-code sets version and fingerprint, Claude Code egress, managed settings
+    set:
+      modules.claude-code:
+        enabled: true
+        version: "2.2.0"
+        settings: {permissions: {defaultMode: auto}, model: opus}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_CLAUDE_CODE_VERSION, value: "2.2.0"}}
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_CLAUDE_CODE_FINGERPRINT, value: 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE}}
+        template: statefulset.yaml
+      - contains: {path: "spec.egress[1].toFQDNs", content: {matchName: api.anthropic.com}}
+        template: ciliumnetworkpolicy.yaml
+      - contains: {path: "spec.egress[1].toFQDNs", content: {matchPattern: "*.frame.claudeusercontent.com"}}
+        template: ciliumnetworkpolicy.yaml
+      - lengthEqual: {path: "spec.egress[1].toFQDNs", count: 12}
+        template: ciliumnetworkpolicy.yaml
+      - exists: {path: 'data["managed-settings.json"]'}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"command": "/usr/local/bin/mooring-session-start"'}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"CLAUDE_CODE_PLUGIN_DIRS": "/run/mooring/plugins"'}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"command": "/opt/mooring/modules/claude-code/statusline.sh"'}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"defaultMode": "auto"'}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"model": "opus"'}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"Bash\(git \* push \* --force\*\)"'}
+        template: configmap.yaml
+      - notExists: {path: 'data["claude-code.CLAUDE.md"]'}
+        template: configmap.yaml
+  - it: claude-code writes CLAUDE.md under /etc/mooring/claude-code
+    set:
+      modules.claude-code: {enabled: true, claudeMd: "# Rules\n"}
+    asserts:
+      - equal: {path: 'data["claude-code.CLAUDE.md"]', value: "# Rules\n"}
+        template: configmap.yaml
+      - contains:
+          path: spec.template.spec.volumes[3].configMap.items
+          content: {key: claude-code.CLAUDE.md, path: claude-code/CLAUDE.md, mode: 420}
+        template: statefulset.yaml
+  - it: egm requires claude-code
+    set:
+      modules.egm.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "modules.egm requires modules.claude-code; set modules.claude-code.enabled: true"
+        template: statefulset.yaml
+  - it: egm adds no egress, env or files
+    set:
+      modules.claude-code.enabled: true
+      modules.egm.enabled: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_MODULES, value: claude-code egm}}
+        template: statefulset.yaml
+      - lengthEqual: {path: spec.egress, count: 2}
+        template: ciliumnetworkpolicy.yaml
+  - it: openappa writes the policy file and adds no egress
+    set:
+      modules.claude-code.enabled: true
+      modules.openappa: {enabled: true, policy: "[policy]\nversion = 2\n"}
+    asserts:
+      - equal: {path: 'data["openappa.policy.toml"]', value: "[policy]\nversion = 2\n"}
+        template: configmap.yaml
+      - contains:
+          path: spec.template.spec.volumes[3].configMap.items
+          content: {key: openappa.policy.toml, path: openappa/policy.toml, mode: 420}
+        template: statefulset.yaml
+      - lengthEqual: {path: spec.egress, count: 2}
+        template: ciliumnetworkpolicy.yaml
+  - it: openappa requires claude-code
+    set:
+      modules.openappa.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "modules.openappa requires modules.claude-code"}
+        template: statefulset.yaml
+  - it: mcp writes servers.json and opens npm
+    set:
+      modules.claude-code.enabled: true
+      modules.mcp: {enabled: true, servers: {context7: {type: http, url: "https://mcp.context7.com/mcp"}}}
+    asserts:
+      - equal:
+          path: data["mcp.servers.json"]
+          value: "{\n  \"mcpServers\": {\n    \"context7\": {\n      \"type\": \"http\",\n      \"url\": \"https://mcp.context7.com/mcp\"\n    }\n  }\n}"
+        template: configmap.yaml
+      - contains: {path: "spec.egress[1].toFQDNs", content: {matchName: registry.npmjs.org}}
+        template: ciliumnetworkpolicy.yaml
+  - it: skills sets its env, needs github, adds background
+    set:
+      modules.github.enabled: true
+      modules.skills: {enabled: true, repo: example/skills, ref: dev}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SKILLS_REPO, value: example/skills}}
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SKILLS_REF, value: dev}}
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SKILLS_PATH, value: "~/.claude/skills"}}
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_MODULES, value: github skills}}
+        template: statefulset.yaml
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: background}
+        template: statefulset.yaml
+  - it: skills requires github
+    set:
+      modules.skills: {enabled: true, repo: example/skills}
+    asserts:
+      - failedTemplate: {errorPattern: "modules.skills requires modules.github"}
+        template: statefulset.yaml
+  - it: repos sets MOORING_REPOS one per line, with @path when given
+    set:
+      modules.github.enabled: true
+      modules.repos: {enabled: true, list: [{repo: example/one}, {repo: example/two, path: ~/src/two}]}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_REPOS, value: "example/one\nexample/two@~/src/two"}}
+        template: statefulset.yaml
+      - contains:
+          path: spec.egress
+          content:
+            toFQDNs: [{matchName: github.com}]
+            toPorts: [{ports: [{port: "22", protocol: TCP}, {port: "443", protocol: TCP}]}]
+        template: ciliumnetworkpolicy.yaml
+  - it: modules are ordered after their requires, otherwise by name
+    set:
+      modules.github.enabled: true
+      modules.repos.enabled: true
+      modules.skills: {enabled: true, repo: example/skills}
+      modules.claude-code.enabled: true
+      modules.mcp.enabled: true
+      modules.argocd: {enabled: true, server: argocd.example.com}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_MODULES, value: argocd claude-code github mcp repos skills}}
+        template: statefulset.yaml
+  - it: github mounts its token and opens GitHub, no env
+    set:
+      modules.github.enabled: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_MODULES, value: github}}
+        template: statefulset.yaml
+      - lengthEqual: {path: "spec.template.spec.containers[0].env", count: 6}
+        template: statefulset.yaml
+      - contains: {path: "spec.egress[2].toFQDNs", content: {matchPattern: "*.githubusercontent.com"}}
+        template: ciliumnetworkpolicy.yaml
+      - contains: {path: "spec.egress[2].toFQDNs", content: {matchName: ghcr.io}}
+        template: ciliumnetworkpolicy.yaml
+  - it: argocd sets the server, mounts its token and opens the server
+    set:
+      modules.argocd: {enabled: true, server: argocd.example.com}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_ARGOCD_SERVER, value: argocd.example.com}}
+        template: statefulset.yaml
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: secrets-argocd, mountPath: /var/run/secrets/mooring/argocd, readOnly: true}
+        template: statefulset.yaml
+      - equal: {path: "spec.egress[1].toFQDNs", value: [{matchName: argocd.example.com}]}
+        template: ciliumnetworkpolicy.yaml
+      - notContains:
+          path: spec.egress
+          content: {toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": ""}}], toPorts: [{ports: [{port: "8080", protocol: TCP}]}]}
+        template: ciliumnetworkpolicy.yaml
+      - lengthEqual: {path: spec.egress, count: 3}
+        template: ciliumnetworkpolicy.yaml
+  - it: rex adds fetch and its download host
+    set:
+      modules.rex.enabled: true
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: fetch}
+        template: statefulset.yaml
+      - equal: {path: "spec.egress[1].toFQDNs", value: [{matchName: blob.superlogical.com}]}
+        template: ciliumnetworkpolicy.yaml
+      - notExists: {path: 'data["managed-settings.json"]'}
+        template: configmap.yaml

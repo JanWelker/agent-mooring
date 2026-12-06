@@ -1,0 +1,83 @@
+# Chart values
+
+A long-running coding agent session in one pod, reachable over SSH. Claude Code is the first harness; plugins, integrations and the Rex multiplexer are modules turned on by switches.
+
+## Requirements
+
+Kubernetes: `>=1.29.0-0`
+
+Every key of the `agent-mooring` chart, generated from `values.yaml` by
+helm-docs. A module is turned on with `modules.<name>.enabled`; see
+`docs/modules.md` for what each module does.
+
+## Values
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| affinity | object | `{}` | Pod affinity. |
+| extraEgress | list | `[]` | Extra egress, added to what the enabled modules need: a list of `{host, ports}`. `host` is a name or a `*.` pattern; `ports` defaults to `[443]`. Cilium matches the host; a plain NetworkPolicy opens the ports only. |
+| extraEnv | list | `[]` | Extra environment for the `fetch`, `background` and `agent` containers, as a list of EnvVar. |
+| fetch.mirror | string | `""` | Sets `MOORING_FETCH_MIRROR`: a URL whose scheme and host replace those of every download in the `fetch` init container; the path is kept. |
+| image.digest | string | `""` | Image digest (`sha256:...`). Wins over `image.tag`; the release sets it in the packaged chart. |
+| image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
+| image.repository | string | `"ghcr.io/janwelker/agent-mooring"` | Agent image. |
+| image.tag | string | `""` | Image tag; empty uses the chart's `appVersion`. Ignored when `image.digest` is set. |
+| ingress.domain | string | `""` | Required in `gateway` mode. The SSH host is `<session>.<domain>`. |
+| ingress.gateway.name | string | `""` | Required in `gateway` mode. Gateway the TLSRoute attaches to. |
+| ingress.gateway.namespace | string | `""` | Gateway namespace; empty uses the release namespace. |
+| ingress.gateway.sectionName | string | `""` | Gateway listener; empty attaches to every matching listener. |
+| ingress.loadBalancer.annotations | object | `{}` | Service annotations in `loadBalancer` mode. |
+| ingress.mode | string | `"none"` | How SSH is reached: `gateway` (TLS passthrough on a Gateway API TLSRoute, terminated by the `tls` sidecar), `loadBalancer` (a Service of type LoadBalancer) or `none` (`kubectl port-forward`). |
+| modules.argocd.backend.namespace | string | `""` | Cilium only: namespace of the Argo CD server pods, for a server behind a Cilium Gateway in this cluster. Empty omits the rule. |
+| modules.argocd.backend.podLabels | object | `{}` | Cilium only: labels of the Argo CD server pods. |
+| modules.argocd.enabled | bool | `false` | Integration: the `argocd` CLI with a token. |
+| modules.argocd.secret.key | string | `"token"` | With `existingSecret`: the key in the Secret. With `externalSecrets`: the property of the remote key. |
+| modules.argocd.secret.name | string | `""` | With `existingSecret`: the Secret holding the token; empty uses `mooring-<session>-argocd`. |
+| modules.argocd.secret.remoteKey | string | `""` | Required with `externalSecrets`: the remote key. |
+| modules.argocd.server | string | `""` | Required when enabled. Argo CD server host, reached on port 443 with gRPC-Web. |
+| modules.claude-code.claudeMd | string | `""` | Written to `~/.claude/CLAUDE.md` on every start. Empty leaves that file alone. |
+| modules.claude-code.enabled | bool | `false` | Harness: Claude Code, downloaded and verified by the `fetch` init container, run in tmux session `main` with Remote Control. |
+| modules.claude-code.settings | object | `{}` | Merged over the chart's default managed settings (`/etc/claude-code/managed-settings.json`). |
+| modules.claude-code.signingKeyFingerprint | string | `"31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"` | Fingerprint of Anthropic's Claude Code release signing key; the release manifest's signature must come from it. |
+| modules.claude-code.version | string | `"2.1.289"` | Claude Code version to fetch; the default is the version CI tested, bumped by Renovate. |
+| modules.egm.enabled | bool | `false` | Plugin: the Elephant-Goldfish Model (https://egm.dev) for Claude Code, from the image. Requires `claude-code`. |
+| modules.github.enabled | bool | `false` | Integration: GitHub token for `gh` and git over HTTPS, and the git identity of the token's user. |
+| modules.github.secret.key | string | `"token"` | With `existingSecret`: the key in the Secret. With `externalSecrets`: the property of the remote key. |
+| modules.github.secret.name | string | `""` | With `existingSecret`: the Secret holding the token; empty uses `mooring-<session>-github`. |
+| modules.github.secret.remoteKey | string | `""` | Required with `externalSecrets`: the remote key. |
+| modules.mcp.enabled | bool | `false` | Integration: user-scope MCP servers for Claude Code. Requires `claude-code`. |
+| modules.mcp.servers | object | `{}` | MCP servers, merged into `~/.claude.json` on start; a server removed here is removed there, servers added by hand are kept. |
+| modules.openappa.enabled | bool | `false` | Plugin: OpenAPPA guardrails for Claude Code, from the image. Requires `claude-code`. |
+| modules.openappa.policy | string | `""` | Root OpenAPPA policy (`appa.toml`), installed over `~/.config/appa/appa.toml` when it loads. Empty leaves the policy on the PVC alone. |
+| modules.repos.enabled | bool | `false` | Integration: GitHub repositories cloned once into the home volume; never pulled or reset. Requires `github`. |
+| modules.repos.list | list | `[]` | Repositories as `{repo, path}`: `repo` is `owner/name`, `path` defaults to `~/<name>`. |
+| modules.rex.enabled | bool | `false` | Runtime: run the harness session in a Rex server (superlogical.com) instead of tmux, downloaded and verified by the `fetch` init container. |
+| modules.skills.enabled | bool | `false` | Integration: a shared skills repository, cloned and fast-forwarded. Requires `github`. |
+| modules.skills.path | string | `"~/.claude/skills"` | Where the clone lives. |
+| modules.skills.ref | string | `"main"` | Branch to check out. |
+| modules.skills.repo | string | `""` | Required when enabled. Skills repository, `owner/name`. |
+| networkPolicy.type | string | `"kubernetes"` | `cilium` (a CiliumNetworkPolicy with host names), `kubernetes` (a plain NetworkPolicy, ports only) or `none`. |
+| nodeSelector | object | `{}` | Pod node selector. |
+| persistence.existingClaim | string | `""` | Use this PVC instead of creating `mooring-<session>`. |
+| persistence.size | string | `"20Gi"` | Size of the home volume. |
+| persistence.storageClass | string | `""` | StorageClass; empty uses the cluster default. |
+| podAnnotations | object | `{}` | Extra pod annotations. |
+| podLabels | object | `{}` | Extra pod labels. |
+| rbac.access | string | `"none"` | Kubernetes access of the agent in the release namespace: `none` (no token mounted), `read` or `write`. Never Secrets, never cluster-wide. |
+| rbac.create | bool | `true` | Create the ServiceAccount `mooring-<session>` and, for `read` and `write`, a Role and RoleBinding. With `false`, create a ServiceAccount of that name yourself. |
+| resources.agent | object | `{"limits":{"memory":"8Gi"},"requests":{"cpu":"500m","memory":"2Gi"}}` | Resources of the `agent` container. |
+| resources.background | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Resources of the `background` sidecar. |
+| resources.fetch | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Resources of the `fetch` init container. |
+| resources.tls | object | `{"limits":{"memory":"128Mi"},"requests":{"cpu":"10m","memory":"16Mi"}}` | Resources of the `tls` sidecar. |
+| secrets.externalSecrets.store | object | `{"kind":"ClusterSecretStore","name":""}` | Required with `externalSecrets`. The SecretStore or ClusterSecretStore. |
+| secrets.source | string | `"existingSecret"` | Where module Secrets come from: `existingSecret` (Secrets you create) or `externalSecrets` (one ExternalSecret per module that needs a Secret). |
+| session | string | `""` | Required. Session name, a DNS label of at most 50 characters. Resources are named `mooring-<session>`; in `gateway` mode the SSH host is `<session>.<ingress.domain>`. |
+| ssh.authorizedKeys | list | `[]` | Required. Public key lines for user `agent`, at least one. |
+| tls.certManager.issuerRef | object | `{"kind":"ClusterIssuer","name":""}` | Required with `certManager`. Issuer of the per-session certificate. |
+| tls.existingSecret | string | `""` | Required with `existingSecret`. A `kubernetes.io/tls` Secret in the release namespace, for example one wildcard shared by every session. |
+| tls.image.digest | string | `""` | Image digest; wins over the tag. The release sets it. |
+| tls.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
+| tls.image.repository | string | `"ghcr.io/janwelker/agent-mooring-tls-proxy"` | tls-proxy image, a distroless build of `cmd/tls-proxy`. |
+| tls.image.tag | string | `""` | Image tag; empty uses the chart's `appVersion`. |
+| tls.source | string | `"certManager"` | Where the `tls` sidecar's certificate comes from in `gateway` mode: `certManager` (a per-session Certificate) or `existingSecret`. |
+| tolerations | list | `[]` | Pod tolerations. |

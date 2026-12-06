@@ -1,0 +1,13 @@
+{{- /* Integration: repositories cloned once by background.sh. */ -}}
+kind: integration
+requires: [github]
+background: true
+{{- $lines := list }}
+{{- range .Module.list }}
+{{- $lines = append $lines (ternary (printf "%s@%s" .repo .path) .repo (not (empty .path))) }}
+{{- end }}
+env:
+  # One owner/name or owner/name@path per line.
+  MOORING_REPOS: {{ join "\n" $lines | quote }}
+egress:
+  {{- include "mooring.githubEgress" . | nindent 2 }}
