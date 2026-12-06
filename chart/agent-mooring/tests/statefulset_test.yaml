@@ -44,6 +44,8 @@ tests:
     template: statefulset.yaml
     set:
       modules.claude-code.enabled: true
+      # Set here, so a Renovate bump of the chart default does not fail the test.
+      modules.claude-code.version: "9.9.9"
       modules.github.enabled: true
       extraEnv: [{name: EXTRA, value: "1"}]
     asserts:
@@ -57,7 +59,7 @@ tests:
             - {name: MOORING_FETCH_MIRROR, value: ""}
             - {name: MOORING_KUBERNETES_ACCESS, value: none}
             - {name: MOORING_CLAUDE_CODE_FINGERPRINT, value: 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE}
-            - {name: MOORING_CLAUDE_CODE_VERSION, value: "2.1.289"}
+            - {name: MOORING_CLAUDE_CODE_VERSION, value: "9.9.9"}
             - {name: EXTRA, value: "1"}
       - equal: {path: "spec.template.spec.initContainers[1].env", value: *env}
       - equal: {path: "spec.template.spec.containers[0].env", value: *env}

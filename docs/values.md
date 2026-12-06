@@ -39,7 +39,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.claude-code.enabled | bool | `false` | Harness: Claude Code, downloaded and verified by the `fetch` init container, run in tmux session `main` with Remote Control. |
 | modules.claude-code.settings | object | `{}` | Merged over the chart's default managed settings (`/etc/claude-code/managed-settings.json`). |
 | modules.claude-code.signingKeyFingerprint | string | `"31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"` | Fingerprint of Anthropic's Claude Code release signing key; the release manifest's signature must come from it. |
-| modules.claude-code.version | string | `"2.1.289"` | Claude Code version to fetch; the default is the version CI tested, bumped by Renovate. |
+| modules.claude-code.version | string | `"2.1.337"` | Claude Code version to fetch; the default is the version CI tested, bumped by Renovate. |
 | modules.egm.enabled | bool | `false` | Plugin: the Elephant-Goldfish Model (https://egm.dev) for Claude Code, from the image. Requires `claude-code`. |
 | modules.github.enabled | bool | `false` | Integration: GitHub token for `gh` and git over HTTPS, and the git identity of the token's user. |
 | modules.github.secret.key | string | `"token"` | With `existingSecret`: the key in the Secret. With `externalSecrets`: the property of the remote key. |
