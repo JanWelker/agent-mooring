@@ -7,7 +7,7 @@ requires: [claude-code]
 # The appa CLI; install.sh installs it to /usr/local/bin/appa and builds the
 # Claude Code bundle of the same release.
 # renovate: datasource=github-releases depName=archestra-ai/OpenAPPA
-version: 0.48.0
+version: 0.49.0
 url: https://github.com/archestra-ai/OpenAPPA/releases/download/v{version}/appa-{arch}-unknown-linux-gnu.tar.gz
 arch: {amd64: x86_64, arm64: aarch64}
 verify:
