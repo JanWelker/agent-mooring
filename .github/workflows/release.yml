@@ -40,7 +40,7 @@ env:
   CERT_IDENTITY_REGEXP: ^https://github.com/JanWelker/agent-mooring/.github/workflows/release.yml@refs/heads/main$
   CERT_OIDC_ISSUER: https://token.actions.githubusercontent.com
   # renovate: datasource=github-releases depName=helm/helm
-  HELM_VERSION: v4.3.2
+  HELM_VERSION: v4.3.3
   # renovate: datasource=github-releases depName=sigstore/cosign
   COSIGN_VERSION: v3.1.6
   # renovate: datasource=github-releases depName=aquasecurity/trivy

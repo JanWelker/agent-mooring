@@ -1,5 +1,5 @@
 # renovate: datasource=github-releases depName=helm/helm
-version: 4.3.2
+version: 4.3.3
 url: https://get.helm.sh/helm-v{version}-linux-{arch}.tar.gz
 arch: {amd64: amd64, arm64: arm64}
 verify:
