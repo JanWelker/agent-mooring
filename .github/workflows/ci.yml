@@ -25,7 +25,7 @@ env:
   # renovate: datasource=github-releases depName=mvdan/sh
   SHFMT_VERSION: v3.15.0
   # renovate: datasource=github-releases depName=hadolint/hadolint
-  HADOLINT_VERSION: v2.15.1
+  HADOLINT_VERSION: v2.16.1
   # renovate: datasource=npm depName=@mermaid-js/mermaid-cli
   MERMAID_CLI_VERSION: 12.2.0
   # The commit of the bats-core release v1.14.0, installed with its install.sh.
