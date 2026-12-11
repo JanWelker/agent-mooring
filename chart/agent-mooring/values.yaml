@@ -137,6 +137,10 @@ persistence:
   # -- Use this PVC instead of creating `mooring-<session>`.
   existingClaim: ""
 
+tmp:
+  # -- Size limit of the `/tmp` emptyDir. A pod that writes more is evicted.
+  sizeLimit: 8Gi
+
 resources:
   # -- Resources of the `agent` container.
   agent:

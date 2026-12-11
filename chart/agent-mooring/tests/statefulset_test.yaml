@@ -113,6 +113,12 @@ tests:
       - equal: {path: "spec.template.spec.containers[0].readinessProbe.exec.command", value: [/bin/bash, -c, "</dev/tcp/127.0.0.1/2223"]}
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSHD_LISTEN, value: "127.0.0.1:2223"}}
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSH_DOMAIN, value: test.ssh.example.com}}
+  - it: sets the /tmp emptyDir limit from tmp.sizeLimit
+    template: statefulset.yaml
+    set:
+      tmp.sizeLimit: 16Gi
+    asserts:
+      - contains: {path: spec.template.spec.volumes, content: {name: tmp, emptyDir: {sizeLimit: 16Gi}}}
   - it: keeps the 0.x pod settings
     template: statefulset.yaml
     asserts:

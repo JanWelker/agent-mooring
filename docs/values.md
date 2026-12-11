@@ -88,4 +88,5 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | tls.image.repository | string | `"ghcr.io/janwelker/agent-mooring-tls-proxy"` | tls-proxy image, a distroless build of `cmd/tls-proxy`. |
 | tls.image.tag | string | `""` | Image tag; empty uses the chart's `appVersion`. |
 | tls.source | string | `"certManager"` | Where the `tls` sidecar's certificate comes from in `gateway` mode: `certManager` (a per-session Certificate) or `existingSecret`. |
+| tmp.sizeLimit | string | `"8Gi"` | Size limit of the `/tmp` emptyDir. A pod that writes more is evicted. |
 | tolerations | list | `[]` | Pod tolerations. |
