@@ -60,7 +60,7 @@ flowchart LR
 | Mount | Source | Holds |
 | --- | --- | --- |
 | `/home/agent` | PVC | Everything that must survive a restart. See [Where state lives](#where-state-lives) |
-| `/tmp` | emptyDir, 4Gi | Per-start files: the env file, the sshd config, the status files |
+| `/tmp` | emptyDir, 8Gi | Per-start files: the env file, the sshd config, the status files |
 | `/run/mooring` | emptyDir, 64Mi | Runtime links, such as the Claude Code plugin directory |
 | `/etc/mooring` | ConfigMap, read-only | `ssh/authorized_keys` and the files each module declares |
 | `/etc/claude-code` | ConfigMap, read-only | Claude Code's managed settings, when a module contributes any |

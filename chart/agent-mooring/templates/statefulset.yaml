@@ -171,7 +171,7 @@ spec:
             claimName: {{ include "mooring.claimName" . }}
         - name: tmp
           emptyDir:
-            sizeLimit: 4Gi
+            sizeLimit: 8Gi
         # Runtime links, such as the Claude Code plugin directory.
         - name: run
           emptyDir:

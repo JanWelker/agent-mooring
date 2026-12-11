@@ -126,7 +126,7 @@ tests:
           value: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, capabilities: {drop: [ALL]}}
       - exists: {path: "spec.template.metadata.annotations[\"checksum/config\"]"}
       - equal: {path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command", value: [/usr/local/bin/mooring-session, --stop]}
-      - contains: {path: spec.template.spec.volumes, content: {name: tmp, emptyDir: {sizeLimit: 4Gi}}}
+      - contains: {path: spec.template.spec.volumes, content: {name: tmp, emptyDir: {sizeLimit: 8Gi}}}
       - contains: {path: spec.template.spec.volumes, content: {name: home, persistentVolumeClaim: {claimName: mooring-test}}}
   - it: image digest wins over the tag; the tag defaults to appVersion
     template: statefulset.yaml
