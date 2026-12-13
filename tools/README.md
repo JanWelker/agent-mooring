@@ -10,20 +10,21 @@ scripts. The development tools `shfmt`, `bats`, `make`, `actionlint`,
 ## Installed tools
 
 <!-- tools:begin -->
-| Tool | Version | Verify | Install path |
+| Tool | Pin | Verify | Install path |
 | --- | --- | --- | --- |
-| `argocd` | 3.6.4 | checksums-txt | `/usr/local/libexec/argocd` |
-| `bao` | 2.7.3 | checksums-txt | `/usr/local/bin/bao` |
-| `cilium` | 0.20.3 | sha256-file | `/usr/local/bin/cilium` |
-| `git-cliff` | 2.14.2 | sha512-file | `/usr/local/bin/git-cliff` |
-| `hadolint` | 2.15.1 | checksums-txt | `/usr/local/bin/hadolint` |
-| `helm` | 4.3.2 | sha256-file | `/usr/local/bin/helm` |
-| `kubeconform` | 0.8.0 | checksums-txt | `/usr/local/bin/kubeconform` |
-| `kubectl` | 1.37.3 | sha256-file | `/usr/local/bin/kubectl` |
+| `argocd` | [`argocd.yaml`](argocd.yaml) | checksums-txt | `/usr/local/libexec/argocd` |
+| `bao` | [`bao.yaml`](bao.yaml) | checksums-txt | `/usr/local/bin/bao` |
+| `cilium` | [`cilium.yaml`](cilium.yaml) | sha256-file | `/usr/local/bin/cilium` |
+| `git-cliff` | [`git-cliff.yaml`](git-cliff.yaml) | sha512-file | `/usr/local/bin/git-cliff` |
+| `hadolint` | [`hadolint.yaml`](hadolint.yaml) | checksums-txt | `/usr/local/bin/hadolint` |
+| `helm` | [`helm.yaml`](helm.yaml) | sha256-file | `/usr/local/bin/helm` |
+| `kubeconform` | [`kubeconform.yaml`](kubeconform.yaml) | checksums-txt | `/usr/local/bin/kubeconform` |
+| `kubectl` | [`kubectl.yaml`](kubectl.yaml) | sha256-file | `/usr/local/bin/kubectl` |
 <!-- tools:end -->
 
 The table is generated from `tools/*.yaml` by `scripts/check-modules.sh --docs`.
-Do not edit it by hand.
+Do not edit it by hand. It holds no versions, so a version bump does not
+change it: the pinned version is in each tool's file.
 
 ## Add a tool
 
