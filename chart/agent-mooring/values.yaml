@@ -190,6 +190,7 @@ fetch:
 
 # modules.claude-code.version -- Claude Code version to fetch; the default is
 # the version CI tested, bumped by Renovate.
+# @default -- the version pinned in `values.yaml`
 
 modules:
   claude-code:

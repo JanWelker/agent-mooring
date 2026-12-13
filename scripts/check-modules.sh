@@ -286,14 +286,15 @@ replace_table() {
 
 docs() {
   local table f name kind req
-  table="| Tool | Version | Verify | Install path |
+  # No version column: a version bump by Renovate must not leave the table stale.
+  table="| Tool | Pin | Verify | Install path |
 | --- | --- | --- | --- |"
   for f in "$ROOT"/tools/*.yaml; do
     [ -e "$f" ] || continue
     name="${f##*/}"
     name="${name%.yaml}"
     table+="
-| \`$name\` | $(yget "$f" .version) | $(yget "$f" .verify.method) | \`$(yq -r ".install // \"/usr/local/bin/$name\"" "$f")\` |"
+| \`$name\` | [\`$name.yaml\`]($name.yaml) | $(yget "$f" .verify.method) | \`$(yq -r ".install // \"/usr/local/bin/$name\"" "$f")\` |"
   done
   if [ -f "$ROOT/tools/README.md" ]; then
     replace_table "$ROOT/tools/README.md" '<!-- tools:begin -->' '<!-- tools:end -->' "$table"

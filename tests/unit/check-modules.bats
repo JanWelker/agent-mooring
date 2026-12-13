@@ -279,7 +279,7 @@ finding() {
   printf 'requires: [base]\n' >>"$ROOT/modules/plug/module.yaml"
   run "$chk" --docs
   [ "$status" -eq 0 ]
-  grep -qxF '| `foo` | 1.2.3 | sha256-file | `/usr/local/bin/foo` |' "$ROOT/tools/README.md"
+  grep -qxF '| `foo` | [`foo.yaml`](foo.yaml) | sha256-file | `/usr/local/bin/foo` |' "$ROOT/tools/README.md"
   grep -qx 'intro' "$ROOT/tools/README.md"
   grep -qx 'outro' "$ROOT/docs/modules.md"
   ! grep -q stale "$ROOT/tools/README.md" "$ROOT/docs/modules.md" || false
