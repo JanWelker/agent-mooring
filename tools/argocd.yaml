@@ -1,5 +1,5 @@
 # renovate: datasource=github-releases depName=argoproj/argo-cd
-version: 3.6.4
+version: 3.6.6
 url: https://github.com/argoproj/argo-cd/releases/download/v{version}/argocd-linux-{arch}
 arch: {amd64: amd64, arm64: arm64}
 verify:
