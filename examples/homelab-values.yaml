@@ -103,3 +103,17 @@ modules:
 # The MCP server above.
 extraEgress:
   - host: mcp.context7.com
+
+# Workers: more pods of this session that sleep until a connection names
+# them, at magni.<ingress.domain> and modi.<ingress.domain>. The certificate
+# gets both hosts. See docs/workers.md.
+#
+# workers:
+#   names: [magni, modi]
+#   idleTimeout: 1800
+#   ssh:
+#     # Lets the session's own pod run `ssh magni <command>`. The private
+#     # half is in the store under this key, as `id_ed25519`.
+#     publicKey: ssh-ed25519 AAAA... mooring-homelab-workers
+#     secret:
+#       remoteKey: mooring-homelab/workers

@@ -268,6 +268,42 @@
         "existingClaim": { "type": "string" }
       }
     },
+    "workers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "names": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z]([-a-z0-9]*[a-z0-9])?$", "maxLength": 20 }
+        },
+        "idleTimeout": { "type": "integer", "anyOf": [{ "const": 0 }, { "minimum": 300 }] },
+        "wakeTimeout": { "type": "integer", "minimum": 30 },
+        "persistence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "size": { "type": "string", "pattern": "^$|^[0-9]+(Ki|Mi|Gi|Ti)$" },
+            "storageClass": { "type": "string" }
+          }
+        },
+        "ssh": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "publicKey": { "type": "string", "pattern": "^$|^(ssh|ecdsa|sk)-[^\\n]+$" },
+            "secret": { "$ref": "#/definitions/secret" }
+          }
+        },
+        "activator": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "resources": { "$ref": "#/definitions/resources" }
+          }
+        }
+      }
+    },
     "resources": {
       "type": "object",
       "additionalProperties": false,

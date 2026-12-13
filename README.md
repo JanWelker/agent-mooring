@@ -96,6 +96,9 @@ in the Claude apps as `mooring-demo` through Remote Control.
 If the download fails, the pod stays in `Init`. `kubectl logs
 mooring-demo-0 -c fetch` names the module, the URL and the reason.
 
+To spread parallel work over more nodes, add workers: pods of the same session
+that sleep until you connect to them. See [Workers](docs/workers.md).
+
 The other modules turn on the same way: `egm`, `openappa`, `mcp`, `skills`,
 `repos`, `github`, `argocd` and `rex`. The [modules page](docs/modules.md)
 lists them, and the [values reference](docs/values.md) lists every key.
@@ -105,8 +108,9 @@ lists them, and the [values reference](docs/values.md) lists every key.
 | Page | What it covers |
 | --- | --- |
 | [Documentation index](docs/index.md) | Where to start |
-| [Architecture](docs/architecture.md) | Pod, start-up phases, image |
+| [Architecture](docs/architecture.md) | Pod, start-up phases, workers, image |
 | [Modules](docs/modules.md) | What each module does, how to write one |
+| [Workers](docs/workers.md) | Extra pods that sleep until used, to spread parallel work over nodes |
 | [Operations](docs/operations.md) | Status, logs, upgrades, backups, mirrors, moving from 0.x |
 | [Security](docs/security.md) | Threat model, and what each control does and does not do |
 | [Values](docs/values.md) | Every chart value, generated |

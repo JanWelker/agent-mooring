@@ -1,0 +1,49 @@
+#!/bin/bash
+# Says whether the harness is working, for mooring-keepalive: on a worker, a
+# working harness keeps the pod from being stopped as idle. The harness module
+# calls it from its hooks (claude-code: Claude Code's hooks, which pass a JSON
+# object with session_id on stdin).
+#
+#   mooring-busy start    work began or goes on: a prompt, a tool call
+#   mooring-busy stop     the turn ended, or the harness waits for the user
+#   mooring-busy check    exit 0 when a harness is working, else 1
+#
+# One marker per harness session in $MOORING_RUN_DIR/busy, an emptyDir, so a
+# pod start begins with none. A marker nobody refreshed for
+# $MOORING_BUSY_STALE seconds (default 3600) no longer counts: a harness that
+# was killed never says stop. start and stop print nothing and always exit 0,
+# so a hook never fails the harness.
+set -uo pipefail
+
+dir="${MOORING_RUN_DIR:-/tmp/mooring}/busy"
+stale="${MOORING_BUSY_STALE:-3600}"
+
+case "${1:-}" in
+  start | stop)
+    id=""
+    if [ ! -t 0 ]; then
+      id="$(timeout 2 jq -r '.session_id // empty' 2>/dev/null || true)"
+    fi
+    id="${id//[^A-Za-z0-9_-]/}"
+    id="${id:-default}"
+    if [ "$1" = start ]; then
+      mkdir -p "$dir" 2>/dev/null && touch "$dir/$id" 2>/dev/null
+    else
+      rm -f "$dir/$id" 2>/dev/null
+    fi
+    exit 0
+    ;;
+  check)
+    now="$(date +%s)"
+    for f in "$dir"/*; do
+      [ -f "$f" ] || continue
+      at="$(stat -c %Y "$f" 2>/dev/null || echo 0)"
+      [ $((now - at)) -ge "$stale" ] || exit 0
+    done
+    exit 1
+    ;;
+  *)
+    echo "usage: mooring-busy start|stop|check" >&2
+    exit 2
+    ;;
+esac

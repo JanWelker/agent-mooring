@@ -1,0 +1,44 @@
+#!/bin/bash
+# On a worker, started by mooring-entrypoint: while the harness is working
+# (mooring-busy check), tells the activator every $MOORING_KEEPALIVE_INTERVAL
+# seconds (default 60) that the worker is in use, with
+# POST http://$MOORING_ACTIVATOR:8080/hold/$MOORING_WORKER. The activator
+# stops a worker only after workers.idleTimeout without a connection and
+# without such a call. A failed call is tried again at the next turn.
+#
+#   mooring-keepalive          loop until the pod stops
+#   mooring-keepalive --once   one turn (for tests): exit 0 when the worker
+#                              is idle or the call went through, else 1
+set -euo pipefail
+
+export MOORING_PHASE=keepalive MOORING_MODULE=""
+# shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
+. "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+
+: "${MOORING_KEEPALIVE_INTERVAL:=60}"
+[ -n "${MOORING_WORKER:-}" ] || fail "MOORING_WORKER is not set; only a worker keeps itself awake"
+[ -n "${MOORING_ACTIVATOR:-}" ] || fail "MOORING_ACTIVATOR is not set"
+url="http://$MOORING_ACTIVATOR:8080/hold/$MOORING_WORKER"
+
+turn() {
+  mooring-busy check || return 0
+  curl -fsS -m 10 -o /dev/null -X POST "$url"
+}
+
+if [ "${1:-}" = --once ]; then
+  turn || exit 1
+  exit 0
+fi
+[ "$#" -eq 0 ] || fail "usage: mooring-keepalive [--once]"
+
+failed=false
+while true; do
+  if turn 2>/dev/null; then
+    failed=false
+  elif [ "$failed" = false ]; then
+    # Once per outage, not once a minute.
+    warn "the activator did not take the hold at $url"
+    failed=true
+  fi
+  sleep "$MOORING_KEEPALIVE_INTERVAL"
+done

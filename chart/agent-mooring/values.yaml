@@ -167,6 +167,51 @@ resources:
     limits:
       memory: 128Mi
 
+workers:
+  # -- Workers: more pods of this session, to spread parallel work over more
+  # than one node. Each name is a DNS label and makes a StatefulSet
+  # `mooring-<session>-<name>` with its own home volume, the session's
+  # modules, tokens and `ssh.authorizedKeys`, reached at
+  # `<name>.<ingress.domain>`. A worker sleeps at zero replicas; the activator
+  # starts it when a connection for its host arrives and stops it again after
+  # `idleTimeout`. Needs `ingress.mode: gateway`. With `tls.source:
+  # existingSecret` the certificate must cover every worker host.
+  names: []
+  # -- Seconds a worker stays up with no open connection and no activity of
+  # its harness; `0` never stops a worker. Stopping a worker ends what runs
+  # on it; the home volume stays.
+  idleTimeout: 1800
+  # -- Seconds a connection waits for a sleeping worker to start.
+  wakeTimeout: 300
+  persistence:
+    # -- Size of each worker's home volume; empty uses `persistence.size`.
+    size: ""
+    # -- StorageClass of the workers' volumes; empty uses `persistence.storageClass`.
+    storageClass: ""
+  ssh:
+    # -- Optional. Public key line of the key the session's own pod logs in to
+    # its workers with, for `ssh <name>` and `rex -S <name> run` from inside
+    # the session. Authorized on the workers only. Empty: the session's pod
+    # cannot reach its workers.
+    publicKey: ""
+    secret:
+      # -- With `existingSecret`: the Secret holding the private key of
+      # `publicKey`; empty uses `mooring-<session>-workers`.
+      name: ""
+      # -- With `existingSecret`: the key in the Secret. With
+      # `externalSecrets`: the property of the remote key.
+      key: id_ed25519
+      # -- Required with `externalSecrets` and a `publicKey`: the remote key.
+      remoteKey: ""
+  activator:
+    # -- Resources of the activator, one small pod per session with workers.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 128Mi
+
 # -- Pod node selector.
 nodeSelector: {}
 # -- Pod tolerations.

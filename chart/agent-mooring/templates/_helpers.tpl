@@ -22,6 +22,84 @@ app.kubernetes.io/name: agent-mooring
 app.kubernetes.io/instance: {{ include "mooring.fullname" . }}
 {{- end -}}
 
+{{/*
+Labels of what belongs to the session besides its own pod: a worker or the
+activator. Take (dict "root" $ "instance" <name> "component" <kind>). The
+session's own pod keeps the labels above, which its selector cannot change.
+*/}}
+{{- define "mooring.componentSelectorLabels" -}}
+app.kubernetes.io/name: agent-mooring
+app.kubernetes.io/instance: {{ .instance }}
+{{- end -}}
+
+{{- define "mooring.componentLabels" -}}
+{{ include "mooring.componentSelectorLabels" . }}
+app.kubernetes.io/component: {{ .component }}
+app.kubernetes.io/part-of: {{ include "mooring.fullname" .root }}
+app.kubernetes.io/version: {{ .root.Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .root.Release.Service }}
+helm.sh/chart: {{ .root.Chart.Name }}-{{ .root.Chart.Version | replace "+" "_" }}
+{{- end -}}
+
+{{/* Selects every worker pod of the session. */}}
+{{- define "mooring.workerPodLabels" -}}
+app.kubernetes.io/name: agent-mooring
+app.kubernetes.io/component: worker
+app.kubernetes.io/part-of: {{ include "mooring.fullname" . }}
+{{- end -}}
+
+{{/*
+mooring.workers: the workers as a JSON list of {name, fullname, host}; empty
+without workers.names. A worker is mooring-<session>-<name>, reached at
+<name>.<ingress.domain>. The render fails outside gateway mode, because a
+sleeping worker is woken by the server name of a TLS connection, and on a
+name that is taken.
+*/}}
+{{- define "mooring.workers" -}}
+{{- $root := . -}}
+{{- $names := .Values.workers.names | default list -}}
+{{- $out := list -}}
+{{- if $names -}}
+{{- if ne .Values.ingress.mode "gateway" -}}
+{{- fail "workers.names needs ingress.mode: gateway; a worker is woken by the server name of its TLS connection" -}}
+{{- end -}}
+{{- if ne (len (uniq $names)) (len $names) -}}
+{{- fail "workers.names lists a name twice" -}}
+{{- end -}}
+{{- range $n := $names -}}
+{{- if or (eq $n $root.Values.session) (eq $n "activator") -}}
+{{- fail (printf "workers.names: %q is taken; a worker may not be named like the session or \"activator\"" $n) -}}
+{{- end -}}
+{{- if gt (len (printf "%s-%s" (include "mooring.fullname" $root) $n)) 52 -}}
+{{- fail (printf "workers.names: mooring-%s-%s is longer than 52 characters, the limit of a StatefulSet name" $root.Values.session $n) -}}
+{{- end -}}
+{{- $out = append $out (dict "name" $n "fullname" (printf "%s-%s" (include "mooring.fullname" $root) $n) "host" (printf "%s.%s" $n $root.Values.ingress.domain)) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- define "mooring.activatorName" -}}
+{{- printf "%s-activator" (include "mooring.fullname" .) -}}
+{{- end -}}
+
+{{/*
+mooring.workerKeySecret: the Secret with the private key the session logs in
+to its workers with, as a JSON {name, key}. Like a module's Secret: with
+externalSecrets the chart creates mooring-<session>-workers with the key
+`id_ed25519`; with existingSecret it is workers.ssh.secret.name (default
+mooring-<session>-workers) and workers.ssh.secret.key.
+*/}}
+{{- define "mooring.workerKeySecret" -}}
+{{- $default := printf "%s-workers" (include "mooring.fullname" .) -}}
+{{- $s := .Values.workers.ssh.secret -}}
+{{- if eq .Values.secrets.source "externalSecrets" -}}
+{{- dict "name" $default "key" "id_ed25519" | toJson -}}
+{{- else -}}
+{{- dict "name" ($s.name | default $default) "key" ($s.key | default "id_ed25519") | toJson -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "mooring.labels" -}}
 {{ include "mooring.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
@@ -135,7 +213,7 @@ mooring.reservedEnv: JSON list of the env names the chart or the image sets,
 which neither a module fragment nor extraEnv may set.
 */}}
 {{- define "mooring.reservedEnv" -}}
-{{- list "MOORING_SESSION" "MOORING_MODULES" "MOORING_SSHD_LISTEN" "MOORING_SSH_DOMAIN" "MOORING_FETCH_MIRROR" "MOORING_KUBERNETES_ACCESS" "MOORING_TOKEN_DIR" "MOORING_STATE_VERSION" "XDG_RUNTIME_DIR" | toJson -}}
+{{- list "MOORING_SESSION" "MOORING_MODULES" "MOORING_SSHD_LISTEN" "MOORING_SSH_DOMAIN" "MOORING_FETCH_MIRROR" "MOORING_KUBERNETES_ACCESS" "MOORING_TOKEN_DIR" "MOORING_STATE_VERSION" "MOORING_ACTIVATOR" "MOORING_WORKERS" "MOORING_WORKER" "XDG_RUNTIME_DIR" | toJson -}}
 {{- end -}}
 
 {{- define "mooring.mergeFragments" -}}
@@ -220,11 +298,22 @@ mooring.env: the container env of fetch, background and agent (contract C3):
 the chart's variables, the merged module env by name, then extraEnv.
 Kubernetes uses the last entry of a name, so extraEnv may not set a reserved
 name or any MOORING_ name: those are the chart's and the modules', and the
-image reads some of them as test hooks. Takes (list $root $modules).
+image reads some of them as test hooks. Takes (list $root $modules) and,
+for a worker, its name as a third item: a worker is the session
+<session>-<name> at <name>.<ingress.domain>.
 */}}
 {{- define "mooring.env" -}}
 {{- $root := index . 0 -}}
 {{- $m := index . 1 -}}
+{{- $worker := "" -}}
+{{- if gt (len .) 2 -}}
+{{- $worker = index . 2 -}}
+{{- end -}}
+{{- $workers := include "mooring.workers" $root | fromJsonArray -}}
+{{- $hosts := list -}}
+{{- range $w := $workers -}}
+{{- $hosts = append $hosts $w.host -}}
+{{- end -}}
 {{- $reserved := include "mooring.reservedEnv" . | fromJsonArray -}}
 {{- range $e := $root.Values.extraEnv | default list -}}
 {{- if has $e.name $reserved -}}
@@ -235,17 +324,28 @@ image reads some of them as test hooks. Takes (list $root $modules).
 {{- end -}}
 {{- end -}}
 - name: MOORING_SESSION
-  value: {{ $root.Values.session | quote }}
+  value: {{ ternary (printf "%s-%s" $root.Values.session $worker) $root.Values.session (ne $worker "") | quote }}
 - name: MOORING_MODULES
   value: {{ join " " $m.order | quote }}
 - name: MOORING_SSHD_LISTEN
   value: {{ include "mooring.sshdListen" $root | quote }}
 - name: MOORING_SSH_DOMAIN
-  value: {{ include "mooring.sshHost" $root | quote }}
+  value: {{ ternary (printf "%s.%s" $worker $root.Values.ingress.domain) (include "mooring.sshHost" $root) (ne $worker "") | quote }}
 - name: MOORING_FETCH_MIRROR
   value: {{ $root.Values.fetch.mirror | quote }}
 - name: MOORING_KUBERNETES_ACCESS
   value: {{ $root.Values.rbac.access | quote }}
+{{- if $workers }}
+- name: MOORING_ACTIVATOR
+  value: {{ include "mooring.activatorName" $root | quote }}
+{{- if $worker }}
+- name: MOORING_WORKER
+  value: {{ $worker | quote }}
+{{- else }}
+- name: MOORING_WORKERS
+  value: {{ join " " $hosts | quote }}
+{{- end }}
+{{- end }}
 {{- range $k := keys $m.env | sortAlpha }}
 - name: {{ $k }}
   value: {{ index $m.env $k | quote }}
@@ -302,12 +402,13 @@ Takes (list $root $modules).
 
 {{/*
 mooring.files: the ConfigMap items mounted at /etc/mooring: ssh/authorized_keys
-and every module file under <module>/<path>. Takes the merged modules.
+and every module file under <module>/<path>. Takes (list $modules $key),
+$key being the ConfigMap key of the pod's authorized keys.
 */}}
 {{- define "mooring.files" -}}
-- key: ssh.authorized_keys
+- key: {{ index . 1 }}
   path: ssh/authorized_keys
-{{- range $f := .files }}
+{{- range $f := (index . 0).files }}
 - key: {{ include "mooring.fileKey" $f }}
   path: {{ printf "%s/%s" $f.module $f.path }}
   mode: {{ int $f.mode }}

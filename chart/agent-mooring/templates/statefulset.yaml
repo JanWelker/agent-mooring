@@ -1,4 +1,26 @@
+{{- /*
+mooring.statefulset: the StatefulSet of the session, or of one of its workers.
+Takes (dict "root" $ "worker" <name or "">). A worker differs in its name,
+labels, home volume, authorized keys and MOORING_SESSION, and it has no
+`replicas`: the activator owns that field, so a sync never wakes a worker or
+puts it to sleep.
+*/ -}}
+{{- define "mooring.statefulset" -}}
+{{- $worker := .worker }}
+{{- with .root }}
 {{- $name := include "mooring.fullname" . }}
+{{- $labels := include "mooring.labels" . }}
+{{- $selector := include "mooring.selectorLabels" . }}
+{{- $claim := include "mooring.claimName" . }}
+{{- $keys := "ssh.authorized_keys" }}
+{{- if $worker }}
+{{- $name = printf "%s-%s" $name $worker }}
+{{- $labels = include "mooring.componentLabels" (dict "root" . "instance" $name "component" "worker") }}
+{{- $selector = include "mooring.componentSelectorLabels" (dict "root" . "instance" $name) }}
+{{- $claim = $name }}
+{{- $keys = "ssh.worker_authorized_keys" }}
+{{- end }}
+{{- $dispatch := and (not $worker) (include "mooring.workers" . | fromJsonArray) .Values.workers.ssh.publicKey }}
 {{- $m := include "mooring.modules" . | fromJson }}
 {{- $gateway := eq .Values.ingress.mode "gateway" }}
 {{- $settings := include "mooring.settings" $m }}
@@ -9,22 +31,24 @@ kind: StatefulSet
 metadata:
   name: {{ $name }}
   labels:
-    {{- include "mooring.labels" . | nindent 4 }}
+    {{- $labels | nindent 4 }}
 spec:
+  {{- if not $worker }}
   replicas: 1
+  {{- end }}
   serviceName: {{ $name }}
   selector:
     matchLabels:
-      {{- include "mooring.selectorLabels" . | nindent 6 }}
+      {{- $selector | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "mooring.labels" . | nindent 8 }}
+        {{- $labels | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/config: {{ include (print .Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -53,7 +77,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/usr/local/bin/mooring-fetch"]
           env:
-            {{- include "mooring.env" (list . $m) | nindent 12 }}
+            {{- include "mooring.env" (list . $m $worker) | nindent 12 }}
           resources:
             {{- toYaml .Values.resources.fetch | nindent 12 }}
           securityContext:
@@ -105,7 +129,7 @@ spec:
           restartPolicy: Always
           command: ["/usr/local/bin/mooring-background"]
           env:
-            {{- include "mooring.env" (list . $m) | nindent 12 }}
+            {{- include "mooring.env" (list . $m $worker) | nindent 12 }}
           resources:
             {{- toYaml .Values.resources.background | nindent 12 }}
           securityContext:
@@ -127,7 +151,7 @@ spec:
               protocol: TCP
           {{- end }}
           env:
-            {{- include "mooring.env" (list . $m) | nindent 12 }}
+            {{- include "mooring.env" (list . $m $worker) | nindent 12 }}
           # The probes connect from inside the container: in gateway mode sshd
           # listens on loopback only, out of reach of kubelet TCP probes.
           startupProbe:
@@ -165,10 +189,15 @@ spec:
               mountPath: /var/run/secrets/mooring-ssh-host-keys
               readOnly: true
             {{- end }}
+            {{- if $dispatch }}
+            - name: worker-key
+              mountPath: /var/run/secrets/mooring-worker-key
+              readOnly: true
+            {{- end }}
       volumes:
         - name: home
           persistentVolumeClaim:
-            claimName: {{ include "mooring.claimName" . }}
+            claimName: {{ $claim }}
         - name: tmp
           emptyDir:
             sizeLimit: 4Gi
@@ -178,13 +207,13 @@ spec:
             sizeLimit: 64Mi
         - name: config
           configMap:
-            name: {{ $name }}
+            name: {{ include "mooring.fullname" . }}
             items:
-              {{- include "mooring.files" $m | nindent 14 }}
+              {{- include "mooring.files" (list $m $keys) | nindent 14 }}
         {{- if $settings }}
         - name: managed
           configMap:
-            name: {{ $name }}
+            name: {{ include "mooring.fullname" . }}
             items:
               - key: managed-settings.json
                 path: managed-settings.json
@@ -205,6 +234,18 @@ spec:
             # the keys to a 0600 tmpfs path for sshd.
             defaultMode: 288
         {{- end }}
+        {{- if $dispatch }}
+        # The key the session logs in to its workers with (workers.ssh).
+        - name: worker-key
+          secret:
+            secretName: {{ include "mooring.workerKeySecret" . | fromJson | dig "name" "" | quote }}
+            items:
+              - key: {{ include "mooring.workerKeySecret" . | fromJson | dig "key" "" | quote }}
+                path: id_ed25519
+            # 0440: group-readable through fsGroup 1000; the entrypoint copies
+            # the key to a 0600 tmpfs path for ssh.
+            defaultMode: 288
+        {{- end }}
         {{- with include "mooring.secretVolumes" $m }}
         {{- . | trim | nindent 8 }}
         {{- end }}
@@ -220,3 +261,10 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}
+{{- end -}}
+{{ include "mooring.statefulset" (dict "root" . "worker" "") }}
+{{- range $w := include "mooring.workers" . | fromJsonArray }}
+---
+{{ include "mooring.statefulset" (dict "root" $ "worker" $w.name) }}
+{{- end }}

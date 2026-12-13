@@ -13,10 +13,12 @@
 #   4. authorized_keys: sshd reads $MOORING_ETC_DIR/ssh/authorized_keys;
 #      a ~/.ssh/authorized_keys left by an older image is removed
 #   5. the env file $MOORING_RUN_DIR/env
-#   6. the sshd config $MOORING_RUN_DIR/sshd_config
+#   6. the sshd config $MOORING_RUN_DIR/sshd_config, and with workers and
+#      their key the ssh client config $MOORING_RUN_DIR/ssh_config
 #   7. each enabled module's configure.sh, 30 s each
 #   8. the ready marker $MOORING_RUN_DIR/ready
-#   9. mooring-session in the background when a harness is enabled
+#   9. mooring-session in the background when a harness is enabled, and on
+#      a worker mooring-keepalive
 #  10. exec sshd
 # A state version newer than the image's skips steps 7 and 9: sshd starts,
 # nothing on the PVC is touched by the modules.
@@ -170,6 +172,38 @@ Subsystem sftp /usr/lib/ssh/sftp-server
 ForceCommand /usr/local/bin/mooring-shell
 CONF
 
+# The session's own pod reaches its workers ($MOORING_WORKERS, their hosts)
+# as `ssh <name>` and, in Rex, `rex -S <name>`: through the activator, which
+# picks the worker by the TLS server name and wakes it. The key comes from a
+# Secret (workers.ssh) and is copied to a 0600 tmpfs path, because the mount
+# is group-readable (fsGroup) and ssh refuses such a key. TLS is only the
+# envelope the activator routes by; ssh checks the worker's host key, which
+# it accepts at the first connection.
+worker_key_src="${MOORING_WORKER_KEY_SRC:-/var/run/secrets/mooring-worker-key}/id_ed25519"
+rm -f "$MOORING_RUN_DIR/ssh_config"
+if [ -n "${MOORING_WORKERS:-}" ] && [ -n "${MOORING_ACTIVATOR:-}" ] && [ -s "$worker_key_src" ]; then
+  worker_key="${XDG_RUNTIME_DIR:-$MOORING_RUN_DIR}/worker-key"
+  install -m 0600 "$worker_key_src" "$worker_key"
+  {
+    echo "# Written by mooring-entrypoint on every start; do not edit."
+    for worker_host in $MOORING_WORKERS; do
+      cat <<CONF
+Host ${worker_host%%.*} $worker_host
+  HostName $worker_host
+  User agent
+  IdentityFile $worker_key
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+  ProxyCommand openssl s_client -quiet -servername %h -connect $MOORING_ACTIVATOR:2222 2>/dev/null
+CONF
+    done
+  } >"$MOORING_RUN_DIR/ssh_config"
+  chmod 0644 "$MOORING_RUN_DIR/ssh_config"
+  log "ssh config for the workers: $MOORING_WORKERS"
+elif [ -n "${MOORING_WORKERS:-}" ]; then
+  log "no key for the workers at $worker_key_src; this pod cannot reach them"
+fi
+
 # 7. Module configuration, in the order of MOORING_MODULES. A failure is
 # recorded in the module's status file and does not stop the loop.
 if [ "$state_ok" = true ]; then
@@ -194,6 +228,11 @@ fi
 # 9. The harness session; it waits for the repository clones itself.
 if [ "$state_ok" = true ] && harness_module >/dev/null; then
   mooring-session &
+fi
+
+# A worker tells the activator while its harness is working.
+if [ -n "${MOORING_WORKER:-}" ] && [ -n "${MOORING_ACTIVATOR:-}" ]; then
+  mooring-keepalive &
 fi
 
 # 10. sshd in the foreground; its -e log goes to the container log.

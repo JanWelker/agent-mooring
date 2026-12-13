@@ -60,6 +60,10 @@ kubectl logs -n <namespace> mooring-<session>-0 -c tls
 | `background` | Phase 3: clones, the skills update, the git identity. Present when `github`, `repos` or `skills` is on |
 | `tls` | The TLS sidecar's connection and certificate messages. Present in `gateway` mode |
 
+With workers, a worker's pod is `mooring-<session>-<name>-0` and has the same
+containers. The activator's log is `kubectl logs deploy/mooring-<session>-activator`;
+it says when it wakes and stops a worker and why a connection got no answer.
+
 Use `kubectl logs --previous` after a container restart. A finished init
 container keeps its log while the pod exists.
 
@@ -116,6 +120,25 @@ volume's state version, or restore a snapshot made before the newer image ran.
 Do not edit the state file to force a start.
 
 `helm rollback` works while the volume's state version has not changed.
+
+## Workers
+
+[Workers](workers.md) add pods that sleep. What to do with them:
+
+| Task | How |
+| --- | --- |
+| See which workers run | `kubectl get statefulset -l app.kubernetes.io/part-of=mooring-<session>` (`READY 1/1` is awake, `0/0` asleep) |
+| Wake or stop one by hand | `kubectl scale statefulset mooring-<session>-<name> --replicas=1` or `--replicas=0`. A worker you wake by hand is stopped again after `workers.idleTimeout` without a connection or hold |
+| Keep workers up | `workers.idleTimeout: 0` never stops a worker. Removing a name from `workers.names` deletes its StatefulSet and Service and keeps its volume |
+| Find why a connection hangs | `kubectl logs deploy/mooring-<session>-activator`, then the worker's pod events |
+| Change the idle or wake time | Change `workers.idleTimeout` or `workers.wakeTimeout` and upgrade. The activator restarts and counts the idle time again from zero |
+| Rotate the dispatch key | Make a new key pair; set `workers.ssh.publicKey`, replace the Secret (`mooring-<session>-workers`, key `id_ed25519`, or the store entry), upgrade and restart the session's pod |
+| Delete a worker's volume | `kubectl delete pvc mooring-<session>-<name>`. The chart keeps it on `helm uninstall`. The worker then has no login and a new SSH host key |
+
+A Helm upgrade or an Argo CD sync does not change a worker's replicas. The
+StatefulSet has no `replicas` field, so what the activator or you set stays.
+Snapshots of a worker's volume work as for the session's: see
+[Volume snapshots](#volume-snapshots), with the claim `mooring-<session>-<name>`.
 
 ## Volume snapshots
 

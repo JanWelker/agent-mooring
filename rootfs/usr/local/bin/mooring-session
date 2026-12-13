@@ -36,6 +36,21 @@ rex_usable() {
   module_enabled rex && rex version >/dev/null 2>&1
 }
 
+# rex_worker_hosts: with the entrypoint's ssh config for the workers, each
+# worker becomes a Rex host under its name, so `rex -S <name> run ...` works
+# from this pod. Best effort: a host that is there already is left alone.
+rex_worker_hosts() {
+  local have host name
+  [ -s "$MOORING_RUN_DIR/ssh_config" ] || return 0
+  have="$(rex --autostart=false hosts list --json 2>/dev/null | jq -r '.hosts[]?.label // empty' 2>/dev/null || true)"
+  for host in ${MOORING_WORKERS:-}; do
+    name="${host%%.*}"
+    grep -qxF "$name" <<<"$have" && continue
+    rex --autostart=false hosts add "$name" "ssh://agent@$host" >/dev/null 2>&1 ||
+      warn "could not add the worker $name as a Rex host"
+  done
+}
+
 if [ "${1:-}" = --stop ]; then
   if module_enabled rex && command -v rex >/dev/null 2>&1; then
     timeout -k 2 10 rex --autostart=false server stop >/dev/null 2>&1 || true
@@ -116,6 +131,7 @@ if rex_usable; then
     }; then
     # Found by this ID from now on, so the label is free to change.
     rex_session_record
+    rex_worker_hosts
     log "session main runs in Rex ($workdir)"
     exit 0
   fi

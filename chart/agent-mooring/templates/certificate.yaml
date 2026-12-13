@@ -11,6 +11,9 @@ spec:
   secretName: {{ include "mooring.tlsSecretName" . }}
   dnsNames:
     - {{ include "mooring.sshHost" . }}
+    {{- range $w := include "mooring.workers" . | fromJsonArray }}
+    - {{ $w.host }}
+    {{- end }}
   issuerRef:
     group: cert-manager.io
     kind: {{ .Values.tls.certManager.issuerRef.kind }}

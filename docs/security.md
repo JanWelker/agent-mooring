@@ -74,6 +74,7 @@ who share one shell.
 | The agent reaches hosts it should not | Network policy | See [Network policy](#network-policy) |
 | The agent changes the cluster | `rbac.access: none` by default, namespaced Roles only | See [RBAC](#rbac) |
 | A bad image or download | Signed images, pinned tools, verified downloads | See [Supply chain](#supply-chain) |
+| A client wakes a worker, or keeps it awake | The activator wakes a worker for any connection that names its host, and a hold keeps one up. Neither gives a shell | See [Workers](#workers). Anyone who can reach the Gateway can cost you a pod's resources, and no more |
 | A malicious MCP server or plugin | You choose them: `modules.mcp.servers`, and plugins from the image | An MCP server runs with the agent's rights and network. Add its host to `extraEgress` only if you trust it |
 
 ## Deny rules
@@ -327,13 +328,84 @@ system command such as `bash`, `gpg` or `sshd`. Files the programs read
 from the home directory, such as `~/.bashrc` in login shells and panes, are
 not covered by this.
 
+## Workers
+
+With `workers.names`, the session has more pods, and an activator that wakes
+and stops them. [Workers](workers.md) explains how they work. This section
+lists what they change.
+
+**Same trust as the session.** A worker runs the agent with the session's
+module tokens, the session's ServiceAccount (so the same `rbac.access`) and
+the session's `ssh.authorizedKeys`, and it has the same network egress. A
+compromised worker is a compromised session: it can read every token the
+session has. Add a worker only for work you would give the session itself. A
+worker has its own volume, so its Claude Code login and clones are not shared.
+With `rbac.access: write`, the agent can also scale the workers' StatefulSets
+by hand, because it may patch StatefulSets.
+
+**The activator's rights.** The activator has its own ServiceAccount and Role.
+The Role allows `get` and `patch` on `statefulsets/scale`, only for the named
+workers. It cannot read a Secret or a pod, change a StatefulSet's template, or
+touch anything else in the namespace. The pod never automounts a token; the
+chart projects the token, `ca.crt` and `namespace` into the activator
+container, which reads the token on every call. The container has the same
+hardening as every other, and the image is the distroless `tls-proxy` image.
+The activator holds no certificate and no SSH key. It reads the TLS
+ClientHello of a connection and passes the bytes on, so it sees the server
+name and does not decrypt the rest.
+
+**Waking is not authenticated.** The activator wakes a worker for any
+connection with that worker's server name, before anyone has logged in. SSH
+authenticates after that, at the worker. So whoever can reach the Gateway, or
+the activator's Service, can wake a worker and hold a connection open until
+sshd closes it. This costs the worker's resources and nothing more. The
+activator closes a connection with an unknown name or no name, waits at most
+10 seconds for the ClientHello and serves at most `ACTIVATOR_MAX_CONNECTIONS`
+(256) connections at once.
+
+**The hold port is not authenticated.** `POST /hold/<name>` on port 8080 is
+plain HTTP with no key. A hold sets the time of last use of that worker to
+now. It does not wake a sleeping worker, and it does nothing else. Anyone who
+can reach the port can keep a worker awake. The network policy lets only the
+workers' pods, and the kubelet's probes, reach it. With `networkPolicy.type:
+none`, or on a cluster that does not enforce policies, any pod in the cluster
+can.
+
+**The dispatch key.** `workers.ssh.publicKey` is authorized on the workers
+only, never on the session's own pod, and the key is for nothing else. The
+private half is a Secret mounted read-only into the session's `agent`
+container; the entrypoint copies it with mode 0600 to a tmpfs path, because
+`ssh` refuses a group-readable key. The agent can read it, as it can read a
+token. The workers' hosts are reachable through the Gateway, so a stolen key
+works from outside the cluster too. Rotate it by creating a new pair, changing
+the value and the Secret, and restarting the session's pod. A worker has no
+key for the other workers.
+
+**No certificate check on the in-cluster path.** From the session's pod,
+`openssl s_client` does not verify the TLS certificate of the worker, because
+the connection goes to the activator's Service name and TLS is only the
+envelope the activator routes by. `ssh` checks the worker's host key and
+accepts it at the first connection. A first connection that something
+intercepted is trusted from then on. Set `ssh.hostKeys.existingSecret` to
+give the workers fixed host keys, and add them to `~/.ssh/known_hosts` of the
+session if this matters to you.
+
+**Network policy.** With `networkPolicy.type` not `none`, the chart creates a
+policy for the workers and one for the activator:
+
+| Pods | In | Out |
+| --- | --- | --- |
+| Workers | TCP 2222 from the activator only, so nothing else, not even the session's pod, reaches a worker's sshd | What the session's pod may reach, and TCP 8080 to the activator |
+| Activator | TCP 2222: with `cilium`, from the Gateway (`ingress` entity) and from the session's pod when `workers.ssh.publicKey` is set; with `kubernetes`, from any source. TCP 8080 from the workers (and the kubelet's probes) | DNS, the workers on 2222 and the Kubernetes API |
+| Session's pod | As before | Also TCP 2222 to the activator, when `workers.ssh.publicKey` is set |
+
 ## Pod hardening
 
 Every container runs as uid 1000 with a read-only root file system, all
 capabilities dropped, no privilege escalation, `runAsNonRoot` and the
 default seccomp profile. `enableServiceLinks` is off, and the ServiceAccount
 token is mounted only into the `agent` container and only when `rbac.access`
-asks for it. The `fetch` init container mounts the home volume and `/tmp`,
+asks for it. The activator is the one other pod with a token, its own. The `fetch` init container mounts the home volume and `/tmp`,
 no module token. sshd allows only
 `agent`, only with the keys of `ssh.authorizedKeys` (read from the
 read-only ConfigMap mount), only local port forwarding, no agent or X11

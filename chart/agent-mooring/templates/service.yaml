@@ -26,3 +26,22 @@ spec:
       port: 2222
       targetPort: 2222
       protocol: TCP
+{{- range $w := include "mooring.workers" . | fromJsonArray }}
+---
+# Reached through the activator only; the worker's tls sidecar ends TLS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $w.fullname }}
+  labels:
+    {{- include "mooring.componentLabels" (dict "root" $ "instance" $w.fullname "component" "worker") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "mooring.componentSelectorLabels" (dict "root" $ "instance" $w.fullname) | nindent 4 }}
+  ports:
+    - name: ssh
+      port: 2222
+      targetPort: 2222
+      protocol: TCP
+{{- end }}

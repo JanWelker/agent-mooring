@@ -89,3 +89,13 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | tls.image.tag | string | `""` | Image tag; empty uses the chart's `appVersion`. |
 | tls.source | string | `"certManager"` | Where the `tls` sidecar's certificate comes from in `gateway` mode: `certManager` (a per-session Certificate) or `existingSecret`. |
 | tolerations | list | `[]` | Pod tolerations. |
+| workers.activator.resources | object | `{"limits":{"memory":"128Mi"},"requests":{"cpu":"10m","memory":"16Mi"}}` | Resources of the activator, one small pod per session with workers. |
+| workers.idleTimeout | int | `1800` | Seconds a worker stays up with no open connection and no activity of its harness; `0` never stops a worker. Stopping a worker ends what runs on it; the home volume stays. |
+| workers.names | list | `[]` | Workers: more pods of this session, to spread parallel work over more than one node. Each name is a DNS label and makes a StatefulSet `mooring-<session>-<name>` with its own home volume, the session's modules, tokens and `ssh.authorizedKeys`, reached at `<name>.<ingress.domain>`. A worker sleeps at zero replicas; the activator starts it when a connection for its host arrives and stops it again after `idleTimeout`. Needs `ingress.mode: gateway`. With `tls.source: existingSecret` the certificate must cover every worker host. |
+| workers.persistence.size | string | `""` | Size of each worker's home volume; empty uses `persistence.size`. |
+| workers.persistence.storageClass | string | `""` | StorageClass of the workers' volumes; empty uses `persistence.storageClass`. |
+| workers.ssh.publicKey | string | `""` | Optional. Public key line of the key the session's own pod logs in to its workers with, for `ssh <name>` and `rex -S <name> run` from inside the session. Authorized on the workers only. Empty: the session's pod cannot reach its workers. |
+| workers.ssh.secret.key | string | `"id_ed25519"` | With `existingSecret`: the key in the Secret. With `externalSecrets`: the property of the remote key. |
+| workers.ssh.secret.name | string | `""` | With `existingSecret`: the Secret holding the private key of `publicKey`; empty uses `mooring-<session>-workers`. |
+| workers.ssh.secret.remoteKey | string | `""` | Required with `externalSecrets` and a `publicKey`: the remote key. |
+| workers.wakeTimeout | int | `300` | Seconds a connection waits for a sleeping worker to start. |

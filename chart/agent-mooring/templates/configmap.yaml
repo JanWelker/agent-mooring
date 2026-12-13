@@ -11,6 +11,16 @@ data:
     {{- range .Values.ssh.authorizedKeys }}
     {{ . | trim }}
     {{- end }}
+  {{- if include "mooring.workers" . | fromJsonArray }}
+  # The workers also admit the session's own pod (workers.ssh.publicKey).
+  ssh.worker_authorized_keys: |
+    {{- range .Values.ssh.authorizedKeys }}
+    {{ . | trim }}
+    {{- end }}
+    {{- with .Values.workers.ssh.publicKey }}
+    {{ . | trim }}
+    {{- end }}
+  {{- end }}
   {{- if $settings }}
   managed-settings.json: |
     {{- $settings | nindent 4 }}

@@ -19,7 +19,7 @@ RUN sed -i 's/[=~<>].*//' /etc/apk/world \
  && apk add --no-cache \
       actionlint bash bats ca-certificates-bundle coreutils curl gh git gpg gpg-agent \
       helm-docs jq less make nodejs-24 npm \
-      openssh-client openssh-keygen openssh-server openssh-sftp-server procps \
+      openssh-client openssh-keygen openssh-server openssh-sftp-server openssl procps \
       python-3.14 ripgrep rsync shadow shfmt tini tmux tzdata util-linux-misc yq \
  && rm -f /etc/ssh/ssh_host_* \
  && install -d -m 0755 /run/sshd \
