@@ -1,5 +1,5 @@
 # renovate: datasource=github-releases depName=hadolint/hadolint
-version: 2.15.1
+version: 2.16.1
 url: https://github.com/hadolint/hadolint/releases/download/v{version}/hadolint-linux-{arch}
 arch: {amd64: x86_64, arm64: arm64}
 verify:
