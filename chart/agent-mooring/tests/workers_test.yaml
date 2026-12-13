@@ -1,0 +1,593 @@
+suite: workers
+values:
+  - fixtures/workers-values.yaml
+templates:
+  - statefulset.yaml
+  - service.yaml
+  - persistentvolumeclaim.yaml
+  - certificate.yaml
+  - tlsroute.yaml
+  - configmap.yaml
+  - externalsecrets.yaml
+  - networkpolicy.yaml
+  - ciliumnetworkpolicy.yaml
+  - activator.yaml
+tests:
+  - it: without workers there is one StatefulSet and no activator
+    set:
+      workers.names: []
+    asserts:
+      - hasDocuments: {count: 1}
+        template: statefulset.yaml
+      - equal: {path: spec.replicas, value: 1}
+        template: statefulset.yaml
+      - hasDocuments: {count: 0}
+        template: activator.yaml
+      - hasDocuments: {count: 1}
+        template: tlsroute.yaml
+      - hasDocuments: {count: 1}
+        template: service.yaml
+      - notExists: {path: 'data["ssh.worker_authorized_keys"]'}
+        template: configmap.yaml
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: MOORING_ACTIVATOR, value: gw-activator}
+        template: statefulset.yaml
+  - it: renders one StatefulSet per worker and keeps replicas on the session only
+    template: statefulset.yaml
+    asserts:
+      - hasDocuments: {count: 3}
+      - equal: {path: metadata.name, value: mooring-gw}
+        documentIndex: 0
+      - equal: {path: spec.replicas, value: 1}
+        documentIndex: 0
+      - equal: {path: metadata.name, value: mooring-gw-magni}
+        documentIndex: 1
+      - notExists: {path: spec.replicas}
+        documentIndex: 1
+      - equal: {path: metadata.name, value: mooring-gw-modi}
+        documentIndex: 2
+      - notExists: {path: spec.replicas}
+        documentIndex: 2
+      - equal: {path: spec.serviceName, value: mooring-gw-magni}
+        documentIndex: 1
+  - it: a worker has its own labels, selector and home volume
+    template: statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-magni}
+        documentIndex: 1
+      - equal: {path: "spec.template.metadata.labels[\"app.kubernetes.io/component\"]", value: worker}
+        documentIndex: 1
+      - equal: {path: "spec.template.metadata.labels[\"app.kubernetes.io/part-of\"]", value: mooring-gw}
+        documentIndex: 1
+      - equal: {path: "spec.template.metadata.labels[\"app.kubernetes.io/instance\"]", value: mooring-gw-modi}
+        documentIndex: 2
+      - equal: {path: "spec.template.spec.volumes[?(@.name=='home')].persistentVolumeClaim.claimName", value: mooring-gw-magni}
+        documentIndex: 1
+      - notExists: {path: "spec.template.metadata.labels[\"app.kubernetes.io/component\"]"}
+        documentIndex: 0
+  - it: a worker mounts the worker authorized keys, the session the ordinary ones
+    template: statefulset.yaml
+    asserts:
+      - equal:
+          path: "spec.template.spec.volumes[?(@.name=='config')].configMap.items[0]"
+          value: {key: ssh.authorized_keys, path: ssh/authorized_keys}
+        documentIndex: 0
+      - equal:
+          path: "spec.template.spec.volumes[?(@.name=='config')].configMap.items[0]"
+          value: {key: ssh.worker_authorized_keys, path: ssh/authorized_keys}
+        documentIndex: 1
+      - equal: {path: "spec.template.spec.volumes[?(@.name=='config')].configMap.name", value: mooring-gw}
+        documentIndex: 2
+  - it: the session's env lists the worker hosts and the activator
+    template: statefulset.yaml
+    documentIndex: 0
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SESSION, value: gw}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSH_DOMAIN, value: gw.ssh.example.com}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_ACTIVATOR, value: mooring-gw-activator}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_WORKERS, value: magni.ssh.example.com modi.ssh.example.com}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_WORKER, value: magni}}
+  - it: a worker's env names its session, host, activator and itself
+    template: statefulset.yaml
+    documentIndex: 1
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SESSION, value: gw-magni}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSH_DOMAIN, value: magni.ssh.example.com}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_ACTIVATOR, value: mooring-gw-activator}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_WORKER, value: magni}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_WORKERS, value: magni.ssh.example.com modi.ssh.example.com}}
+  - it: the worker key volume is mounted on the session's pod only with workers.ssh.publicKey
+    template: statefulset.yaml
+    asserts:
+      - notContains:
+          path: "spec.template.spec.volumes"
+          content: {name: worker-key}
+        documentIndex: 0
+      - notExists: {path: "spec.template.spec.volumes[?(@.name=='worker-key')]"}
+        documentIndex: 0
+  - it: with a public key the session mounts the worker key from the existing Secret
+    template: statefulset.yaml
+    set:
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+    asserts:
+      - equal:
+          path: "spec.template.spec.volumes[?(@.name=='worker-key')]"
+          value:
+            name: worker-key
+            secret:
+              secretName: mooring-gw-workers
+              items: [{key: id_ed25519, path: id_ed25519}]
+              defaultMode: 288
+        documentIndex: 0
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: worker-key, mountPath: /var/run/secrets/mooring-worker-key, readOnly: true}
+        documentIndex: 0
+      - notExists: {path: "spec.template.spec.volumes[?(@.name=='worker-key')]"}
+        documentIndex: 1
+      - notExists: {path: "spec.template.spec.volumes[?(@.name=='worker-key')]"}
+        documentIndex: 2
+  - it: workers.ssh.secret names the existing Secret and its key
+    template: statefulset.yaml
+    documentIndex: 0
+    set:
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+      workers.ssh.secret: {name: my-key, key: private}
+    asserts:
+      - equal:
+          path: "spec.template.spec.volumes[?(@.name=='worker-key')].secret"
+          value:
+            secretName: my-key
+            items: [{key: private, path: id_ed25519}]
+            defaultMode: 288
+  - it: with externalSecrets the key Secret is the chart's, whatever workers.ssh.secret says
+    template: statefulset.yaml
+    documentIndex: 0
+    set:
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+      workers.ssh.secret: {name: ignored, key: private, remoteKey: kv/gw}
+      secrets.source: externalSecrets
+      secrets.externalSecrets.store.name: store
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[?(@.name=='worker-key')].secret.secretName", value: mooring-gw-workers}
+      - equal: {path: "spec.template.spec.volumes[?(@.name=='worker-key')].secret.items[0].key", value: id_ed25519}
+  - it: a worker may not set the chart's worker variables through extraEnv
+    template: statefulset.yaml
+    set:
+      extraEnv: [{name: MOORING_WORKER, value: x}]
+    asserts:
+      - failedTemplate: {errorPattern: MOORING_WORKER}
+  - it: renders a Service per worker, selecting its pod
+    template: service.yaml
+    asserts:
+      - hasDocuments: {count: 3}
+      - equal: {path: metadata.name, value: mooring-gw-magni}
+        documentIndex: 1
+      - equal:
+          path: spec.selector
+          value: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-magni}
+        documentIndex: 1
+      - equal: {path: "spec.ports[0].port", value: 2222}
+        documentIndex: 2
+      - equal: {path: metadata.name, value: mooring-gw-modi}
+        documentIndex: 2
+  - it: renders a claim per worker that falls back to persistence.*
+    template: persistentvolumeclaim.yaml
+    set:
+      persistence.size: 7Gi
+      persistence.storageClass: fast
+    asserts:
+      - hasDocuments: {count: 3}
+      - equal: {path: metadata.name, value: mooring-gw-magni}
+        documentIndex: 1
+      - equal: {path: metadata.name, value: mooring-gw-modi}
+        documentIndex: 2
+      - equal: {path: spec.resources.requests.storage, value: 7Gi}
+        documentIndex: 1
+      - equal: {path: spec.storageClassName, value: fast}
+        documentIndex: 2
+      - equal: {path: "metadata.annotations[\"helm.sh/resource-policy\"]", value: keep}
+        documentIndex: 1
+  - it: worker persistence overrides persistence.*
+    template: persistentvolumeclaim.yaml
+    set:
+      persistence.size: 7Gi
+      persistence.storageClass: fast
+      workers.persistence: {size: 20Gi, storageClass: slow}
+    asserts:
+      - equal: {path: spec.resources.requests.storage, value: 20Gi}
+        documentIndex: 1
+      - equal: {path: spec.storageClassName, value: slow}
+        documentIndex: 2
+      - equal: {path: spec.resources.requests.storage, value: 7Gi}
+        documentIndex: 0
+  - it: the certificate covers the session host and every worker host
+    template: certificate.yaml
+    asserts:
+      - equal:
+          path: spec.dnsNames
+          value: [gw.ssh.example.com, magni.ssh.example.com, modi.ssh.example.com]
+  - it: a second TLSRoute sends the worker hosts to the activator
+    template: tlsroute.yaml
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal: {path: spec.hostnames, value: [gw.ssh.example.com]}
+        documentIndex: 0
+      - equal: {path: metadata.name, value: mooring-gw-workers}
+        documentIndex: 1
+      - equal: {path: spec.hostnames, value: [magni.ssh.example.com, modi.ssh.example.com]}
+        documentIndex: 1
+      - equal: {path: "spec.rules[0].backendRefs", value: [{name: mooring-gw-activator, port: 2222}]}
+        documentIndex: 1
+      - equal: {path: "spec.parentRefs[0].name", value: apps-gateway}
+        documentIndex: 1
+      - equal: {path: "spec.parentRefs[0].sectionName", value: ssh}
+        documentIndex: 1
+  - it: the ConfigMap authorizes the session's key on the workers only
+    template: configmap.yaml
+    set:
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+    asserts:
+      - matchRegex: {path: 'data["ssh.authorized_keys"]', pattern: "user@laptop"}
+      - notMatchRegex: {path: 'data["ssh.authorized_keys"]', pattern: "AAAAworkerkey"}
+      - matchRegex: {path: 'data["ssh.worker_authorized_keys"]', pattern: "user@laptop"}
+      - matchRegex: {path: 'data["ssh.worker_authorized_keys"]', pattern: "AAAAworkerkey mooring-gw-workers"}
+  - it: without a public key the worker authorized keys are the ordinary ones
+    template: configmap.yaml
+    asserts:
+      - equal:
+          path: 'data["ssh.worker_authorized_keys"]'
+          value: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample user@laptop\n"
+  - it: externalSecrets creates the workers Secret with a public key
+    template: externalsecrets.yaml
+    set:
+      secrets.source: externalSecrets
+      secrets.externalSecrets.store.name: store
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+      workers.ssh.secret.remoteKey: kv/claude-gw
+    asserts:
+      - isKind: {of: ExternalSecret}
+        documentSelector: {path: metadata.name, value: mooring-gw-workers}
+      - equal: {path: spec.target.name, value: mooring-gw-workers}
+        documentSelector: {path: metadata.name, value: mooring-gw-workers}
+      - equal:
+          path: spec.data
+          value: [{secretKey: id_ed25519, remoteRef: {key: kv/claude-gw, property: id_ed25519}}]
+        documentSelector: {path: metadata.name, value: mooring-gw-workers}
+  - it: externalSecrets creates no workers Secret without a public key
+    template: externalsecrets.yaml
+    set:
+      secrets.source: externalSecrets
+      secrets.externalSecrets.store.name: store
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: externalSecrets with a public key requires the remote key
+    template: externalsecrets.yaml
+    set:
+      secrets.source: externalSecrets
+      secrets.externalSecrets.store.name: store
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+    asserts:
+      - failedTemplate: {errorPattern: "workers.ssh.secret.remoteKey is required"}
+  - it: renders the activator ServiceAccount, Role, RoleBinding, Service and Deployment
+    template: activator.yaml
+    asserts:
+      - hasDocuments: {count: 5}
+      - isKind: {of: ServiceAccount}
+        documentIndex: 0
+      - equal: {path: metadata.name, value: mooring-gw-activator}
+        documentIndex: 0
+      - isKind: {of: Role}
+        documentIndex: 1
+      - isKind: {of: RoleBinding}
+        documentIndex: 2
+      - equal: {path: "subjects[0].name", value: mooring-gw-activator}
+        documentIndex: 2
+      - isKind: {of: Service}
+        documentIndex: 3
+      - isKind: {of: Deployment}
+        documentIndex: 4
+  - it: the activator's Role may only read and patch the workers' scale
+    template: activator.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [apps]
+              resources: [statefulsets/scale]
+              resourceNames: [mooring-gw-magni, mooring-gw-modi]
+              verbs: [get, patch]
+  - it: the activator Service exposes ssh and hold
+    template: activator.yaml
+    documentIndex: 3
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - {name: ssh, port: 2222, targetPort: ssh, protocol: TCP}
+            - {name: hold, port: 8080, targetPort: hold, protocol: TCP}
+      - equal: {path: "spec.selector[\"app.kubernetes.io/instance\"]", value: mooring-gw-activator}
+  - it: the activator Deployment runs the tls image with the routes and timeouts
+    template: activator.yaml
+    documentIndex: 4
+    set:
+      workers.idleTimeout: 900
+      workers.wakeTimeout: 120
+    asserts:
+      - equal: {path: spec.strategy.type, value: Recreate}
+      - equal: {path: spec.replicas, value: 1}
+      - equal: {path: "spec.template.spec.containers[0].args", value: [activator]}
+      - matchRegex: {path: "spec.template.spec.containers[0].image", pattern: "tls"}
+      - equal: {path: "spec.template.spec.serviceAccountName", value: mooring-gw-activator}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: ACTIVATOR_ROUTES, value: "magni.ssh.example.com=mooring-gw-magni,modi.ssh.example.com=mooring-gw-modi"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: ACTIVATOR_IDLE_TIMEOUT, value: "900"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: ACTIVATOR_WAKE_TIMEOUT, value: "120"}
+  - it: the activator takes the resources of workers.activator
+    template: activator.yaml
+    documentIndex: 4
+    set:
+      workers.activator.resources: {limits: {memory: 64Mi}}
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].resources.limits", value: {memory: 64Mi}}
+  - it: idleTimeout 0 is passed on
+    template: activator.yaml
+    documentIndex: 4
+    set:
+      workers.idleTimeout: 0
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: ACTIVATOR_IDLE_TIMEOUT, value: "0"}
+  - it: kubernetes policies add the workers and the activator
+    template: networkpolicy.yaml
+    set:
+      networkPolicy.type: kubernetes
+    asserts:
+      - hasDocuments: {count: 3}
+      - equal: {path: metadata.name, value: mooring-gw}
+        documentIndex: 0
+      - equal: {path: metadata.name, value: mooring-gw-workers}
+        documentIndex: 1
+      - equal: {path: metadata.name, value: mooring-gw-activator}
+        documentIndex: 2
+      - equal:
+          path: spec.podSelector.matchLabels
+          value: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/component: worker, app.kubernetes.io/part-of: mooring-gw}
+        documentIndex: 1
+      - equal:
+          path: spec.ingress
+          value:
+            - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-activator}}}]
+              ports: [{port: 2222, protocol: TCP}]
+        documentIndex: 1
+      - contains:
+          path: spec.egress
+          content:
+            to: [{podSelector: {matchLabels: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-activator}}}]
+            ports: [{port: 8080, protocol: TCP}]
+        documentIndex: 1
+      - equal: {path: "spec.ingress[0].ports", value: [{port: 2222, protocol: TCP}]}
+        documentIndex: 2
+      - equal: {path: "spec.ingress[1].ports", value: [{port: 8080, protocol: TCP}]}
+        documentIndex: 2
+  - it: kubernetes lets the session's pod reach the activator only with a public key
+    template: networkpolicy.yaml
+    documentIndex: 0
+    set:
+      networkPolicy.type: kubernetes
+    asserts:
+      - lengthEqual: {path: spec.egress, count: 2}
+  - it: kubernetes with a public key adds the activator egress to the session's pod
+    template: networkpolicy.yaml
+    documentIndex: 0
+    set:
+      networkPolicy.type: kubernetes
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+    asserts:
+      - lengthEqual: {path: spec.egress, count: 3}
+      - equal:
+          path: "spec.egress[2]"
+          value:
+            to: [{podSelector: {matchLabels: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-activator}}}]
+            ports: [{port: 2222, protocol: TCP}]
+  - it: kubernetes with a public key opens the activator to the session's pod
+    template: networkpolicy.yaml
+    documentIndex: 2
+    set:
+      networkPolicy.type: kubernetes
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+    asserts:
+      - equal: {path: "spec.ingress[0].ports", value: [{port: 2222, protocol: TCP}]}
+  - it: cilium policies add the workers and the activator
+    template: ciliumnetworkpolicy.yaml
+    set:
+      networkPolicy.type: cilium
+    asserts:
+      - hasDocuments: {count: 3}
+      - isKind: {of: CiliumNetworkPolicy}
+        documentIndex: 1
+      - equal: {path: metadata.name, value: mooring-gw}
+        documentIndex: 0
+      - equal: {path: metadata.name, value: mooring-gw-workers}
+        documentIndex: 1
+      - equal: {path: metadata.name, value: mooring-gw-activator}
+        documentIndex: 2
+      - equal:
+          path: spec.endpointSelector.matchLabels
+          value: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/component: worker, app.kubernetes.io/part-of: mooring-gw}
+        documentIndex: 1
+      - equal:
+          path: spec.ingress[0].fromEndpoints[0].matchLabels
+          value: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-activator}
+        documentIndex: 1
+      - contains:
+          path: spec.egress
+          content:
+            toEndpoints: [{matchLabels: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-activator}}]
+            toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+        documentIndex: 1
+      - contains:
+          path: spec.ingress
+          content:
+            fromEntities: [ingress]
+            toPorts: [{ports: [{port: "2222", protocol: TCP}]}]
+        documentIndex: 2
+  - it: cilium lets the session's pod reach the activator only with a public key
+    template: ciliumnetworkpolicy.yaml
+    documentIndex: 0
+    set:
+      networkPolicy.type: cilium
+    asserts:
+      - notContains:
+          path: spec.egress
+          content:
+            toEndpoints: [{matchLabels: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-activator}}]
+            toPorts: [{ports: [{port: "2222", protocol: TCP}]}]
+  - it: cilium with a public key adds the activator egress and ingress
+    template: ciliumnetworkpolicy.yaml
+    set:
+      networkPolicy.type: cilium
+      workers.ssh.publicKey: ssh-ed25519 AAAAworkerkey mooring-gw-workers
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            toEndpoints: [{matchLabels: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw-activator}}]
+            toPorts: [{ports: [{port: "2222", protocol: TCP}]}]
+        documentIndex: 0
+      - contains:
+          path: spec.ingress
+          content:
+            fromEndpoints: [{matchLabels: {app.kubernetes.io/name: agent-mooring, app.kubernetes.io/instance: mooring-gw}}]
+            toPorts: [{ports: [{port: "2222", protocol: TCP}]}]
+        documentIndex: 2
+  - it: no worker policies without workers
+    set:
+      workers.names: []
+    asserts:
+      - hasDocuments: {count: 1}
+        template: networkpolicy.yaml
+      - hasDocuments: {count: 0}
+        template: ciliumnetworkpolicy.yaml
+  - it: workers need gateway mode
+    template: statefulset.yaml
+    set:
+      ingress: {mode: none}
+    asserts:
+      - failedTemplate: {errorPattern: "workers.names needs ingress.mode: gateway"}
+  - it: workers fail in loadBalancer mode
+    template: statefulset.yaml
+    set:
+      ingress.mode: loadBalancer
+    asserts:
+      - failedTemplate: {errorPattern: "workers.names needs ingress.mode: gateway"}
+  - it: a worker may not be named like the session
+    template: tlsroute.yaml
+    set:
+      workers.names: [gw]
+    asserts:
+      - failedTemplate: {errorPattern: "is taken"}
+  - it: a worker may not be named activator
+    template: tlsroute.yaml
+    set:
+      workers.names: [activator]
+    asserts:
+      - failedTemplate: {errorPattern: "is taken"}
+  - it: a worker name may not repeat
+    template: statefulset.yaml
+    set:
+      workers.names: [magni, magni]
+    asserts:
+      - failedTemplate: {errorPattern: "workers.names"}
+  - it: a worker fullname over 52 characters fails
+    template: tlsroute.yaml
+    set:
+      session: a-very-long-session-name
+      workers.names: [abcdefghijklmnopqrst]
+    asserts:
+      - failedTemplate: {errorPattern: "longer than 52 characters"}
+  - it: a worker fullname of exactly 52 characters passes
+    template: statefulset.yaml
+    set:
+      session: a-very-long-session-nam
+      workers.names: [abcdefghijklmnopqrst]
+    asserts:
+      - hasDocuments: {count: 2}
+  - it: schema rejects a worker name that is not a DNS label
+    template: statefulset.yaml
+    set:
+      workers.names: [Bad_Name]
+    asserts:
+      - failedTemplate: {errorPattern: "workers"}
+  - it: schema rejects a worker name longer than 20 characters
+    template: statefulset.yaml
+    set:
+      workers.names: [abcdefghijklmnopqrstu]
+    asserts:
+      - failedTemplate: {errorPattern: "workers"}
+  - it: schema rejects an idleTimeout between 1 and 299
+    template: statefulset.yaml
+    set:
+      workers.idleTimeout: 299
+    asserts:
+      - failedTemplate: {errorPattern: "idleTimeout"}
+  - it: schema accepts idleTimeout 0 and 300
+    template: statefulset.yaml
+    set:
+      workers.idleTimeout: 300
+    asserts:
+      - hasDocuments: {count: 3}
+  - it: schema rejects a wakeTimeout under 30
+    template: statefulset.yaml
+    set:
+      workers.wakeTimeout: 29
+    asserts:
+      - failedTemplate: {errorPattern: "wakeTimeout"}
+  - it: schema rejects a public key that is not a key line
+    template: statefulset.yaml
+    set:
+      workers.ssh.publicKey: not-a-key
+    asserts:
+      - failedTemplate: {errorPattern: "publicKey"}
+  - it: schema rejects a bad worker volume size
+    template: statefulset.yaml
+    set:
+      workers.persistence.size: lots
+    asserts:
+      - failedTemplate: {errorPattern: "size"}
+  - it: schema rejects an unknown workers key
+    template: statefulset.yaml
+    set:
+      workers.bogus: 1
+    asserts:
+      - failedTemplate: {errorPattern: "bogus"}
+  - it: claude-code gets the busy and idle hooks with workers
+    template: configmap.yaml
+    set:
+      modules.claude-code.enabled: true
+    asserts:
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"UserPromptSubmit": \[\s*\{\s*"hooks": \[\s*\{\s*"command": "/usr/local/bin/mooring-busy start"'}
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"PreToolUse": \[\s*\{\s*"hooks": \[\s*\{\s*"command": "/usr/local/bin/mooring-busy start"'}
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"PostToolUse": \[\s*\{\s*"hooks": \[\s*\{\s*"command": "/usr/local/bin/mooring-busy start"'}
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"Stop": \[\s*\{\s*"hooks": \[\s*\{\s*"command": "/usr/local/bin/mooring-busy stop"'}
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"Notification": \[\s*\{\s*"hooks": \[\s*\{\s*"command": "/usr/local/bin/mooring-busy stop"'}
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"SessionEnd": \[\s*\{\s*"hooks": \[\s*\{\s*"command": "/usr/local/bin/mooring-busy stop"'}
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: 'mooring-session-start'}
+  - it: claude-code has no busy hooks without workers
+    template: configmap.yaml
+    set:
+      workers.names: []
+      modules.claude-code.enabled: true
+    asserts:
+      - notMatchRegex: {path: 'data["managed-settings.json"]', pattern: 'mooring-busy'}
+      - matchRegex: {path: 'data["managed-settings.json"]', pattern: 'mooring-session-start'}

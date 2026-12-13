@@ -1,4 +1,7 @@
-{{- if eq .Values.networkPolicy.type "kubernetes" }}
+{{- /*
+mooring.npEgress: the egress rules of the session's pod and of its workers.
+*/ -}}
+{{- define "mooring.npEgress" -}}
 {{- $m := include "mooring.modules" . | fromJson }}
 {{- $ports := include "mooring.egressPorts" (list . $m) | fromJsonArray }}
 {{- $ports = concat $ports (list 443 22) }}
@@ -7,6 +10,38 @@
 {{- if and $api (not $except) }}
 {{- $ports = concat $ports (list 443 6443) }}
 {{- end }}
+- ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+  {{- with .Values.networkPolicy.dns.to }}
+  to:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+- ports:
+    {{- range $p := include "mooring.sortPorts" $ports | fromJsonArray }}
+    - port: {{ $p }}
+      protocol: TCP
+    {{- end }}
+  {{- with $except }}
+  to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+          {{- toYaml . | nindent 10 }}
+  {{- end }}
+{{- if and $api $except }}
+# The Kubernetes API, outside exceptCIDRs: the API server often listens
+# on a node address, which exceptCIDRs usually covers.
+- ports:
+    - port: 6443
+      protocol: TCP
+{{- end }}
+{{- end -}}
+{{- if eq .Values.networkPolicy.type "kubernetes" }}
+{{- $workers := include "mooring.workers" . | fromJsonArray }}
+{{- $activator := include "mooring.componentSelectorLabels" (dict "root" . "instance" (include "mooring.activatorName" .)) }}
 {{- $sources := list }}
 {{- if eq .Values.ingress.mode "loadBalancer" }}
 {{- $sources = .Values.ingress.loadBalancer.sourceRanges | default list }}
@@ -38,6 +73,73 @@ spec:
   # its ports to any address, less networkPolicy.exceptCIDRs. Use
   # networkPolicy.type cilium for host names.
   egress:
+    {{- include "mooring.npEgress" . | trim | nindent 4 }}
+    {{- if and $workers .Values.workers.ssh.publicKey }}
+    # The session's pod reaches its workers through the activator.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- $activator | nindent 14 }}
+      ports:
+        - port: 2222
+          protocol: TCP
+    {{- end }}
+{{- if $workers }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mooring.fullname" . }}-workers
+  labels:
+    {{- include "mooring.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mooring.workerPodLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  # In only through the activator.
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- $activator | nindent 14 }}
+      ports:
+        - port: 2222
+          protocol: TCP
+  egress:
+    {{- include "mooring.npEgress" . | trim | nindent 4 }}
+    # POST /hold/<name> while the worker is busy.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- $activator | nindent 14 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mooring.activatorName" . }}
+  labels:
+    {{- include "mooring.componentLabels" (dict "root" . "instance" (include "mooring.activatorName" .) "component" "activator") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $activator | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - port: 2222
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "mooring.workerPodLabels" . | nindent 14 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
     - ports:
         - port: 53
           protocol: UDP
@@ -47,23 +149,18 @@ spec:
       to:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-    - ports:
-        {{- range $p := include "mooring.sortPorts" $ports | fromJsonArray }}
-        - port: {{ $p }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "mooring.workerPodLabels" . | nindent 14 }}
+      ports:
+        - port: 2222
           protocol: TCP
-        {{- end }}
-      {{- with $except }}
-      to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              {{- toYaml . | nindent 14 }}
-      {{- end }}
-    {{- if and $api $except }}
-    # The Kubernetes API, outside exceptCIDRs: the API server often listens
-    # on a node address, which exceptCIDRs usually covers.
+    # The Kubernetes API, for the replicas of the workers' StatefulSets.
     - ports:
+        - port: 443
+          protocol: TCP
         - port: 6443
           protocol: TCP
-    {{- end }}
+{{- end }}
 {{- end }}

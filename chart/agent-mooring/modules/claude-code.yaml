@@ -60,4 +60,13 @@ invocation, `sh -c`, an alias or a variable. Branch protection is the gate.
   "hooks" (dict
     "SessionStart" (list (dict "hooks" (list (dict "type" "command" "command" "/usr/local/bin/mooring-session-start" "timeout" 30)))))
 }}
+{{- /*
+With workers, Claude Code says when it works and when it stops, so a worker
+that is busy is not stopped as idle (mooring-busy, mooring-keepalive).
+*/ -}}
+{{- if .Values.workers.names -}}
+{{- $busy := list (dict "hooks" (list (dict "type" "command" "command" "/usr/local/bin/mooring-busy start" "timeout" 5))) -}}
+{{- $idle := list (dict "hooks" (list (dict "type" "command" "command" "/usr/local/bin/mooring-busy stop" "timeout" 5))) -}}
+{{- $_ := merge $defaults.hooks (dict "UserPromptSubmit" $busy "PreToolUse" $busy "PostToolUse" $busy "Stop" $idle "Notification" $idle "SessionEnd" $idle) -}}
+{{- end }}
 settings: {{ mergeOverwrite $defaults (deepCopy .Module.settings) | toJson }}

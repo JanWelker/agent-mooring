@@ -7,6 +7,10 @@
 #   tmux only                                    tmux new-session -d -s main -c $HOME <session.sh>; lock removed afterwards
 #   session already in tmux                      nothing started
 #   Rex enabled and `rex version` works          rex server start --restore=false, rex new main --cwd $HOME -- <session.sh>; no tmux
+#   Rex, workers and the ssh config              `rex hosts add <name> ssh://agent@<host>` per worker; a label that is listed already is left alone
+#   Rex, workers, no ssh config                  no host added
+#   Rex, no workers                              no host added
+#   tmux, workers                                no hosts call
 #   session already in Rex                       nothing started
 #   Rex failure (server start fails)             falls back to tmux, warning
 #   Rex failure (rex version fails)              tmux without touching the Rex server
@@ -240,4 +244,74 @@ setup() {
   run "$sess" --bogus
   [ "$status" -eq 1 ]
   [[ "$output" == *"usage: mooring-session"* ]]
+}
+
+# workers_cfg: the entrypoint's ssh config and two workers.
+workers_cfg() {
+  echo '# ssh config' >"$MOORING_RUN_DIR/ssh_config"
+  export MOORING_WORKERS="magni.ssh.example.com modi.ssh.example.com"
+}
+
+@test "rex: each worker is added as a Rex host" {
+  enable h rex
+  workers_cfg
+  run "$sess"
+  [ "$status" -eq 0 ]
+  logged 'rex --autostart=false hosts list --json'
+  logged 'rex --autostart=false hosts add magni ssh://agent@magni.ssh.example.com'
+  logged 'rex --autostart=false hosts add modi ssh://agent@modi.ssh.example.com'
+}
+
+@test "rex: a worker that is a Rex host already is not added again" {
+  enable h rex
+  workers_cfg
+  export STUB_REX_OUT_hosts_list='{"hosts":[{"label":"magni"}]}'
+  run "$sess"
+  [ "$status" -eq 0 ]
+  not_logged_re '^rex .*hosts add magni '
+  logged 'rex --autostart=false hosts add modi ssh://agent@modi.ssh.example.com'
+}
+
+@test "rex: a failing hosts add warns and the session still runs" {
+  enable h rex
+  workers_cfg
+  export STUB_REX_EXIT_hosts_add=1
+  run "$sess"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"could not add the worker magni as a Rex host"* ]]
+  [[ "$output" == *"could not add the worker modi as a Rex host"* ]]
+  [[ "$output" == *"session main runs in Rex"* ]]
+}
+
+@test "rex: no worker is added without the ssh config" {
+  enable h rex
+  export MOORING_WORKERS="magni.ssh.example.com"
+  run "$sess"
+  [ "$status" -eq 0 ]
+  not_logged_re '^rex .*hosts '
+}
+
+@test "rex: no host is added without workers" {
+  enable h rex
+  echo '# ssh config' >"$MOORING_RUN_DIR/ssh_config"
+  run "$sess"
+  [ "$status" -eq 0 ]
+  not_logged_re '^rex .*hosts add '
+}
+
+@test "tmux: workers are not added anywhere" {
+  enable h
+  workers_cfg
+  run "$sess"
+  [ "$status" -eq 0 ]
+  not_logged_re '^rex '
+}
+
+@test "rex: a session that runs in Rex already does not add the workers" {
+  enable h rex
+  workers_cfg
+  touch "$STUB_STATE/rex-session"
+  run "$sess"
+  [ "$status" -eq 0 ]
+  not_logged_re '^rex .*hosts '
 }

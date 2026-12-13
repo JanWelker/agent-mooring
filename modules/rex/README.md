@@ -16,6 +16,11 @@ To turn session naming off for good, run
 `rex skill setup --agent claude --session-naming=false` once; later starts
 keep it off.
 
+With [workers](../../docs/workers.md) and their dispatch key, `mooring-session`
+adds each worker as a Rex host under its name, once the session runs in Rex,
+so `rex -S <name> run -- <command>` works in the session. A host that exists
+is left alone. Busy state is the same in Rex and in tmux.
+
 At login without a command, `mooring-shell` prints
 `rex attach ssh://agent@<host> main` and opens a shell, because Rex has no
 in-terminal attach. The pod's `preStop` hook runs `mooring-session --stop`.

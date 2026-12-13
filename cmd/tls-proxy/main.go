@@ -6,6 +6,9 @@
 // are served at once and the rest are closed on accept: the listener is public
 // and a handshake costs memory before anyone has authenticated.
 //
+// `tls-proxy activator` is another program in the same binary, the workers'
+// activator: see activator.go.
+//
 // `tls-proxy probe` is the liveness check: it completes a TLS handshake with
 // the proxy on loopback and fails when the proxy has no free slot.
 package main
@@ -29,6 +32,10 @@ func main() {
 	log.SetFlags(0)
 	log.SetPrefix("tls-proxy: ")
 
+	if len(os.Args) >= 2 && os.Args[1] == "activator" {
+		runActivator()
+		return
+	}
 	certFile := env("TLS_CERT", "/tls/tls.crt")
 	keyFile := env("TLS_KEY", "/tls/tls.key")
 	port := env("TLS_PORT", "2222")
@@ -99,6 +106,12 @@ func env(name, fallback string) string {
 // while limit are in flight, handshakes included. Handshake errors are not
 // logged: every TCP probe is one.
 func serve(ln net.Listener, target string, limit int) {
+	serveFunc(ln, limit, func(c net.Conn) { forward(c, target) })
+}
+
+// serveFunc is the accept loop of serve with handle run for each connection
+// that got a slot.
+func serveFunc(ln net.Listener, limit int, handle func(net.Conn)) {
 	slots := make(chan struct{}, limit)
 	for {
 		c, err := ln.Accept()
@@ -114,7 +127,7 @@ func serve(ln net.Listener, target string, limit int) {
 		case slots <- struct{}{}:
 			go func() {
 				defer func() { <-slots }()
-				forward(c, target)
+				handle(c)
 			}()
 		default:
 			_ = c.Close()
@@ -147,19 +160,24 @@ func forward(c net.Conn, target string) {
 	}
 	defer b.Close()
 
+	splice(c, b)
+}
+
+// splice copies both ways between the client c and the backend b and passes
+// a half-close on. Once one direction has ended, both connections get
+// closeGrace to finish.
+func splice(c, b net.Conn) {
+	type closeWriter interface{ CloseWrite() error }
 	done := make(chan struct{}, 2)
-	go func() {
-		_, _ = io.Copy(b, c)
-		_ = b.(*net.TCPConn).CloseWrite()
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(c, b)
-		if t, ok := c.(*tls.Conn); ok {
-			_ = t.CloseWrite()
+	pipe := func(dst, src net.Conn) {
+		_, _ = io.Copy(dst, src)
+		if w, ok := dst.(closeWriter); ok {
+			_ = w.CloseWrite()
 		}
 		done <- struct{}{}
-	}()
+	}
+	go pipe(b, c)
+	go pipe(c, b)
 	<-done
 	deadline := time.Now().Add(closeGrace)
 	_ = c.SetDeadline(deadline)

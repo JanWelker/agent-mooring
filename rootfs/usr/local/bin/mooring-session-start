@@ -54,6 +54,20 @@ if module_enabled skills && [ -n "${MOORING_SKILLS_REPO:-}" ]; then
   fi
 fi
 
+if [ -n "${MOORING_WORKERS:-}" ]; then
+  names=""
+  for host in $MOORING_WORKERS; do
+    names="${names:+$names, }${host%%.*}"
+  done
+  if [ -s "$MOORING_RUN_DIR/ssh_config" ]; then
+    echo "- Workers: $names. Each is a pod of its own with the same tools and its own clones, started on demand. Run heavy builds and tests there: ssh <name> <command>, or rex -S <name> run -- <command> in Rex"
+  else
+    echo "- Workers: $names; this pod has no key for them (workers.ssh)"
+  fi
+elif [ -n "${MOORING_WORKER:-}" ]; then
+  echo "- This pod is the worker ${MOORING_WORKER}; it is stopped when it is idle, so push or copy what must survive beyond the home volume's clones"
+fi
+
 if [ -r "$MOORING_SERVICEACCOUNT_DIR/token" ]; then
   echo "- Kubernetes: in-cluster service account (access: ${MOORING_KUBERNETES_ACCESS:-unknown}); check with kubectl auth can-i"
 else

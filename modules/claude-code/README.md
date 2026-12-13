@@ -34,6 +34,23 @@ time zone, UTC unless `TZ` is set with `extraEnv`. Set
 needs only `jq` and does not source the shared library, because Claude Code
 runs it on every refresh.
 
+## Hooks with workers
+
+When `workers.names` is set, the managed settings also hold Claude Code hooks
+that say whether Claude is working, so a [worker](../../docs/workers.md) is not
+stopped as idle while it works:
+
+| Hook | Command |
+| --- | --- |
+| `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | `mooring-busy start` |
+| `Stop`, `Notification`, `SessionEnd` | `mooring-busy stop` |
+
+`mooring-busy` keeps one marker per Claude Code session in
+`/tmp/mooring/busy`; a marker nobody refreshed for 3600 seconds is stale. On a
+worker, `mooring-keepalive` sends a hold to the activator every 60 seconds
+while a marker counts. Only a Claude Code turn counts as busy. Your own
+`modules.claude-code.settings.hooks` for these events replace the chart's.
+
 ## Values
 
 | Key | Meaning |

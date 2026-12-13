@@ -1,4 +1,7 @@
-{{- if eq .Values.networkPolicy.type "cilium" }}
+{{- /*
+mooring.cnpEgress: the egress rules of the session's pod and of its workers.
+*/ -}}
+{{- define "mooring.cnpEgress" -}}
 {{- $m := include "mooring.modules" . | fromJson }}
 {{- $hosts := include "mooring.egress" (list . $m) | fromJson }}
 {{- /* Group hosts by their port set, one toFQDNs rule per set. */}}
@@ -7,6 +10,50 @@
 {{- $key := join "," (index $hosts $h) }}
 {{- $_ := set $groups $key (append (index $groups $key | default list) $h) }}
 {{- end }}
+- toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+  toPorts:
+    - ports:
+        - port: "53"
+          protocol: ANY
+      rules:
+        dns:
+          - matchPattern: "*"
+{{- range $key := keys $groups | sortAlpha }}
+- toFQDNs:
+    {{- range $h := index $groups $key }}
+    {{- if hasPrefix "*" $h }}
+    - matchPattern: {{ $h | quote }}
+    {{- else }}
+    - matchName: {{ $h | quote }}
+    {{- end }}
+    {{- end }}
+  toPorts:
+    - ports:
+        {{- range $p := splitList "," $key }}
+        - port: {{ $p | quote }}
+          protocol: TCP
+        {{- end }}
+{{- end }}
+{{- if ne .Values.rbac.access "none" }}
+- toEntities:
+    - kube-apiserver
+  toPorts:
+    - ports:
+        - port: "6443"
+          protocol: TCP
+        - port: "443"
+          protocol: TCP
+{{- end }}
+{{- with $m.ciliumEgress }}
+{{- toYaml . | nindent 0 }}
+{{- end }}
+{{- end -}}
+{{- if eq .Values.networkPolicy.type "cilium" }}
+{{- $workers := include "mooring.workers" . | fromJsonArray }}
+{{- $activator := include "mooring.componentSelectorLabels" (dict "root" . "instance" (include "mooring.activatorName" .)) }}
 {{- $from := dict "gateway" "ingress" "loadBalancer" "world" "none" "cluster" }}
 {{- $sources := list }}
 {{- if eq .Values.ingress.mode "loadBalancer" }}
@@ -43,6 +90,103 @@ spec:
             - port: "2222"
               protocol: TCP
   egress:
+    {{- include "mooring.cnpEgress" . | trim | nindent 4 }}
+    {{- if and $workers .Values.workers.ssh.publicKey }}
+    # The session's pod reaches its workers through the activator.
+    - toEndpoints:
+        - matchLabels:
+            {{- $activator | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "2222"
+              protocol: TCP
+    {{- end }}
+{{- if $workers }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "mooring.fullname" . }}-workers
+  labels:
+    {{- include "mooring.labels" . | nindent 4 }}
+spec:
+  description: >-
+    The session's workers: SSH in on 2222 through the activator only; out,
+    what the session's pod may reach, and the activator's hold port.
+  endpointSelector:
+    matchLabels:
+      {{- include "mooring.workerPodLabels" . | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            {{- $activator | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "2222"
+              protocol: TCP
+    # The kubelet's TCP startup probe of the tls sidecar.
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "2222"
+              protocol: TCP
+  egress:
+    {{- include "mooring.cnpEgress" . | trim | nindent 4 }}
+    # POST /hold/<name> while the worker is busy.
+    - toEndpoints:
+        - matchLabels:
+            {{- $activator | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "mooring.activatorName" . }}
+  labels:
+    {{- include "mooring.componentLabels" (dict "root" . "instance" (include "mooring.activatorName" .) "component" "activator") | nindent 4 }}
+spec:
+  description: >-
+    The activator: TLS for the workers' hosts in from the Gateway and from the
+    session's pod, holds in from the workers; out, the workers and the
+    Kubernetes API.
+  endpointSelector:
+    matchLabels:
+      {{- $activator | nindent 6 }}
+  ingress:
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "2222"
+              protocol: TCP
+    {{- if .Values.workers.ssh.publicKey }}
+    - fromEndpoints:
+        - matchLabels:
+            {{- include "mooring.selectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "2222"
+              protocol: TCP
+    {{- end }}
+    - fromEndpoints:
+        - matchLabels:
+            {{- include "mooring.workerPodLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    # The kubelet's HTTP probes.
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+  egress:
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: kube-system
@@ -51,26 +195,14 @@ spec:
         - ports:
             - port: "53"
               protocol: ANY
-          rules:
-            dns:
-              - matchPattern: "*"
-    {{- range $key := keys $groups | sortAlpha }}
-    - toFQDNs:
-        {{- range $h := index $groups $key }}
-        {{- if hasPrefix "*" $h }}
-        - matchPattern: {{ $h | quote }}
-        {{- else }}
-        - matchName: {{ $h | quote }}
-        {{- end }}
-        {{- end }}
+    - toEndpoints:
+        - matchLabels:
+            {{- include "mooring.workerPodLabels" . | nindent 12 }}
       toPorts:
         - ports:
-            {{- range $p := splitList "," $key }}
-            - port: {{ $p | quote }}
+            - port: "2222"
               protocol: TCP
-            {{- end }}
-    {{- end }}
-    {{- if ne .Values.rbac.access "none" }}
+    # The replicas of the workers' StatefulSets.
     - toEntities:
         - kube-apiserver
       toPorts:
@@ -79,8 +211,5 @@ spec:
               protocol: TCP
             - port: "443"
               protocol: TCP
-    {{- end }}
-    {{- with $m.ciliumEgress }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+{{- end }}
 {{- end }}

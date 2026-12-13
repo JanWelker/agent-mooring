@@ -29,6 +29,12 @@
 #   no harness                                   not started
 # check:
 #   `check`                                      configure runs, `sshd -t -f <config>`, no session, no -D
+# Workers:
+#   MOORING_WORKERS, MOORING_ACTIVATOR and the key  ssh_config with a Host block per worker (ProxyCommand through the activator); key copied 0600 to $XDG_RUNTIME_DIR/worker-key
+#   no key file                                  no ssh_config, a log line, exit 0
+#   no MOORING_WORKERS or no MOORING_ACTIVATOR   no ssh_config; an old one is removed
+#   MOORING_WORKER and MOORING_ACTIVATOR         mooring-keepalive started (run mode only)
+#   no MOORING_WORKER / no MOORING_ACTIVATOR     mooring-keepalive not started
 # Usage:
 #   unknown argument                             exit 1
 
@@ -303,4 +309,102 @@ wait_for_log() {
   run "$entry" bogus
   [ "$status" -eq 1 ]
   [[ "$output" == *"usage: mooring-entrypoint"* ]]
+}
+
+# worker_key: a mounted worker key, MOORING_WORKER_KEY_SRC pointing at it.
+worker_key() {
+  export MOORING_WORKER_KEY_SRC="$BATS_TEST_TMPDIR/worker-key-src"
+  mkdir -p "$MOORING_WORKER_KEY_SRC"
+  printf 'PRIVATE KEY\n' >"$MOORING_WORKER_KEY_SRC/id_ed25519"
+  chmod 0440 "$MOORING_WORKER_KEY_SRC/id_ed25519"
+}
+
+@test "workers: the ssh config has a Host block per worker and the key is copied 0600" {
+  worker_key
+  export MOORING_WORKERS="magni.ssh.example.com modi.ssh.example.com" MOORING_ACTIVATOR=mooring-gw-activator
+  run "$entry"
+  [ "$status" -eq 0 ]
+  cfg="$MOORING_RUN_DIR/ssh_config"
+  [ -f "$cfg" ]
+  grep -qx 'Host magni magni.ssh.example.com' "$cfg"
+  grep -qx 'Host modi modi.ssh.example.com' "$cfg"
+  [ "$(grep -c '^Host ' "$cfg")" -eq 2 ]
+  grep -qx '  HostName magni.ssh.example.com' "$cfg"
+  grep -qx '  User agent' "$cfg"
+  grep -qx "  IdentityFile $XDG_RUNTIME_DIR/worker-key" "$cfg"
+  grep -qx '  IdentitiesOnly yes' "$cfg"
+  grep -qx '  StrictHostKeyChecking accept-new' "$cfg"
+  [ "$(grep -c 'ProxyCommand openssl s_client -quiet -servername %h -connect mooring-gw-activator:2222' "$cfg")" -eq 2 ]
+  [ "$(cat "$XDG_RUNTIME_DIR/worker-key")" = "PRIVATE KEY" ]
+  [ "$(stat -c %a "$XDG_RUNTIME_DIR/worker-key")" = 600 ]
+  [[ "$output" == *"ssh config for the workers"* ]]
+}
+
+@test "workers: a missing key writes no ssh config" {
+  export MOORING_WORKERS="magni.ssh.example.com" MOORING_ACTIVATOR=mooring-gw-activator
+  MOORING_WORKER_KEY_SRC="$BATS_TEST_TMPDIR/none" run "$entry"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MOORING_RUN_DIR/ssh_config" ]
+  [ ! -e "$XDG_RUNTIME_DIR/worker-key" ]
+  [[ "$output" == *"no key for the workers"* ]]
+  logged_re '^sshd -D '
+}
+
+@test "workers: an empty key file writes no ssh config" {
+  worker_key
+  rm -f "$BATS_TEST_TMPDIR/worker-key-src/id_ed25519"
+  : >"$BATS_TEST_TMPDIR/worker-key-src/id_ed25519"
+  export MOORING_WORKERS="magni.ssh.example.com" MOORING_ACTIVATOR=mooring-gw-activator
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MOORING_RUN_DIR/ssh_config" ]
+}
+
+@test "workers: without MOORING_ACTIVATOR there is no ssh config" {
+  worker_key
+  export MOORING_WORKERS="magni.ssh.example.com"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MOORING_RUN_DIR/ssh_config" ]
+}
+
+@test "workers: without MOORING_WORKERS there is no ssh config and an old one is removed" {
+  worker_key
+  mkdir -p "$MOORING_RUN_DIR"
+  echo old >"$MOORING_RUN_DIR/ssh_config"
+  export MOORING_ACTIVATOR=mooring-gw-activator
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MOORING_RUN_DIR/ssh_config" ]
+  [[ "$output" != *"no key for the workers"* ]]
+}
+
+@test "workers: a restart rewrites the ssh config" {
+  worker_key
+  export MOORING_WORKERS="magni.ssh.example.com" MOORING_ACTIVATOR=mooring-gw-activator
+  run "$entry"
+  MOORING_WORKERS="modi.ssh.example.com" run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^Host ' "$MOORING_RUN_DIR/ssh_config")" -eq 1 ]
+  grep -qx 'Host modi modi.ssh.example.com' "$MOORING_RUN_DIR/ssh_config"
+}
+
+@test "workers: a worker starts mooring-keepalive" {
+  export MOORING_WORKER=magni MOORING_ACTIVATOR=mooring-gw-activator
+  run "$entry"
+  [ "$status" -eq 0 ]
+  wait_for_log '^mooring-keepalive$'
+}
+
+@test "workers: no keepalive without MOORING_WORKER, without MOORING_ACTIVATOR or in check mode" {
+  run "$entry"
+  [ "$status" -eq 0 ]
+  MOORING_ACTIVATOR=mooring-gw-activator MOORING_WORKERS=magni.ssh.example.com run "$entry"
+  [ "$status" -eq 0 ]
+  MOORING_WORKER=magni run "$entry"
+  [ "$status" -eq 0 ]
+  MOORING_WORKER=magni MOORING_ACTIVATOR=mooring-gw-activator run "$entry" check
+  [ "$status" -eq 0 ]
+  sleep 0.3
+  [ "$(call_count mooring-keepalive)" -eq 0 ]
 }

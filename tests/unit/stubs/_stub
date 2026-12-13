@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One implementation for every stub binary. Each name in this directory
 # (curl, gpg, gh, git, claude, tmux, rex, sshd, cosign, trivy, appa, docker,
-# ssh-keygen, git-cliff, mooring-session) is a symlink to this file; the
+# ssh-keygen, git-cliff, mooring-session, mooring-keepalive) is a symlink to this file; the
 # behaviour follows the name it was called by. NAME below is the upper-case
 # name with `-` as `_` (git-cliff is GIT_CLIFF).
 #

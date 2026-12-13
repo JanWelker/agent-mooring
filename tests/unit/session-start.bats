@@ -11,6 +11,10 @@
 #   argocd                                       "configured for <server>" with a token, "no token mounted" without
 #   failed status files                          "Failed start-up steps: a, b"
 #   module session-start.sh                      stdout is shown, stderr dropped, a failing one does not matter
+#   MOORING_WORKERS with the ssh config          "- Workers: <names>" with how to use them
+#   MOORING_WORKERS without the ssh config       "- Workers: <names>; this pod has no key for them"
+#   MOORING_WORKER                               "- This pod is the worker <name>"
+#   neither                                      no worker line
 #   always exits 0                               also with a failed library source or broken status files
 
 load helpers
@@ -135,4 +139,35 @@ setup() {
   echo garbage >"$MOORING_STATUS_DIR/x.json"
   run "$hook"
   [ "$status" -eq 0 ]
+}
+
+@test "workers: the session's pod lists them by name" {
+  mkdir -p "$MOORING_RUN_DIR"
+  echo '# ssh config' >"$MOORING_RUN_DIR/ssh_config"
+  MOORING_WORKERS="magni.ssh.example.com modi.ssh.example.com" run "$hook"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"- Workers: magni, modi. "* ]]
+  [[ "$output" == *"ssh <name> <command>"* ]]
+  [[ "$output" == *"rex -S <name> run"* ]]
+  [[ "$output" != *"no key for them"* ]]
+}
+
+@test "workers: without the ssh config the pod says it has no key" {
+  MOORING_WORKERS="magni.ssh.example.com modi.ssh.example.com" run "$hook"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"- Workers: magni, modi; this pod has no key for them (workers.ssh)"* ]]
+}
+
+@test "workers: a worker says which one it is" {
+  MOORING_WORKER=magni run "$hook"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"- This pod is the worker magni; it is stopped when it is idle"* ]]
+  [[ "$output" != *"- Workers:"* ]]
+}
+
+@test "workers: no worker line without workers" {
+  run "$hook"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Workers"* ]]
+  [[ "$output" != *"This pod is the worker"* ]]
 }

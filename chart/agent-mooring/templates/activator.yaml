@@ -1,0 +1,147 @@
+{{- $workers := include "mooring.workers" . | fromJsonArray }}
+{{- if $workers }}
+{{- $name := include "mooring.activatorName" . }}
+{{- $labels := include "mooring.componentLabels" (dict "root" . "instance" $name "component" "activator") }}
+{{- $selector := include "mooring.componentSelectorLabels" (dict "root" . "instance" $name) }}
+{{- $routes := list }}
+{{- $statefulSets := list }}
+{{- range $w := $workers }}
+{{- $routes = append $routes (printf "%s=%s" $w.host $w.fullname) }}
+{{- $statefulSets = append $statefulSets $w.fullname }}
+{{- end }}
+# The activator wakes a sleeping worker when a connection names its host and
+# puts it to sleep after workers.idleTimeout. Its token may read and set the
+# replicas of the workers' StatefulSets and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [statefulsets/scale]
+    resourceNames: {{ toJson $statefulSets }}
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    # TLS for a worker's host, from the Gateway and from the session's pod.
+    - name: ssh
+      port: 2222
+      targetPort: ssh
+      protocol: TCP
+    # Plain HTTP for the workers: POST /hold/<name>.
+    - name: hold
+      port: 8080
+      targetPort: hold
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: 1
+  # The old pod goes first: two activators would each count only their own
+  # connections and stop a worker the other one serves.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: activator
+          image: {{ include "mooring.image" (list . .Values.tls.image) | quote }}
+          imagePullPolicy: {{ .Values.tls.image.pullPolicy }}
+          args: [activator]
+          env:
+            - name: ACTIVATOR_ROUTES
+              value: {{ join "," $routes | quote }}
+            - name: ACTIVATOR_IDLE_TIMEOUT
+              value: {{ .Values.workers.idleTimeout | int | quote }}
+            - name: ACTIVATOR_WAKE_TIMEOUT
+              value: {{ .Values.workers.wakeTimeout | int | quote }}
+          ports:
+            - name: ssh
+              containerPort: 2222
+              protocol: TCP
+            - name: hold
+              containerPort: 8080
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: hold
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: hold
+            periodSeconds: 20
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: hold
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.workers.activator.resources | nindent 12 }}
+          securityContext:
+            {{- include "mooring.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "mooring.serviceAccountMount" . | nindent 12 }}
+      volumes:
+        {{- include "mooring.serviceAccountVolume" . | nindent 8 }}
+{{- end }}

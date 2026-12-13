@@ -1,0 +1,37 @@
+# A session with two workers, the key its own pod reaches them with, and the
+# Claude Code hooks that keep a busy worker awake.
+session: gw
+ssh:
+  authorizedKeys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample user@laptop
+ingress:
+  mode: gateway
+  domain: ssh.example.com
+  gateway:
+    name: apps-gateway
+    namespace: kube-system
+    sectionName: ssh
+tls:
+  source: certManager
+  certManager:
+    issuerRef:
+      name: letsencrypt-prod
+networkPolicy:
+  type: cilium
+secrets:
+  source: externalSecrets
+  externalSecrets:
+    store:
+      name: store
+workers:
+  names: [magni, modi]
+  idleTimeout: 900
+  persistence:
+    size: 10Gi
+  ssh:
+    publicKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleWorkers mooring-gw-workers
+    secret:
+      remoteKey: kv/claude-gw
+modules:
+  claude-code:
+    enabled: true

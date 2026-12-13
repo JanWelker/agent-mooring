@@ -19,7 +19,7 @@ RUN sed -i 's/[=~<>].*//' /etc/apk/world \
  && apk add --no-cache \
       actionlint bash bats ca-certificates-bundle coreutils curl gh git gpg gpg-agent \
       helm-docs jq less make nodejs-24 npm \
-      openssh-client openssh-keygen openssh-server openssh-sftp-server procps \
+      openssh-client openssh-keygen openssh-server openssh-sftp-server openssl procps \
       python-3.14 ripgrep rsync shadow shfmt tini tmux tzdata util-linux-misc yq \
  && rm -f /etc/ssh/ssh_host_* \
  && install -d -m 0755 /run/sshd \
@@ -145,7 +145,7 @@ RUN set -e; \
     done; \
     chmod -R a+rX,a-w /out/mooring/baked
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9 AS tls-proxy-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS tls-proxy-build
 
 ARG TARGETOS TARGETARCH
 WORKDIR /src

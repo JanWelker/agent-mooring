@@ -20,3 +20,25 @@ spec:
     requests:
       storage: {{ .Values.persistence.size }}
 {{- end }}
+{{- range $w := include "mooring.workers" . | fromJsonArray }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $w.fullname }}
+  labels:
+    {{- include "mooring.componentLabels" (dict "root" $ "instance" $w.fullname "component" "worker") | nindent 4 }}
+  annotations:
+    # A worker's home volume holds its login, clones and fetched binaries.
+    argocd.argoproj.io/sync-options: Prune=false
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with $.Values.workers.persistence.storageClass | default $.Values.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $.Values.workers.persistence.size | default $.Values.persistence.size }}
+{{- end }}
