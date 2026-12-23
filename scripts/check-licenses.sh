@@ -8,7 +8,8 @@
 # build --sbom=true --push). A package passes when its license expression
 # (licenseConcluded, else licenseDeclared) is satisfied by the allow list in
 # scripts/licenses-allowed.txt: in every AND part at least one OR choice is
-# allowed; `X WITH exception` counts as X. Packages without a license
+# allowed; `X WITH exception` counts as X. A package-specific entry must
+# match the exact name, version and full expression. Packages without a license
 # (NOASSERTION, NONE, empty) are listed but do not fail the check.
 # Public builds never set MOORING_BAKE, so /opt/mooring/baked must not exist.
 #
@@ -37,7 +38,7 @@ if [ "$total" -eq 0 ]; then
 fi
 
 is_allowed() {
-  grep -qxF "$1" <<<"$allowed"
+  grep -qxF -- "$1" <<<"$allowed"
 }
 
 # satisfied <expression>
@@ -71,7 +72,7 @@ while IFS=$'\t' read -r name version license; do
       continue
       ;;
   esac
-  if ! satisfied "$license"; then
+  if ! satisfied "$license" && ! is_allowed "$name $version $license"; then
     echo "check-licenses: not allowed: $name $version ($license)" >&2
     failed=$((failed + 1))
   fi
