@@ -45,6 +45,24 @@ sbom() {
   logged_re '^docker buildx imagetools inspect --format \{\{json \.SBOM\}\} img:1$'
 }
 
+@test "Wolfi standards markers require the reviewed name, version and full license" {
+  jq -n '{spdxVersion: "SPDX-2.3", packages: [
+    {name:"PQC-RFC-10024", versionInfo:"1-r0", licenseDeclared:"LicenseRef-scancode-ietf"},
+    (["PQC-MLDSA","PQC-MLKEM","PQC-SLHDSA"][] | {name:., versionInfo:"1-r0", licenseDeclared:"NIST-PD"})
+  ]}' >"$STUB_DOCKER_OUT_FILE_buildx"
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"4 packages, 0 without a license, 0 finding(s)"* ]]
+
+  jq '.packages[0].name = "other" | .packages[1].versionInfo = "1-r1"
+    | .packages[2].licenseDeclared = "NIST-PD AND SSPL-1.0"
+    | .packages[3].name = "another"' "$STUB_DOCKER_OUT_FILE_buildx" >"$BATS_TEST_TMPDIR/changed.json"
+  export STUB_DOCKER_OUT_FILE_buildx="$BATS_TEST_TMPDIR/changed.json"
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"4 finding(s)"* ]]
+}
+
 @test "OR needs one allowed choice, AND needs all" {
   sbom 'a=GPL-3.0-only OR MIT' 'b=MIT AND ISC' 'c=(MIT OR GPL-3.0-only) AND ISC'
   run "$chk" img:1
