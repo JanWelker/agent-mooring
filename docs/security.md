@@ -133,8 +133,8 @@ as `agent`. Three things stand between it and a client:
 
 `modules.opencode.https.enabled` removes the second of the three. In
 `gateway` mode the `tls` sidecar then passes a connection that asked for
-HTTP/1.1 in its TLS handshake (ALPN) on to the server, and every other
-connection to sshd, so the server answers at `https://<session>.<domain>`.
+HTTP/1.1 in its TLS handshake (ALPN), or asked for nothing and did not open
+with `SSH-`, on to the server, and every other connection to sshd, so the server answers at `https://<session>.<domain>`.
 Anyone who can reach the Gateway can send it requests, and only the password
 stands in the way: 256 random bits, with no limit on the rate of attempts
 and no second factor. The password and a pairing link still come over SSH.

@@ -74,7 +74,9 @@ SSH, on port 443. Nothing else changes: no new host name, certificate, route
 or port. The `tls` sidecar already ends TLS for that host. With this option
 it offers HTTP/1.1 in the TLS handshake (ALPN): a browser or an OpenCode
 client asks for it and reaches the server, and `ssh` through
-`openssl s_client` does not ask and reaches sshd as before.
+`openssl s_client` does not ask and reaches sshd as before. A client that
+does not ask, as the OpenCode desktop app, reaches the server unless its
+first bytes are ssh's.
 
 ```bash
 ssh agent@<host> opencode pair --url https://<host>

@@ -397,7 +397,7 @@ func TestHTTPByALPN(t *testing.T) {
 		protos     []string
 		proto, got string
 	}{
-		{"no ALPN, as ssh through openssl s_client", nil, "", "sshd"},
+		{"no ALPN and nothing sent, as an ssh client that waits for the banner", nil, "", "sshd"},
 		{"an HTTP/1.1 client", []string{"http/1.1"}, "http/1.1", "web"},
 		{"a browser, which prefers h2", []string{"h2", "http/1.1"}, "http/1.1", "web"},
 	} {
@@ -412,6 +412,72 @@ func TestHTTPByALPN(t *testing.T) {
 	if c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}}); err == nil {
 		c.Close()
 		t.Error("an h2-only client completed the handshake")
+	}
+}
+
+// echo starts a backend that answers with name and the first n bytes it got.
+func echo(t *testing.T, name string, n int) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, n)
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				got, _ := io.ReadFull(c, buf)
+				_, _ = c.Write([]byte(name + ":" + string(buf[:got])))
+			}()
+		}
+	}()
+	return ln
+}
+
+// A client that offers no ALPN is told apart by what it sends first, and the
+// backend gets those bytes too.
+func TestHTTPByFirstBytesWithoutALPN(t *testing.T) {
+	dir := t.TempDir()
+	writePair(t, dir, "sniff.test")
+	store, err := newCertStore(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sent, want string
+	}{
+		{"an HTTP client without ALPN, as ureq", "GET / HTTP/1.1\r\n", "web:GET / HTTP/1.1\r\n"},
+		{"an ssh client, which sends its identification at once", "SSH-2.0-OpenSSH\r\n", "sshd:SSH-2.0-OpenSSH\r\n"},
+	} {
+		sshd := echo(t, "sshd", len(tc.sent))
+		web := echo(t, "web", len(tc.sent))
+		ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsConfig(store, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go serve(ln, sshd.Addr().String(), web.Addr().String(), 8)
+
+		c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := c.Write([]byte(tc.sent)); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(c)
+		c.Close()
+		ln.Close()
+		if string(got) != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
