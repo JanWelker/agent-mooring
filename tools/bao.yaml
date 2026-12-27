@@ -1,5 +1,5 @@
 # renovate: datasource=github-releases depName=openbao/openbao
-version: 2.7.3
+version: 2.7.4
 url: https://github.com/openbao/openbao/releases/download/v{version}/openbao_{version}_linux_{arch}.tar.gz
 arch: {amd64: amd64, arm64: arm64}
 verify:
