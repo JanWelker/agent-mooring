@@ -196,10 +196,18 @@ that is working is not stopped, and `idleTimeout` runs from the last hold. It
 works the same in tmux and in Rex. A marker that nobody refreshed for 3600
 seconds is stale and no longer counts.
 
-**Known limit.** Only a Claude Code turn counts as busy. Work with no open
+The `opencode` module has no hooks to use. Its watcher
+(`modules/opencode/busy.sh`) asks the OpenCode server every 30 seconds which
+sessions have a running agent (`GET /api/session/active`, all projects of
+the server), and keeps the one marker `opencode` while a session runs that
+waits for no permission and no answer. A tool call counts for as long as it
+runs, also for hours, because the watcher refreshes the marker.
+
+**Known limit.** Only a turn of the harness counts as busy. Work with no open
 connection that is not a turn is stopped with the pod: a long build left
-running in a shell, or a background task after Claude's turn ended. Keep a
-connection open for it, or set `workers.idleTimeout: 0`.
+running in a shell, or a background task after the turn ended. Keep a
+connection open for it, or set `workers.idleTimeout: 0`. With Claude Code, a
+single tool call that runs longer than 3600 seconds goes stale too.
 
 ### What survives a stop
 
@@ -225,10 +233,10 @@ under its own name, `mooring-<session>-<name>`.
   [Security](security.md#workers).
 - No work is moved between pods: each worker has its own clones and its own
   conversations.
-- Work that is not a Claude Code turn and has no open connection does not keep
-  a worker awake. See [Busy is not idle](#busy-is-not-idle).
-- Only the `claude-code` module sends the busy signal. A worker without it
-  stops after `idleTimeout` with no connection.
+- Work that is not a turn of the harness and has no open connection does not
+  keep a worker awake. See [Busy is not idle](#busy-is-not-idle).
+- Only the harness modules (`claude-code`, `opencode`) send the busy signal.
+  A worker without one stops after `idleTimeout` with no connection.
 - A worker's name is a DNS label, and `mooring-<session>-<name>` is at most 52
   characters.
 - One activator per session. Its pod is replaced, not run twice, on upgrade.

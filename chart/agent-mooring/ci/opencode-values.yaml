@@ -1,0 +1,36 @@
+session: oc
+ssh:
+  authorizedKeys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample user@laptop
+ingress:
+  mode: gateway
+  domain: ssh.example.com
+  gateway:
+    name: apps-gateway
+    namespace: kube-system
+    sectionName: ssh
+tls:
+  source: existingSecret
+  existingSecret: wildcard-ssh-example-com
+networkPolicy:
+  type: cilium
+extraEgress:
+  - host: api.anthropic.com
+modules:
+  opencode:
+    enabled: true
+    port: 4500
+    https:
+      enabled: true
+    config:
+      model: anthropic/claude-sonnet-5-5
+      permission:
+        bash: ask
+  github:
+    enabled: true
+  repos:
+    enabled: true
+    list:
+      - repo: example/one
+  rex:
+    enabled: true

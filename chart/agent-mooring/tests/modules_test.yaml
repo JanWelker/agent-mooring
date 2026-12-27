@@ -190,3 +190,105 @@ tests:
         template: ciliumnetworkpolicy.yaml
       - notExists: {path: 'data["managed-settings.json"]'}
         template: configmap.yaml
+  - it: opencode sets its port and config file, adds fetch and its hosts, no managed settings
+    set:
+      modules.opencode:
+        enabled: true
+        port: 4500
+        config: {model: anthropic/claude-sonnet-5-5, permission: {bash: ask}}
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: fetch}
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_OPENCODE_PORT, value: "4500"}}
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: OPENCODE_CONFIG, value: /etc/mooring/opencode/opencode.json}}
+        template: statefulset.yaml
+      - contains:
+          path: spec.template.spec.volumes[3].configMap.items
+          content: {key: opencode.opencode.json, path: opencode/opencode.json, mode: 420}
+        template: statefulset.yaml
+      # Only the SSH port is open: the server listens on loopback.
+      - equal: {path: "spec.ingress[0].toPorts[0].ports", value: [{port: "2222", protocol: TCP}]}
+        template: ciliumnetworkpolicy.yaml
+      - lengthEqual: {path: spec.ingress, count: 1}
+        template: ciliumnetworkpolicy.yaml
+      - contains: {path: "spec.egress[1].toFQDNs", content: {matchName: opencode.ai}}
+        template: ciliumnetworkpolicy.yaml
+      - contains: {path: "spec.egress[1].toFQDNs", content: {matchName: models.dev}}
+        template: ciliumnetworkpolicy.yaml
+      - contains: {path: "spec.egress[1].toFQDNs", content: {matchPattern: "*.githubusercontent.com"}}
+        template: ciliumnetworkpolicy.yaml
+      - lengthEqual: {path: "spec.egress[1].toFQDNs", count: 6}
+        template: ciliumnetworkpolicy.yaml
+      - matchRegex: {path: 'data["opencode.opencode.json"]', pattern: '"autoupdate": false'}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["opencode.opencode.json"]', pattern: '"model": "anthropic/claude-sonnet-5-5"'}
+        template: configmap.yaml
+      - matchRegex: {path: 'data["opencode.opencode.json"]', pattern: '"bash": "ask"'}
+        template: configmap.yaml
+      - notExists: {path: 'data["managed-settings.json"]'}
+        template: configmap.yaml
+  - it: opencode's default config only turns the self-update off, and config may turn it on
+    set:
+      modules.opencode.enabled: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_OPENCODE_PORT, value: "4096"}}
+        template: statefulset.yaml
+      - equal:
+          path: 'data["opencode.opencode.json"]'
+          value: "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"autoupdate\": false\n}"
+        template: configmap.yaml
+  - it: opencode and claude-code cannot both be the harness
+    set:
+      modules.opencode.enabled: true
+      modules.claude-code.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "at most one harness module may be enabled; enabled: claude-code, opencode"
+        template: statefulset.yaml
+  - it: a plugin for Claude Code does not load with opencode
+    set:
+      modules.opencode.enabled: true
+      modules.egm.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "modules.egm requires modules.claude-code; set modules.claude-code.enabled: true"
+        template: statefulset.yaml
+
+  - it: opencode keeps the tls sidecar on SSH only by default
+    set:
+      ingress: {mode: gateway, domain: ssh.example.com, gateway: {name: gw}}
+      tls: {source: existingSecret, existingSecret: wildcard}
+      modules.opencode.enabled: true
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[1].name", value: tls}
+        template: statefulset.yaml
+      - notExists: {path: "spec.template.spec.initContainers[1].env"}
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_OPENCODE_HTTPS, value: "false"}}
+        template: statefulset.yaml
+  - it: opencode https passes HTTPS on the SSH host to the loopback port, and opens nothing else
+    set:
+      ingress: {mode: gateway, domain: ssh.example.com, gateway: {name: gw}}
+      tls: {source: existingSecret, existingSecret: wildcard}
+      modules.opencode: {enabled: true, port: 4500, https: {enabled: true}}
+    asserts:
+      - equal:
+          path: "spec.template.spec.initContainers[1].env"
+          value: [{name: HTTP_ADDRESS, value: "127.0.0.1:4500"}]
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_OPENCODE_HTTPS, value: "true"}}
+        template: statefulset.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SSH_DOMAIN, value: test.ssh.example.com}}
+        template: statefulset.yaml
+      - equal: {path: "spec.ingress[0].toPorts[0].ports", value: [{port: "2222", protocol: TCP}]}
+        template: ciliumnetworkpolicy.yaml
+      - lengthEqual: {path: spec.ingress, count: 1}
+        template: ciliumnetworkpolicy.yaml
+  - it: opencode https needs gateway mode
+    set:
+      modules.opencode: {enabled: true, https: {enabled: true}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "modules.opencode.https.enabled needs ingress.mode: gateway"
+        template: statefulset.yaml

@@ -367,6 +367,22 @@
             "claudeMd": { "type": "string" }
           }
         },
+        "opencode": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+            "https": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" }
+              }
+            },
+            "config": { "type": "object" }
+          }
+        },
         "egm": {
           "type": "object",
           "additionalProperties": false,

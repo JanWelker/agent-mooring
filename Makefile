@@ -162,7 +162,7 @@ go:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 # The public image and the tls-proxy image go to $(REGISTRY) with an SBOM;
-# the test image (Claude Code and Rex baked in) is only loaded locally. The
+# the test image (Claude Code, OpenCode and Rex baked in) is only loaded locally. The
 # verify stage's file system is exported and scanned: a fixable CRITICAL fails.
 image:
 	@has_stage() { grep -qiE "^FROM[[:space:]].*[[:space:]]AS[[:space:]]+$$1[[:space:]]*$$" Dockerfile; }

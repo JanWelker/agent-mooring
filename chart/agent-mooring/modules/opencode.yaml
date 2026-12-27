@@ -1,0 +1,35 @@
+{{- /*
+Harness: the OpenCode server. Rendered by mooring.modules with .Name, .Module
+(the values under modules.opencode) and .Values. Format: contract C2.
+*/ -}}
+{{- $https := (.Module.https | default dict).enabled -}}
+{{- if and $https (ne .Values.ingress.mode "gateway") -}}
+{{- fail "modules.opencode.https.enabled needs ingress.mode: gateway; the tls sidecar serves the URL" -}}
+{{- end -}}
+kind: harness
+fetch: true
+{{- if $https }}
+# The tls sidecar passes HTTPS for the session's host on to the server.
+http:
+  port: {{ .Module.port }}
+{{- end }}
+env:
+  MOORING_OPENCODE_PORT: {{ .Module.port | quote }}
+  MOORING_OPENCODE_HTTPS: {{ ternary "true" "false" (eq $https true) | quote }}
+  # Read by the server and by every `opencode` in a shell of the pod.
+  OPENCODE_CONFIG: /etc/mooring/opencode/opencode.json
+# The release the fetch init container downloads (github.com redirects to
+# *.githubusercontent.com), OpenCode's own gateway and sign-in, the model
+# catalog, and the npm registry for plugins. A model provider's API host is
+# not here: name it in extraEgress.
+egress:
+  {{- range list "github.com" "*.githubusercontent.com" "opencode.ai" "*.opencode.ai" "models.dev" "registry.npmjs.org" }}
+  - host: {{ . | quote }}
+    ports: [443]
+  {{- end }}
+{{- /* The version is the image's pin, checked again on every start: no self-update. */ -}}
+{{- $defaults := dict "$schema" "https://opencode.ai/config.json" "autoupdate" false }}
+files:
+  - path: opencode.json
+    mode: 0644
+    content: {{ mergeOverwrite $defaults (deepCopy .Module.config) | toPrettyJson | toJson }}

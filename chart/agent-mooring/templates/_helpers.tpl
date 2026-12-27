@@ -204,9 +204,11 @@ returns JSON with
   files       list of {module, path, mode, content}
   secrets     list of {module, name, key, path}
   settings    deep-merged Claude Code managed settings (name order, later wins)
+  http        {module, port} of the one module with an http key, else absent
   ciliumEgress  raw Cilium egress rules
-It fails on an unknown kind, a missing required module, two harnesses, and
-an env name set by two modules or by a module and the chart.
+It fails on an unknown kind, a missing required module, two harnesses, two
+modules with an http key, and an env name set by two modules or by a module
+and the chart.
 */}}
 {{/*
 mooring.reservedEnv: JSON list of the env names the chart or the image sets,
@@ -266,6 +268,12 @@ which neither a module fragment nor extraEnv may set.
 {{- end -}}
 {{- range $r := $f.ciliumEgress | default list -}}
 {{- $_ := set $out "ciliumEgress" (append $out.ciliumEgress $r) -}}
+{{- end -}}
+{{- with $f.http -}}
+{{- if hasKey $out "http" -}}
+{{- fail (printf "modules.%s and modules.%s both serve HTTP through the tls sidecar; only one may" $out.http.module $name) -}}
+{{- end -}}
+{{- $_ := set $out "http" (dict "module" $name "port" (int .port)) -}}
 {{- end -}}
 {{- end -}}
 {{- if gt (len $harnesses) 1 -}}

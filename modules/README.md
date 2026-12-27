@@ -8,6 +8,7 @@ names to the containers in `MOORING_MODULES`.
 | Module | Kind | What it adds |
 | --- | --- | --- |
 | [`claude-code`](claude-code/README.md) | harness | Claude Code in session `main` |
+| [`opencode`](opencode/README.md) | harness | The OpenCode server in session `main`, for remote OpenCode clients |
 | [`egm`](egm/README.md) | plugin | The Elephant-Goldfish Model plugin |
 | [`openappa`](openappa/README.md) | plugin | OpenAPPA policy enforcement |
 | [`mcp`](mcp/README.md) | integration | MCP servers from the chart |
@@ -42,7 +43,7 @@ chart/agent-mooring/modules/<name>.yaml   the Kubernetes side
 | `background.sh` | `background` sidecar (`mooring-background`), all in parallel, after phase 2 | uid 1000, network | `background.timeout`, default 180 s; not retried before the next pod start |
 | `session.sh` | `mooring-session`, as the pane command of session `main` | uid 1000 | Runs until the pod stops |
 | `session-start.sh` | `mooring-session-start`, Claude Code's `SessionStart` hook | uid 1000 | 10 s; stdout goes into the session context, stderr is dropped |
-| `test.sh` | CI, in the `test` image (Claude Code and Rex baked in) | uid 1000, read-only root, no network | Exit non-zero on failure; use a temporary `HOME` |
+| `test.sh` | CI, in the `test` image (Claude Code, OpenCode and Rex baked in) | uid 1000, read-only root, no network | Exit non-zero on failure; use a temporary `HOME` |
 
 Every script is bash with `set -euo pipefail` and sources
 `/usr/local/lib/mooring/lib.sh` (`log`, `warn`, `fail`, `module_enabled`,
@@ -70,7 +71,7 @@ and the last output line go to `/tmp/mooring/status/<name>.json`, which
 2.  Add the scripts you need, executable, with `#!/bin/bash`. Keep
     `configure.sh` offline; put network work in `background.sh`. `lib.sh`
     sets `PATH` to the system directories; call `user_bin_path` first when
-    a script runs a fetched binary such as `claude` or `rex`.
+    a script runs a fetched binary such as `claude`, `opencode` or `rex`.
 3.  Add `test.sh` and `README.md`.
 4.  Add `chart/agent-mooring/modules/<name>.yaml`, `modules.<name>` in
     `values.yaml` and its entry in `values.schema.json`.

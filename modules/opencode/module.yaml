@@ -1,0 +1,18 @@
+name: opencode
+description: OpenCode server in session main for remote OpenCode clients, fetched at start-up and checked against the release's checksums
+kind: harness
+# The release tag is v<version>; install.sh pins the archives' sha256 sums of
+# that release in the image.
+# renovate: datasource=github-releases depName=anomalyco/opencode
+version: 2.6.7
+url: https://github.com/anomalyco/opencode/releases/download/v{version}/opencode-linux-{arch}.tar.gz
+# Wolfi is glibc, so not the -musl builds.
+arch: {amd64: x64, arm64: arm64}
+verify:
+  method: checksums-txt
+  url: https://github.com/anomalyco/opencode/releases/download/v{version}/SHA256SUMS
+fetch:
+  method: sha256
+  extract: opencode
+  bin: [opencode]
+  timeout: 600

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Says whether the harness is working, for mooring-keepalive: on a worker, a
 # working harness keeps the pod from being stopped as idle. The harness module
-# calls it from its hooks (claude-code: Claude Code's hooks, which pass a JSON
-# object with session_id on stdin).
+# calls it (claude-code: from Claude Code's hooks, which pass a JSON object
+# with session_id on stdin; opencode: from busy.sh, which asks the server).
 #
 #   mooring-busy start    work began or goes on: a prompt, a tool call
 #   mooring-busy stop     the turn ended, or the harness waits for the user

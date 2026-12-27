@@ -87,9 +87,9 @@ tests:
   - it: rejects an unknown module
     template: statefulset.yaml
     set:
-      modules.opencode.enabled: true
+      modules.no-such-module.enabled: true
     asserts:
-      - failedTemplate: {errorPattern: "additional properties 'opencode' not allowed"}
+      - failedTemplate: {errorPattern: "additional properties 'no-such-module' not allowed"}
   - it: rejects argocd without a server
     template: statefulset.yaml
     set:
@@ -128,3 +128,15 @@ tests:
       networkPolicy.dns.to: [{namespace: kube-system}]
     asserts:
       - failedTemplate: {errorPattern: "dns"}
+  - it: rejects an opencode port below 1024
+    template: statefulset.yaml
+    set:
+      modules.opencode: {enabled: true, port: 80}
+    asserts:
+      - failedTemplate: {errorPattern: "port"}
+  - it: rejects an unknown opencode key
+    template: statefulset.yaml
+    set:
+      modules.opencode: {enabled: true, hostname: 0.0.0.0}
+    asserts:
+      - failedTemplate: {errorPattern: "hostname"}

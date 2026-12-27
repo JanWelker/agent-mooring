@@ -8,9 +8,11 @@ pod, one persistent volume, one network policy and one set of secrets. You
 reach the pod over SSH. The pod keeps the agent's conversation and working
 copies across restarts, so you can pick the work up from any device.
 
-[Claude Code](https://code.claude.com) is the first harness. It is a module
-you turn on. Plugins, integrations and the [Rex](https://www.superlogical.com/rex)
-terminal multiplexer are modules too. With no module on, the pod is an SSH
+A harness is a module you turn on. [Claude Code](https://code.claude.com)
+runs in a terminal of the pod. The [OpenCode](https://opencode.ai) server
+runs in the pod for OpenCode clients on your own machine. Plugins,
+integrations and the [Rex](https://www.superlogical.com/rex) terminal
+multiplexer are modules too. With no module on, the pod is an SSH
 server with the Kubernetes command-line tools and nothing else.
 
 | Artifact | Reference |
@@ -20,7 +22,8 @@ server with the Kubernetes command-line tools and nothing else.
 | Chart | `oci://ghcr.io/janwelker/charts/agent-mooring` |
 
 The image holds only open-source software. Claude Code and Rex are not open
-source, so the pod downloads and verifies them when it starts. Images and
+source, so the pod downloads and verifies them when it starts. So it does
+with OpenCode, which is open source but large. Images and
 chart are signed; see [Releases](docs/release.md).
 
 ## Quick start
@@ -96,11 +99,35 @@ in the Claude apps as `mooring-demo` through Remote Control.
 If the download fails, the pod stays in `Init`. `kubectl logs
 mooring-demo-0 -c fetch` names the module, the URL and the reason.
 
+## Run the OpenCode server
+
+To work from an OpenCode client on your machine instead, turn the `opencode`
+module on in place of `claude-code`:
+
+```yaml
+modules:
+  opencode:
+    enabled: true
+```
+
+After the upgrade the pod runs the OpenCode server on loopback port 4096.
+Forward the port over SSH and ask for a one-time link:
+
+```bash
+ssh -N -p 2222 -L 4096:127.0.0.1:4096 agent@localhost &
+ssh -p 2222 agent@localhost opencode pair --url http://localhost:4096
+```
+
+Open the link in a browser or in the OpenCode desktop app. The
+[module's README](modules/opencode/README.md) has the terminal client, model
+providers, what protects the server, and an option to serve it at an HTTPS
+URL without the port forward.
+
 To spread parallel work over more nodes, add workers: pods of the same session
 that sleep until you connect to them. See [Workers](docs/workers.md).
 
 The other modules turn on the same way: `egm`, `openappa`, `mcp`, `skills`,
-`repos`, `github`, `argocd` and `rex`. The [modules page](docs/modules.md)
+`repos`, `github`, `argocd` and `rex`. The first three need `claude-code`. The [modules page](docs/modules.md)
 lists them, and the [values reference](docs/values.md) lists every key.
 
 ## Documentation
