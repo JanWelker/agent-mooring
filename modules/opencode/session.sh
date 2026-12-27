@@ -50,7 +50,13 @@ The terminal client:
 HINT
 }
 
-trap 'echo; exec bash -l' INT
+# The watcher that tells mooring-busy whether an agent works (busy.sh). It
+# runs beside the server for as long as this script does.
+bash "${0%/*}/busy.sh" >/dev/null 2>&1 &
+watcher=$!
+trap 'kill "$watcher" 2>/dev/null' EXIT
+
+trap 'echo; kill "$watcher" 2>/dev/null; exec bash -l' INT
 
 # service_url: the address of a running service, or nothing.
 service_url() {
@@ -85,4 +91,5 @@ while [ ! -e "$hold" ]; do
 done
 
 echo "$hold exists; not restarting OpenCode. Remove it and run $0."
+kill "$watcher" 2>/dev/null
 exec bash -l

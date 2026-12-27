@@ -17,7 +17,8 @@ enabled. The plugins and integrations for Claude Code (`egm`, `openappa`,
 | build | `install.sh` | Reads the pinned release's `SHA256SUMS` and writes the URLs and sha256 sums of the amd64 and arm64 archives (glibc builds) to `/opt/mooring/modules/opencode/fetch.env`. The binary is not in the image, because it is about 270 MB |
 | 1, fetch | `mooring-fetch` | Downloads the archive for this architecture, checks its sha256, unpacks `opencode`, keeps the archive and links `~/.local/bin/opencode`. On later starts it checks the kept archive against the pinned sha256 and `opencode` against the archive, and downloads again when either differs |
 | 2, configure | `configure.sh` | Links `~/.local/bin/opencode` and writes the server's address, `127.0.0.1` and `modules.opencode.port`, into `~/.config/opencode/service.json`. The other keys of that file stay, the password among them |
-| session | `session.sh` | `opencode serve --service` in a restart loop with backoff (5 s doubling to 5 min). It prints the commands below before each start |
+| session | `session.sh` | `opencode serve --service` in a restart loop with backoff (5 s doubling to 5 min). It prints the commands below before each start, and runs `busy.sh` beside the server |
+| session | `busy.sh` | Every 30 s (`MOORING_OPENCODE_BUSY_INTERVAL`): asks the server whether an agent works and keeps the `mooring-busy` marker. See [Workers](#workers) |
 
 The server runs as OpenCode's background service, so an `opencode` command in
 a shell of the pod uses the same server and the same conversations. It
@@ -170,9 +171,28 @@ TCP 443.
 A [worker](../../docs/workers.md) of a session with this module runs its own
 OpenCode server on its own loopback, with its own password; reach it with a
 port forward to the worker's host, or with `https.enabled` at
-`https://<name>.<ingress.domain>`. OpenCode sends no busy signal, so a worker
-counts as in use only while a connection to it is open: keep the port forward
-or the client open while the agent works.
+`https://<name>.<ingress.domain>`.
+
+A worker that works is not stopped as idle, with no client connected. The
+watcher `busy.sh` asks the server every 30 seconds for the sessions whose
+agent runs (`GET /api/session/active`, across all projects) and tells
+[`mooring-busy`](../../docs/workers.md#busy-is-not-idle):
+
+| The server says | Counts as |
+| --- | --- |
+| A session runs: the model answers, a tool runs (for any length of time), a retry waits, a subagent runs | Working |
+| Every running session waits for a permission or for your answer | Idle |
+| No session runs, or the server does not answer | Idle |
+
+`/opt/mooring/modules/opencode/busy.sh --once` in a shell of the pod says
+what it sees now: exit 0 for working. Limits:
+
+- A session that waits for a permission while another of its tool calls
+  still runs counts as idle.
+- A command left running in the background after the turn ended does not
+  count.
+- A turn cut off by a killed server is not continued by itself; the worker
+  then counts as idle.
 
 ## State on the PVC
 

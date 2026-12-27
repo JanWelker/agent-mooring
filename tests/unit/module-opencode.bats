@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# modules/opencode: configure.sh, session.sh (opencode stub) and install.sh
-# (curl stub).
+# modules/opencode: configure.sh, session.sh (opencode stub), busy.sh and
+# install.sh (curl stub).
 #
 # configure.sh:
 #   fetched binary                               ~/.local/bin/opencode links to current/opencode; none: logged, rest still done
@@ -13,6 +13,12 @@
 #   no MOORING_SSH_DOMAIN                        the hint names -p 2222 agent@<address>
 #   MOORING_OPENCODE_HTTPS=true and a host       the hint names https://<host>, no port forward; without a host: the port forward
 #   hold file ~/.mooring-hold                    opencode not started, message
+# busy.sh --once (the server's answers from the curl stub, the real mooring-busy):
+#   an active session that waits for nothing     exit 0, marker `opencode`, mooring-busy check 0; the password is not an argument
+#   no active session                            exit 1, marker removed
+#   every active session waits (permission/form) exit 1, no marker; one of two waits: exit 0
+#   a pending list that cannot be read           exit 0 (counts as working)
+#   server down, or no service.json              exit 1, marker removed
 # install.sh (DESTDIR set, version pinned in module.yaml):
 #   SHA256SUMS lists both archives               $DESTDIR/opt/mooring/modules/opencode/fetch.env with VERSION, URL_AMD64, SHA256_AMD64, URL_ARM64, SHA256_ARM64 (glibc builds)
 #   an archive missing from SHA256SUMS           exit 1, no fetch.env
@@ -148,6 +154,89 @@ sums() {
   export STUB_CURL_MAP="$BATS_TEST_TMPDIR/map"
   echo "/SHA256SUMS|$BATS_TEST_TMPDIR/SHA256SUMS" >"$STUB_CURL_MAP"
   export DESTDIR="$BATS_TEST_TMPDIR/root"
+}
+
+# serve <path-substring> <json>: one answer of the curl stub.
+serve() {
+  local map="$BATS_TEST_TMPDIR/curl.map" f
+  f="$BATS_TEST_TMPDIR/answer.$(cat "$map" 2>/dev/null | wc -l)"
+  printf '%s\n' "$2" >"$f"
+  printf '%s|%s|0\n' "$1" "$f" >>"$map"
+  export STUB_CURL_MAP="$map"
+}
+
+busy_setup() {
+  export MOORING_RUN_DIR="$BATS_TEST_TMPDIR/run"
+  mkdir -p "${state%/*}"
+  printf '{"hostname": "127.0.0.1", "port": 4096, "password": "s3cret"}\n' >"$state"
+}
+
+@test "busy: an active session that waits for nothing counts as working" {
+  busy_setup
+  serve /api/session/active '{"data":{"ses_a":{"type":"running"}}}'
+  serve /api/session/ses_a/permission '{"data":[]}'
+  serve /api/session/ses_a/form '{"data":[]}'
+  run "$mod/busy.sh" --once
+  [ "$status" -eq 0 ]
+  [ -f "$MOORING_RUN_DIR/busy/opencode" ]
+  run mooring-busy check
+  [ "$status" -eq 0 ]
+  logged_re 'http://127\.0\.0\.1:4096/api/session/active$'
+  not_logged_re s3cret
+}
+
+@test "busy: no active session removes the marker" {
+  busy_setup
+  mkdir -p "$MOORING_RUN_DIR/busy" && touch "$MOORING_RUN_DIR/busy/opencode"
+  serve /api/session/active '{"data":{}}'
+  run "$mod/busy.sh" --once
+  [ "$status" -eq 1 ]
+  [ ! -e "$MOORING_RUN_DIR/busy/opencode" ]
+  run mooring-busy check
+  [ "$status" -eq 1 ]
+}
+
+@test "busy: a session that waits for a permission or an answer does not count" {
+  busy_setup
+  serve /api/session/active '{"data":{"ses_a":{"type":"running"},"ses_b":{"type":"running"}}}'
+  serve /api/session/ses_a/permission '{"data":[{"id":"per_1"}]}'
+  serve /api/session/ses_a/form '{"data":[]}'
+  serve /api/session/ses_b/permission '{"data":[]}'
+  serve /api/session/ses_b/form '{"data":[{"id":"frm_1"}]}'
+  run "$mod/busy.sh" --once
+  [ "$status" -eq 1 ]
+  [ ! -e "$MOORING_RUN_DIR/busy/opencode" ]
+}
+
+@test "busy: one session that works is enough" {
+  busy_setup
+  serve /api/session/active '{"data":{"ses_a":{"type":"running"},"ses_b":{"type":"running"}}}'
+  serve /api/session/ses_a/permission '{"data":[{"id":"per_1"}]}'
+  serve /api/session/ses_a/form '{"data":[]}'
+  serve /api/session/ses_b/permission '{"data":[]}'
+  serve /api/session/ses_b/form '{"data":[]}'
+  run "$mod/busy.sh" --once
+  [ "$status" -eq 0 ]
+  [ -f "$MOORING_RUN_DIR/busy/opencode" ]
+}
+
+@test "busy: a pending list that cannot be read counts as working" {
+  busy_setup
+  serve /api/session/active '{"data":{"ses_a":{"type":"running"}}}'
+  run "$mod/busy.sh" --once
+  [ "$status" -eq 0 ]
+  [ -f "$MOORING_RUN_DIR/busy/opencode" ]
+}
+
+@test "busy: a server that does not answer, or no service.json, is idle" {
+  busy_setup
+  mkdir -p "$MOORING_RUN_DIR/busy" && touch "$MOORING_RUN_DIR/busy/opencode"
+  run "$mod/busy.sh" --once
+  [ "$status" -eq 1 ]
+  [ ! -e "$MOORING_RUN_DIR/busy/opencode" ]
+  rm -f "$state"
+  run "$mod/busy.sh" --once
+  [ "$status" -eq 1 ]
 }
 
 @test "install: fetch.env pins the release's glibc archives" {

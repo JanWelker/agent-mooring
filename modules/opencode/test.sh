@@ -66,6 +66,17 @@ check "opencode in a shell finds the running service" \
 check "opencode pair issues a link for the forwarded port" \
   grep -qE "http://localhost:$MOORING_OPENCODE_PORT/auth/connect/[A-Za-z0-9_-]+" \
   <("$oc" pair --url "http://localhost:$MOORING_OPENCODE_PORT" 2>&1)
+# The busy watcher's signal: the route exists in this release, and a server
+# with no turn is idle.
+active() {
+  curl -fsS -m 5 -u "opencode:$(jq -r '.password // ""' "$state")" \
+    "http://127.0.0.1:$MOORING_OPENCODE_PORT/api/session/active"
+}
+idle() {
+  ! bash /opt/mooring/modules/opencode/busy.sh --once
+}
+check "the server lists its active sessions, none now" jq -e '.data == {}' <(active)
+check "busy.sh reports an idle server as idle" idle
 
 if [ "$failures" -ne 0 ]; then
   echo "--- server log"
