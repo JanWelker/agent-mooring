@@ -46,3 +46,10 @@ libselinux-1.0
 # helm-docs. The same terms as GPL-3.0-or-later above, without the option of
 # a later version.
 GPL-3.0-only
+# Exact "package version license" entries apply only to that SBOM record.
+# These four Wolfi metapackages contain no files. Each recipe checks this
+# with test/tw/emptypackage: https://github.com/wolfi-dev/os/tree/main
+PQC-RFC-10024 1-r0 LicenseRef-scancode-ietf
+PQC-MLDSA 1-r0 NIST-PD
+PQC-MLKEM 1-r0 NIST-PD
+PQC-SLHDSA 1-r0 NIST-PD
