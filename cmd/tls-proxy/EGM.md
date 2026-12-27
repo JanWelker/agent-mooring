@@ -35,7 +35,7 @@ below; `probe` is described above, and any other arguments run the TLS sidecar [
 | `TLS_KEY` | `/tls/tls.key` | PEM private key file [main.go:main] |
 | `TLS_PORT` | `2222` | TCP port of the TLS listener, bound on all interfaces (`":"+port`) [main.go:main] |
 | `SSHD_ADDRESS` | `127.0.0.1:2223` | TCP address that decrypted traffic is forwarded to [main.go:main] |
-| `HTTP_ADDRESS` | empty | `host:port` of an HTTP server. When set, the listener offers the ALPN protocol `http/1.1`, and a connection that negotiated it is forwarded here instead of to `SSHD_ADDRESS` [main.go:main, main.go:tlsConfig, main.go:forward] |
+| `HTTP_ADDRESS` | empty | `host:port` of an HTTP server. When set, the listener offers the ALPN protocol `http/1.1`, and a connection that negotiated it, or that offered no ALPN and whose first four bytes are not `SSH-`, is forwarded here instead of to `SSHD_ADDRESS` [main.go:main, main.go:tlsConfig, main.go:forward, main.go:sniff] |
 | `TLS_RELOAD_INTERVAL` | `60` | Seconds between certificate reload checks; must be an integer `>= 1` [main.go:main] |
 | `TLS_MAX_CONNECTIONS` | `64` | Maximum connections in flight, handshakes included; must be an integer `>= 1` [main.go:main] |
 
@@ -58,7 +58,8 @@ Unexported internals (`main_test.go` exercises `newCertStore`, `reload`, `serve`
 - `serve(ln net.Listener, target, httpTarget string, limit int)`: `serveFunc` with `forward` to `target` and `httpTarget` as the handler [main.go:serve].
 - `tlsConfig(store *certStore, withHTTP bool) *tls.Config`: the listener's configuration; with `withHTTP` its `NextProtos` is `http/1.1` [main.go:tlsConfig].
 - `serveFunc(ln net.Listener, limit int, handle func(net.Conn))`: accept loop with a `limit`-sized slot semaphore, running `handle` for each connection that got a slot. It returns only when the listener is closed (`net.ErrClosed`) [main.go:serveFunc].
-- `forward(c net.Conn, target, httpTarget string)`: completes the TLS handshake, dials `httpTarget` when it is set and the connection negotiated `http/1.1`, else `target`, and hands both connections to `splice` [main.go:forward].
+- `forward(c net.Conn, target, httpTarget string)`: completes the TLS handshake, dials `httpTarget` when it is set and the connection negotiated `http/1.1` or, without ALPN, `sniff` returned four bytes other than `SSH-`, else `target`, writes the sniffed bytes to it and hands both connections to `splice` [main.go:forward].
+- `sniff(c net.Conn) []byte`: reads up to four bytes with a read deadline of `sniffWait` and returns what arrived [main.go:sniff].
 - `splice(c, b net.Conn)`: copies both ways, passes a half-close on to any side that has `CloseWrite`, and gives both connections `closeGrace` once one direction ended [main.go:splice].
 - `probe(addr string) error`: TLS handshake with `addr`, certificate unchecked, 5-second timeout [main.go:probe].
 - `certStore` with `newCertStore(certFile, keyFile)`, `get` (a `tls.Config.GetCertificate` callback), `reload() (changed bool, err error)` and `watch(every time.Duration)` [main.go:certStore].
@@ -79,7 +80,7 @@ Unexported internals (`main_test.go` exercises `newCertStore`, `reload`, `serve`
 - A connection over the limit is closed before the handshake, so `probe` fails while every slot is taken [main.go:serve, main.go:probe].
 - `reload` swaps the certificate only when the concatenated cert+key bytes differ from the last pair that loaded successfully. A missing or unreadable file, or a pair that does not parse (for example, during a Secret update), keeps the current certificate; the error is logged on each tick until it clears. Only the initial load is fatal [main.go:certStore.reload, main.go:certStore.watch, main.go:main].
 - Every client gets the same certificate whatever its SNI (`get` ignores the `ClientHelloInfo`), and there is no client authentication. Without `HTTP_ADDRESS` no ALPN protocol is offered, so any client that completes a TLS handshake reaches sshd, which does the authentication [main.go:certStore.get, main.go:main].
-- With `HTTP_ADDRESS` the only protocol offered is `http/1.1`. A client that offers it (alone or beside `h2`) reaches `HTTP_ADDRESS`; a client that offers no ALPN reaches sshd; a client that offers only other protocols fails the handshake and reaches neither. The HTTP server does its own authentication, and the bytes are passed on unchanged, WebSocket upgrades and event streams included [main.go:tlsConfig, main.go:forward].
+- With `HTTP_ADDRESS` the only protocol offered is `http/1.1`. A client that offers it (alone or beside `h2`) reaches `HTTP_ADDRESS`; a client that offers no ALPN is told apart by its first four bytes, read for at most `sniffWait` (1 second) and passed on to the backend: `SSH-`, or fewer than four bytes in that time, reaches sshd, and anything else reaches `HTTP_ADDRESS` (HTTP clients such as `ureq` offer no ALPN); a client that offers only other protocols fails the handshake and reaches neither. The HTTP server does its own authentication, and the bytes are passed on unchanged, WebSocket upgrades and event streams included [main.go:tlsConfig, main.go:forward, main.go:sniff].
 - Open connections keep the certificate they negotiated; only new handshakes see a reloaded certificate [main.go:certStore.get].
 - `certStore` fields `cert` and `loaded` are guarded by `mu` (RWMutex) [main.go:certStore].
 - Transient `Accept` errors are logged and retried after 100 ms [main.go:serveFunc].
@@ -109,4 +110,4 @@ Activator:
 
 ## Verification
 
-- Run: `go test ./cmd/tls-proxy/...` (repository-wide: `go test ./...`; CI runs `go test -race ./...`). Tests: `TestForwardAndReload`, `TestConnectionLimit`, `TestSlotFreedWhenBackendCloses`, `TestHalfCloseAnswerAfterClientEOF`, `TestHTTPByALPN`, `TestNoHTTPWithoutAddress` in `main_test.go`; `TestActivatorWakesAndPassesThrough`, `TestActivatorUnknownServerName`, `TestActivatorReapAndHold`, `TestParseRoutes` and `TestKubeScaler` in `activator_test.go`.
+- Run: `go test ./cmd/tls-proxy/...` (repository-wide: `go test ./...`; CI runs `go test -race ./...`). Tests: `TestForwardAndReload`, `TestConnectionLimit`, `TestSlotFreedWhenBackendCloses`, `TestHalfCloseAnswerAfterClientEOF`, `TestHTTPByALPN`, `TestHTTPByFirstBytesWithoutALPN`, `TestNoHTTPWithoutAddress` in `main_test.go`; `TestActivatorWakesAndPassesThrough`, `TestActivatorUnknownServerName`, `TestActivatorReapAndHold`, `TestParseRoutes` and `TestKubeScaler` in `activator_test.go`.

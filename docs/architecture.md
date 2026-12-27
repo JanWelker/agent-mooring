@@ -23,7 +23,7 @@ dropped, no privilege escalation and the default seccomp profile.
 | Container | Kind | Image | Present when | Job |
 | --- | --- | --- | --- | --- |
 | `fetch` | init container | agent image, `mooring-fetch` | an enabled module has software to fetch (`claude-code`, `opencode`, `rex`) | Phase 1: download and verify pinned software into the volume |
-| `tls` | native sidecar | tls-proxy image | `ingress.mode: gateway` | Terminate TLS on `:2222` and forward to sshd on `127.0.0.1:2223`. With `modules.opencode.https.enabled`, forward a connection that asked for HTTP/1.1 (ALPN) to the OpenCode server on loopback instead |
+| `tls` | native sidecar | tls-proxy image | `ingress.mode: gateway` | Terminate TLS on `:2222` and forward to sshd on `127.0.0.1:2223`. With `modules.opencode.https.enabled`, forward a connection that asked for HTTP/1.1 (ALPN), or for nothing without opening as ssh, to the OpenCode server on loopback instead |
 | `background` | native sidecar | agent image, `mooring-background` | an enabled module has background work (`github`, `repos`, `skills`) | Phase 3: network-bound, best-effort work |
 | `agent` | main container | agent image, `mooring-entrypoint` under `tini` | always | Phase 2: offline configuration, then the harness session and sshd |
 

@@ -94,8 +94,9 @@ spec:
           restartPolicy: Always
           {{- with $m.http }}
           # A module's HTTP server on loopback: a client that asks for
-          # HTTP/1.1 in the TLS handshake (ALPN) reaches it at
-          # https://<host>, every other client reaches sshd.
+          # HTTP/1.1 in the TLS handshake (ALPN), or asks for nothing and
+          # does not open with "SSH-", reaches it at https://<host>, every
+          # other client reaches sshd.
           env:
             - name: HTTP_ADDRESS
               value: {{ printf "127.0.0.1:%d" (int .port) | quote }}

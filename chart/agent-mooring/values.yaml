@@ -305,7 +305,8 @@ modules:
       # -- Serve the OpenCode server at `https://<session>.<ingress.domain>`,
       # the session's SSH host, so clients need no SSH port forward. Needs
       # `ingress.mode: gateway`: the `tls` sidecar tells HTTPS from SSH by the
-      # TLS handshake (ALPN `http/1.1`) and passes it on to the loopback port.
+      # TLS handshake (ALPN `http/1.1`), or without ALPN by the first bytes,
+      # and passes it on to the loopback port.
       # No extra host name, certificate, route or open port. WARNING: anyone
       # who can reach the Gateway can then try the server's password; with
       # `false` an SSH key is needed first.

@@ -8,8 +8,10 @@
 //
 // With HTTP_ADDRESS set, the same port also serves an HTTP server of the pod:
 // the proxy offers the ALPN protocol http/1.1, and a connection that
-// negotiated it goes to HTTP_ADDRESS instead of sshd. Browsers and HTTP
-// clients ask for it; ssh through `openssl s_client` does not.
+// negotiated it goes to HTTP_ADDRESS instead of sshd. Browsers ask for it;
+// ssh through `openssl s_client` does not, and neither do some HTTP clients,
+// so a connection without ALPN is told apart by its first bytes: an ssh
+// client opens with "SSH-", and anything else is HTTP.
 //
 // `tls-proxy activator` is another program in the same binary, the workers'
 // activator: see activator.go.
@@ -169,17 +171,23 @@ const closeGrace = 5 * time.Second
 // session. Once one direction has ended, both connections get closeGrace to
 // finish, so a client that stays silent after sshd closed cannot hold its
 // slot. A connection that negotiated alpnHTTP goes to httpTarget, which is
-// set only when the listener offers that protocol.
+// set only when the listener offers that protocol; so does one without ALPN
+// whose first bytes are not ssh's, and those bytes are passed on first.
 func forward(c net.Conn, target, httpTarget string) {
 	defer c.Close()
+	var first []byte
 	if t, ok := c.(*tls.Conn); ok {
 		_ = t.SetDeadline(time.Now().Add(10 * time.Second))
 		if err := t.Handshake(); err != nil {
 			return
 		}
 		_ = t.SetDeadline(time.Time{})
-		if httpTarget != "" && t.ConnectionState().NegotiatedProtocol == alpnHTTP {
-			target = httpTarget
+		if httpTarget != "" {
+			if t.ConnectionState().NegotiatedProtocol == alpnHTTP {
+				target = httpTarget
+			} else if first = sniff(t); len(first) == len(sshPrefix) && string(first) != sshPrefix {
+				target = httpTarget
+			}
 		}
 	}
 	b, err := net.DialTimeout("tcp", target, 10*time.Second)
@@ -188,8 +196,32 @@ func forward(c net.Conn, target, httpTarget string) {
 		return
 	}
 	defer b.Close()
+	if len(first) > 0 {
+		if _, err := b.Write(first); err != nil {
+			return
+		}
+	}
 
 	splice(c, b)
+}
+
+// sshPrefix opens every ssh client's identification string (RFC 4253, 4.2).
+const sshPrefix = "SSH-"
+
+// sniffWait is how long a client without ALPN gets to send its first bytes.
+// An ssh client may wait for sshd's banner instead, and then waits this long
+// for it.
+const sniffWait = time.Second
+
+// sniff returns the first len(sshPrefix) bytes of the client, or fewer when
+// it sent none within sniffWait. A read deadline leaves a TLS connection
+// usable, so the caller reads on afterwards.
+func sniff(c net.Conn) []byte {
+	buf := make([]byte, len(sshPrefix))
+	_ = c.SetReadDeadline(time.Now().Add(sniffWait))
+	n, _ := io.ReadFull(c, buf)
+	_ = c.SetReadDeadline(time.Time{})
+	return buf[:n]
 }
 
 // splice copies both ways between the client c and the backend b and passes
