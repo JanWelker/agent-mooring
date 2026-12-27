@@ -22,8 +22,8 @@ dropped, no privilege escalation and the default seccomp profile.
 
 | Container | Kind | Image | Present when | Job |
 | --- | --- | --- | --- | --- |
-| `fetch` | init container | agent image, `mooring-fetch` | an enabled module has software to fetch (`claude-code`, `rex`) | Phase 1: download and verify pinned software into the volume |
-| `tls` | native sidecar | tls-proxy image | `ingress.mode: gateway` | Terminate TLS on `:2222` and forward to sshd on `127.0.0.1:2223` |
+| `fetch` | init container | agent image, `mooring-fetch` | an enabled module has software to fetch (`claude-code`, `opencode`, `rex`) | Phase 1: download and verify pinned software into the volume |
+| `tls` | native sidecar | tls-proxy image | `ingress.mode: gateway` | Terminate TLS on `:2222` and forward to sshd on `127.0.0.1:2223`. With `modules.opencode.https.enabled`, forward a connection that asked for HTTP/1.1 (ALPN) to the OpenCode server on loopback instead |
 | `background` | native sidecar | agent image, `mooring-background` | an enabled module has background work (`github`, `repos`, `skills`) | Phase 3: network-bound, best-effort work |
 | `agent` | main container | agent image, `mooring-entrypoint` under `tini` | always | Phase 2: offline configuration, then the harness session and sshd |
 
@@ -198,14 +198,14 @@ sequenceDiagram
 `mooring-fetch` runs in the `fetch` init container. For each enabled module
 whose `module.yaml` has a `fetch` section, it downloads and verifies the
 software the image may not redistribute. Modules fetch in parallel, each
-under its `fetch.timeout`: 600 s for `claude-code`, 300 s for `rex`.
+under its `fetch.timeout`: 600 s for `claude-code` and `opencode`, 300 s for `rex`.
 
 Two methods exist:
 
 | Method | Module | Check |
 | --- | --- | --- |
 | `gpg-manifest` | `claude-code` | The image holds Anthropic's signing key and its fingerprint. The init container downloads `manifest.json` and its signature, checks that the signature's primary key has the pinned fingerprint, then checks the binary against the manifest's sha256 |
-| `sha256` | `rex` | The image holds the URL and sha256 of the pinned build for each architecture, written at build time. The init container downloads the archive and compares |
+| `sha256` | `opencode`, `rex` | The image holds the URL and sha256 of the pinned build for each architecture, written at build time. The init container downloads the archive and compares |
 
 Verified files go to `~/.local/share/mooring/fetch/<module>/<version>/`.
 `.complete` is written last. The link `current` points at the active
@@ -345,7 +345,7 @@ flowchart TB
   vfetch["verify-fetch<br/>mooring-fetch of every fetch module"]
   verify["verify<br/>the fetched files only"]
   bake["bake<br/>MOORING_BAKE modules<br/>to /opt/mooring/baked"]
-  baket["bake-test<br/>claude-code and rex"]
+  baket["bake-test<br/>claude-code, opencode and rex"]
   tlsb["tls-proxy-build<br/>go build ./cmd/tls-proxy"]
   tlsi["tls-proxy<br/>distroless static image"]
   image["image<br/>base, tools, modules, rootfs"]
@@ -370,9 +370,9 @@ flowchart TB
 | --- | --- |
 | `base` | Wolfi base image pinned by digest, the apk packages (openssh, openssl, tmux, git, gh, jq, yq, nodejs, python, gnupg, tzdata and others) and the `agent` user |
 | `tools` | Runs `tools/install.sh`, which downloads and verifies every `tools/*.yaml` into `/out`: kubectl, helm, argocd, cilium, bao, hadolint, kubeconform, git-cliff |
-| `modules` | Runs each `modules/<name>/install.sh` in name order: Anthropic's signing key, the Rex pin, the EGM plugin, the OpenAPPA bundle |
+| `modules` | Runs each `modules/<name>/install.sh` in name order: Anthropic's signing key, the OpenCode and Rex pins, the EGM plugin, the OpenAPPA bundle |
 | `verify-fetch`, `verify` | CI only. Fetch the pinned software of every fetch module with the same code as the init container, so CI checks the pins and Trivy scans the binaries. Never copied into the image |
-| `bake`, `bake-test` | Fetch software at build time into `/opt/mooring/baked`. `bake` follows `MOORING_BAKE` and is empty by default. `bake-test` always takes `claude-code` and `rex`, for the test image |
+| `bake`, `bake-test` | Fetch software at build time into `/opt/mooring/baked`. `bake` follows `MOORING_BAKE` and is empty by default. `bake-test` always takes `claude-code`, `opencode` and `rex`, for the test image |
 | `tls-proxy-build`, `tls-proxy` | Build the TLS sidecar and put it in a distroless static image |
 | `image` | The agent image without baked files: base, tools, modules and `rootfs/` |
 | `test` | `image` plus the baked files, so module tests can run offline. CI only |
@@ -385,7 +385,7 @@ flowchart TB
 `mooring-keepalive`), the `gh` and `argocd` token wrappers, `lib.sh`, the
 profile snippet, `/etc/tmux.conf` and `/etc/ssh/ssh_config.d/mooring.conf`.
 
-The public image has no Claude Code, no Rex and no Claude Agent SDK. A
+The public image has no Claude Code, no OpenCode, no Rex and no Claude Agent SDK. A
 license check in CI fails the build when the image has a license outside
 [`scripts/licenses-allowed.txt`](../scripts/licenses-allowed.txt) or has
 baked files. How the images are built, signed and released is on the

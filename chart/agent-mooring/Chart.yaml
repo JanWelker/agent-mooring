@@ -1,9 +1,9 @@
 apiVersion: v2
 name: agent-mooring
 description: >-
-  A long-running coding agent session in one pod, reachable over SSH. Claude
-  Code is the first harness; plugins, integrations and the Rex multiplexer are
-  modules turned on by switches.
+  A long-running coding agent session in one pod, reachable over SSH. The
+  harness (Claude Code or the OpenCode server), plugins, integrations and the
+  Rex multiplexer are modules turned on by switches.
 type: application
 # Set by the release workflow; the image, the tls-proxy image and the chart
 # share one version.

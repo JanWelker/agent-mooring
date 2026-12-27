@@ -21,6 +21,7 @@ the volume and how to remove that state.
 | `github` | integration | - | configure, background | GitHub token for gh and git over HTTPS, read on every call, and the git identity of its user |
 | `mcp` | integration | `claude-code` | configure | User-scope MCP servers for Claude Code from the chart, merged into ~/.claude.json |
 | `openappa` | plugin (claude-code) | `claude-code` | build, configure | OpenAPPA policy enforcement for Claude Code, restored offline from a bundle made at build time |
+| `opencode` | harness | - | build, fetch, configure, session | OpenCode server in session main for remote OpenCode clients, fetched at start-up and checked against the release's checksums |
 | `repos` | integration | `github` | background | Work repositories cloned once into the PVC; never pulled or reset |
 | `rex` | runtime | - | build, fetch, configure | Rex session multiplexer; runs the harness session when enabled, with tmux as fallback |
 | `skills` | integration | `github` | background, session-start | A shared skills repository cloned into ~/.claude/skills and kept current by fast-forward |
@@ -34,6 +35,7 @@ the volume and how to remove that state.
 | `github` | [modules/github](../modules/github/README.md) |
 | `mcp` | [modules/mcp](../modules/mcp/README.md) |
 | `openappa` | [modules/openappa](../modules/openappa/README.md) |
+| `opencode` | [modules/opencode](../modules/opencode/README.md) |
 | `repos` | [modules/repos](../modules/repos/README.md) |
 | `rex` | [modules/rex](../modules/rex/README.md) |
 | `skills` | [modules/skills](../modules/skills/README.md) |
@@ -76,9 +78,15 @@ Without `secret.name`, the chart expects a Secret named
 creates one ExternalSecret per module that needs a Secret; see
 [Values](values.md).
 
-At most one harness may be enabled. Today `claude-code` is the only one.
+At most one harness may be enabled: `claude-code`, which runs Claude Code in
+a terminal of the pod, or `opencode`, which runs the OpenCode server for
+clients on your own machine.
 
 ## Modules and the harness
+
+The plugins `egm` and `openappa` and the integration `mcp` are for Claude
+Code: each requires `claude-code`, so the chart refuses them with `opencode`.
+`github`, `repos`, `skills`, `argocd` and `rex` work with either harness.
 
 Plugin modules are plugins for a harness. The image holds the EGM plugin
 read-only. When `claude-code` and `egm` are both enabled, `claude-code`'s
@@ -134,8 +142,8 @@ Steps:
 
    `kind` is `harness`, `plugin`, `integration` or `runtime`. A plugin also
    sets `plugin.for`. Software the module pins gets a `version:` line with a
-   `# renovate:` comment above it. Software the image may not redistribute
-   gets a `fetch` section.
+   `# renovate:` comment above it. Software the image may not redistribute,
+   or that is too large for it, gets a `fetch` section.
 2. Add the scripts you need. They are executable bash with
    `set -euo pipefail` that source `/usr/local/lib/mooring/lib.sh`. Keep
    `configure.sh` offline: it may write files, make links and call `env_set`.
@@ -156,6 +164,7 @@ Steps:
    | `files` | `{path, mode, content}` entries, mounted under `/etc/mooring/<name>/` |
    | `secrets` | `{name, key}` entries, mounted under `/var/run/secrets/mooring/<name>/` |
    | `settings` | A map merged into Claude Code's managed settings |
+   | `http` | `{port}`: the `tls` sidecar passes HTTPS for the pod's host on to this loopback port. Gateway mode; one module at most |
 
 5. Add `modules.<name>` to `chart/agent-mooring/values.yaml`, with a
    `# --` comment on each key, and to `values.schema.json`.

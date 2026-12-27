@@ -6,6 +6,11 @@
 // are served at once and the rest are closed on accept: the listener is public
 // and a handshake costs memory before anyone has authenticated.
 //
+// With HTTP_ADDRESS set, the same port also serves an HTTP server of the pod:
+// the proxy offers the ALPN protocol http/1.1, and a connection that
+// negotiated it goes to HTTP_ADDRESS instead of sshd. Browsers and HTTP
+// clients ask for it; ssh through `openssl s_client` does not.
+//
 // `tls-proxy activator` is another program in the same binary, the workers'
 // activator: see activator.go.
 //
@@ -46,6 +51,12 @@ func main() {
 		return
 	}
 	target := env("SSHD_ADDRESS", "127.0.0.1:2223")
+	httpTarget := os.Getenv("HTTP_ADDRESS")
+	if httpTarget != "" {
+		if _, _, err := net.SplitHostPort(httpTarget); err != nil {
+			log.Fatalf("HTTP_ADDRESS must be host:port: %v", err)
+		}
+	}
 	interval, err := strconv.Atoi(env("TLS_RELOAD_INTERVAL", "60"))
 	if err != nil || interval < 1 {
 		log.Fatalf("TLS_RELOAD_INTERVAL must be a positive number of seconds")
@@ -62,10 +73,7 @@ func main() {
 	}
 	go store.watch(time.Duration(interval) * time.Second)
 
-	ln, err := tls.Listen("tcp", ":"+port, &tls.Config{
-		GetCertificate: store.get,
-		MinVersion:     tls.VersionTLS12,
-	})
+	ln, err := tls.Listen("tcp", ":"+port, tlsConfig(store, httpTarget != ""))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -77,7 +85,24 @@ func main() {
 		os.Exit(0)
 	}()
 
-	serve(ln, target, limit)
+	serve(ln, target, httpTarget, limit)
+}
+
+// alpnHTTP is the ALPN protocol that marks a connection as HTTP.
+const alpnHTTP = "http/1.1"
+
+// tlsConfig is the listener's configuration. With withHTTP it offers alpnHTTP,
+// so a client that asks for it gets it; h2 is not offered, because the proxy
+// passes bytes on and the backend speaks HTTP/1.1.
+func tlsConfig(store *certStore, withHTTP bool) *tls.Config {
+	cfg := &tls.Config{
+		GetCertificate: store.get,
+		MinVersion:     tls.VersionTLS12,
+	}
+	if withHTTP {
+		cfg.NextProtos = []string{alpnHTTP}
+	}
+	return cfg
 }
 
 // probe completes a TLS handshake with the proxy at addr. A connection over
@@ -105,8 +130,8 @@ func env(name, fallback string) string {
 // serve accepts until the listener fails, and drops a connection arriving
 // while limit are in flight, handshakes included. Handshake errors are not
 // logged: every TCP probe is one.
-func serve(ln net.Listener, target string, limit int) {
-	serveFunc(ln, limit, func(c net.Conn) { forward(c, target) })
+func serve(ln net.Listener, target, httpTarget string, limit int) {
+	serveFunc(ln, limit, func(c net.Conn) { forward(c, target, httpTarget) })
 }
 
 // serveFunc is the accept loop of serve with handle run for each connection
@@ -143,8 +168,9 @@ const closeGrace = 5 * time.Second
 // reaches sshd. There is no idle timeout: sshd's ClientAlive ends a dead
 // session. Once one direction has ended, both connections get closeGrace to
 // finish, so a client that stays silent after sshd closed cannot hold its
-// slot.
-func forward(c net.Conn, target string) {
+// slot. A connection that negotiated alpnHTTP goes to httpTarget, which is
+// set only when the listener offers that protocol.
+func forward(c net.Conn, target, httpTarget string) {
 	defer c.Close()
 	if t, ok := c.(*tls.Conn); ok {
 		_ = t.SetDeadline(time.Now().Add(10 * time.Second))
@@ -152,6 +178,9 @@ func forward(c net.Conn, target string) {
 			return
 		}
 		_ = t.SetDeadline(time.Time{})
+		if httpTarget != "" && t.ConnectionState().NegotiatedProtocol == alpnHTTP {
+			target = httpTarget
+		}
 	}
 	b, err := net.DialTimeout("tcp", target, 10*time.Second)
 	if err != nil {

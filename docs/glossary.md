@@ -18,8 +18,9 @@ to a map with keys such as `kind`, `env`, `egress`, `files`, `secrets` and
 `settings`. The chart renders the fragment of every enabled module and merges
 the results. See [Modules](modules.md).
 
-**Harness.** The module that runs the coding agent in the session. Today
-that is `claude-code`. At most one harness may be enabled.
+**Harness.** The module that runs the coding agent in the session:
+`claude-code`, or `opencode` for the OpenCode server. At most one harness may
+be enabled.
 
 **Hold.** A message from a worker to the activator, `POST /hold/<name>`, that
 says the worker is in use. `mooring-keepalive` sends one every 60 seconds while

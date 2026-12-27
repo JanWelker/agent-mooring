@@ -228,7 +228,9 @@ under its own name, `mooring-<session>-<name>`.
 - Work that is not a Claude Code turn and has no open connection does not keep
   a worker awake. See [Busy is not idle](#busy-is-not-idle).
 - Only the `claude-code` module sends the busy signal. A worker without it
-  stops after `idleTimeout` with no connection.
+  stops after `idleTimeout` with no connection. With the `opencode` harness,
+  the SSH port forward to the worker's server is that connection: keep it
+  open while the agent works.
 - A worker's name is a DNS label, and `mooring-<session>-<name>` is at most 52
   characters.
 - One activator per session. Its pod is replaced, not run twice, on upgrade.

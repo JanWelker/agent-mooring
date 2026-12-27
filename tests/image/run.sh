@@ -7,7 +7,7 @@
 # Public image: the empty pod (no module: sshd answers, no harness runs,
 # mooring-status is clean), phase 2 with every module enabled and no
 # network, every tool's version, /opt/mooring read-only, and no Claude Code,
-# Rex or Agent SDK files. Test image (Claude Code and Rex baked in): phase 2
+# Rex or Agent SDK files. Test image (Claude Code, OpenCode and Rex baked in): phase 2
 # with every module enabled after phase 1 from the baked copies, and each
 # module's test.sh with only that module and its `requires` enabled.
 #
@@ -270,8 +270,8 @@ check_empty_pod() {
     echo "a tmux session main exists"
     return 1
   fi
-  if docker exec "$c" pgrep -a claude; then
-    echo "a claude process runs"
+  if docker exec "$c" pgrep -a 'claude|opencode'; then
+    echo "a claude or opencode process runs"
     return 1
   fi
 
@@ -287,8 +287,8 @@ check_empty_pod() {
       echo "mooring-status lists a failure"
       return 1
     fi
-    echo "ssh login: the CLIs are on PATH and claude and rex are not"
-    ssh_run "$port" 'set -e; for t in kubectl helm argocd cilium bao appa gh git jq yq tmux; do command -v "$t"; done; ! command -v claude; ! command -v rex'
+    echo "ssh login: the CLIs are on PATH and claude, opencode and rex are not"
+    ssh_run "$port" 'set -e; for t in kubectl helm argocd cilium bao appa gh git jq yq tmux; do command -v "$t"; done; ! command -v claude; ! command -v opencode; ! command -v rex'
   else
     echo "no ssh client on this machine; the banner check stands in for the login"
   fi

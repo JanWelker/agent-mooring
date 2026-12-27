@@ -69,7 +69,8 @@ who share one shell.
 | Someone connects to SSH | Public-key login for `agent` only. Password and keyboard-interactive login are off. In `gateway` mode, TLS ends in the `tls` sidecar, which is a static binary without a shell. The sidecar serves at most 64 connections at once and frees a slot a few seconds after either side closes. Its liveness probe restarts it when no slot is free. sshd exempts loopback from its per-source penalties, because every client behind the sidecar comes from `127.0.0.1` | Many open connections from one client still fill the slots until the restart, which ends every connection. In `loadBalancer` mode sshd faces the network directly. Restrict the sources with `ingress.loadBalancer.sourceRanges` |
 | A stolen SSH key | Remove it from `ssh.authorizedKeys` and upgrade. sshd reads the keys from the read-only ConfigMap mount, never from the home volume, and a changed ConfigMap restarts the pod | Until the pod restarts, an open connection stays open |
 | The agent adds an SSH key or a login script for itself | sshd reads `authorized_keys` only from `/etc/mooring/ssh/authorized_keys`, which the agent cannot write, and does not run `~/.ssh/rc` (`PermitUserRC no`). A key added by hand in the pod does not work; every key must be in `ssh.authorizedKeys` | None known |
-| The agent pushes to a protected branch or merges a PR | Deny rules in the managed settings, as a guard | See [Deny rules](#deny-rules). Branch protection is the real control |
+| The agent pushes to a protected branch or merges a PR | Deny rules in the managed settings, as a guard | See [Deny rules](#deny-rules). Branch protection is the real control. The rules are Claude Code's: with the `opencode` harness the chart sets none |
+| Someone connects to the OpenCode server | It listens on loopback only, and the chart opens no port for it. A client comes in through an SSH port forward, so through your SSH key, and then needs the server's password or a one-time pairing link | With `modules.opencode.https.enabled` the password is the only control. See [The OpenCode server](#the-opencode-server) |
 | The agent leaks or misuses a token | Tokens are Secrets mounted as files, never copied to the volume or the env file | The agent can read the file. See [Tokens](#tokens) |
 | The agent reaches hosts it should not | Network policy | See [Network policy](#network-policy) |
 | The agent changes the cluster | `rbac.access: none` by default, namespaced Roles only | See [RBAC](#rbac) |
@@ -114,6 +115,39 @@ are the only barrier, and they are weak.
 
 You can extend the list with `modules.claude-code.settings`. A list you give
 replaces the default list, so copy the defaults you want to keep.
+
+## The OpenCode server
+
+With the `opencode` module the pod runs an HTTP server that can run commands
+as `agent`. Three things stand between it and a client:
+
+- It listens on `127.0.0.1`. The module writes that address on every start,
+  and the chart adds no Service port and no ingress rule: the pod's ingress
+  stays TCP 2222.
+- You reach loopback through `ssh -L`, which sshd allows
+  (`AllowTcpForwarding local`). That needs a key in `ssh.authorizedKeys`.
+- Every request needs the server's password. OpenCode generates it and keeps
+  it in `~/.config/opencode/service.json` on the home volume. A browser or
+  the desktop app gets in with a one-time link from `opencode pair`, which
+  only someone logged in to the pod can make.
+
+`modules.opencode.https.enabled` removes the second of the three. In
+`gateway` mode the `tls` sidecar then passes a connection that asked for
+HTTP/1.1 in its TLS handshake (ALPN) on to the server, and every other
+connection to sshd, so the server answers at `https://<session>.<domain>`.
+Anyone who can reach the Gateway can send it requests, and only the password
+stands in the way: 256 random bits, with no limit on the rate of attempts
+and no second factor. The password and a pairing link still come over SSH.
+Leave the option off unless you need a client that cannot forward a port.
+
+Limits: the agent can read the password, as it can read everything on the
+home volume, and every process in the pod can reach loopback. The password
+is not rotated for you. `opencode pair --remote` publishes the server through
+a tunnel service on the internet; `networkPolicy.type: cilium` blocks that,
+a plain NetworkPolicy does not. The chart's deny rules do not exist for
+OpenCode: set its `permission` rules in `modules.opencode.config`, and
+protect your branches. Details are in the
+[module's README](../modules/opencode/README.md#security).
 
 ## Tokens
 
@@ -285,8 +319,8 @@ the release workflow, not in GHCR. So verify with cosign against the identity
 
 **What the image contains.** Wolfi packages, the tools in `tools/` and the
 module payloads. A license check in CI fails on a license outside the allow
-list and on any baked file. The public image holds no Claude Code, Rex or
-Claude Agent SDK.
+list and on any baked file. The public image holds no Claude Code, OpenCode,
+Rex or Claude Agent SDK.
 
 **Build-time downloads.** Each tool in `tools/*.yaml` is checked against a
 checksum or a signature that the build downloads from the vendor over HTTPS.
@@ -295,18 +329,19 @@ vendor published, not that the vendor was not compromised. The EGM plugin is
 checked against a pinned commit. OpenAPPA is checked against its release's
 `SHA256SUMS`. Renovate proposes every version change as a pull request.
 
-**Fetched binaries.** The pod downloads two things that the image may not
-contain:
+**Fetched binaries.** The pod downloads what the image may not contain, and
+OpenCode, which is too large for it:
 
 | Software | Verification at start | Trust root |
 | --- | --- | --- |
 | Claude Code | The release manifest's GPG signature must verify and its primary key must equal the fingerprint in the image. Then the binary's sha256 must equal the manifest's entry for this architecture | Anthropic's signing key, with the key and fingerprint fixed in the image at build |
 | Rex | The archive's sha256 must equal the value pinned in the image | The release API response at image build time |
+| OpenCode | The archive's sha256 must equal the value pinned in the image | The GitHub release's `SHA256SUMS` at image build time |
 
 A failed check keeps the pod in `Init`, and nothing unverified is installed.
 The files live on the home volume, which the agent can write, so the checks
 run again on every start: the cached binary must still match the pinned
-archive sha256 (Rex), or the stored manifest must still carry a valid
+archive sha256 (Rex, OpenCode), or the stored manifest must still carry a valid
 signature from the pinned key and the binary must match it (Claude Code). A
 cached version that fails is deleted and downloaded again. Because the trust
 root is in the image, a file the agent replaced or a version directory it
@@ -322,8 +357,8 @@ image's `PATH` holds only the system directories. The start-up scripts
 scripts they run, `mooring-session-start`) start with `#!/bin/bash`, set
 `PATH` to the system directories and start sshd by its path, and the probes
 run `/bin/bash`. Login shells, tmux and Rex panes and the harness session
-add `~/.local/bin` after the system directories: `claude`, `rex`, `clappa`
-and what you install there still run, but a file there cannot replace a
+add `~/.local/bin` after the system directories: `claude`, `opencode`, `rex`,
+`clappa` and what you install there still run, but a file there cannot replace a
 system command such as `bash`, `gpg` or `sshd`. Files the programs read
 from the home directory, such as `~/.bashrc` in login shells and panes, are
 not covered by this.

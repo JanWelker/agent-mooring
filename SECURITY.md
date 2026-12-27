@@ -31,7 +31,7 @@ is the way to get a fix. See [Releases](docs/release.md).
 In scope: the container images, the Helm chart, the module and runtime scripts,
 the TLS sidecar and the release workflow.
 
-Out of scope: weaknesses in Claude Code, Rex, OpenAPPA or another upstream
+Out of scope: weaknesses in Claude Code, OpenCode, Rex, OpenAPPA or another upstream
 project (report those upstream), and the limits that
 [docs/security.md](docs/security.md) already describes, such as the deny
 rules being a guard and not a boundary.

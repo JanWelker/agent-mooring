@@ -121,14 +121,15 @@ RUN set -e; \
     done; \
     chmod -R a+rX,a-w /out/mooring/baked
 
-# The same for the `test` target, which always bakes Claude Code and Rex.
+# The same for the `test` target, which always bakes Claude Code, OpenCode
+# and Rex.
 FROM modules AS bake-test
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG CLAUDE_CODE_VERSION=""
 COPY rootfs/ /
 RUN set -e; \
     mkdir -p /out; \
-    list="claude-code rex"; \
+    list="claude-code opencode rex"; \
     if [ ! -x /usr/local/bin/mooring-fetch ]; then \
       echo "mooring-fetch is not in this tree; nothing baked"; exit 0; \
     fi; \
@@ -204,8 +205,8 @@ EXPOSE 2222 2223
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/mooring-entrypoint"]
 
-# CI only (--target test): the image with Claude Code and Rex baked in. It is
-# never pushed.
+# CI only (--target test): the image with Claude Code, OpenCode and Rex baked
+# in. It is never pushed.
 FROM image AS test
 COPY --from=bake-test /out/ /opt/
 

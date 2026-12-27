@@ -55,7 +55,7 @@ kubectl logs -n <namespace> mooring-<session>-0 -c tls
 
 | Container | What its log shows |
 | --- | --- |
-| `fetch` | Phase 1: each download, each check, the module and the reason for a failure. Present when `claude-code` or `rex` is on |
+| `fetch` | Phase 1: each download, each check, the module and the reason for a failure. Present when `claude-code`, `opencode` or `rex` is on |
 | `agent` | Phase 2, the session launcher and sshd, including each login attempt |
 | `background` | Phase 3: clones, the skills update, the git identity. Present when `github`, `repos` or `skills` is on |
 | `tls` | The TLS sidecar's connection and certificate messages. Present in `gateway` mode |
@@ -73,6 +73,7 @@ container keeps its log while the pod exists.
 | --- | --- | --- |
 | Pod stays in `Init:0/1` or `Init:Error` | `kubectl logs -c fetch`, `kubectl describe pod` | The download or a check failed. The log names the module, the URL and the reason. Nothing unverified was installed |
 | Pod Ready, no Claude Code in the session | `mooring-status`, `kubectl logs -c agent` | The binary was not fetched, or `session.sh` failed. Check the `claude-code` row |
+| OpenCode client cannot connect | `mooring-status`, `ssh agent@<host> opencode service status` | `stopped`: the binary was not fetched or the server failed, see session `main`. A URL: check the port forward, or with `modules.opencode.https.enabled` that the client reaches `https://<host>`; a `401` means a wrong password |
 | `repos`, `skills` or `github` row failed | `kubectl logs -c background` | GitHub is unreachable, the token is missing or too narrow. The pod and SSH still work. The session starts in `$HOME` once it has waited at most 120 s for the clone |
 | `Permission denied (publickey)` | `ssh.authorizedKeys` in your values, `kubectl logs -c agent` | The key is not in `ssh.authorizedKeys`. sshd reads only that list, from `/etc/mooring/ssh/authorized_keys`; a key added to `~/.ssh/authorized_keys` in the pod is ignored |
 | Login works, no tmux session | `ls ~/.mooring-hold` | The hold file exists. Remove it and run `/opt/mooring/modules/claude-code/session.sh` |
@@ -222,6 +223,7 @@ The paths a mirror must serve:
 | Module | Paths |
 | --- | --- |
 | `claude-code` | `/claude-code-releases/<version>/manifest.json`, `.../manifest.json.sig` and `.../<platform>/claude`, with `<platform>` `linux-x64` or `linux-arm64` |
+| `opencode` | The path of the URLs in `/opt/mooring/modules/opencode/fetch.env` of the image |
 | `rex` | The path of the URLs in `/opt/mooring/modules/rex/fetch.env` of the image |
 
 `extraEgress` is needed because the network policy otherwise allows only

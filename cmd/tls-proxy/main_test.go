@@ -92,7 +92,7 @@ func TestForwardAndReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go serve(ln, backend.Addr().String(), 8)
+	go serve(ln, backend.Addr().String(), "", 8)
 
 	c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
@@ -167,7 +167,7 @@ func TestConnectionLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go serve(ln, backend.Addr().String(), 1)
+	go serve(ln, backend.Addr().String(), "", 1)
 
 	cfg := &tls.Config{InsecureSkipVerify: true}
 	first, err := tls.Dial("tcp", ln.Addr().String(), cfg)
@@ -249,7 +249,7 @@ func TestSlotFreedWhenBackendCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go serve(ln, backend.Addr().String(), 1)
+	go serve(ln, backend.Addr().String(), "", 1)
 
 	silent, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
@@ -313,7 +313,7 @@ func TestHalfCloseAnswerAfterClientEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go serve(ln, backend.Addr().String(), 1)
+	go serve(ln, backend.Addr().String(), "", 1)
 
 	c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
@@ -337,5 +337,103 @@ func TestHalfCloseAnswerAfterClientEOF(t *testing.T) {
 			t.Fatal("the slot was not freed after both sides closed")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// banner starts a backend that greets every connection with name and closes.
+func banner(t *testing.T, name string) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte(name))
+			_ = c.Close()
+		}
+	}()
+	return ln
+}
+
+// greeting connects with the ALPN protocols given and returns the negotiated
+// protocol and what the backend said.
+func greeting(t *testing.T, addr string, protos ...string) (string, string) {
+	t.Helper()
+	c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, NextProtos: protos})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	data, _ := io.ReadAll(c)
+	return c.ConnectionState().NegotiatedProtocol, string(data)
+}
+
+func TestHTTPByALPN(t *testing.T) {
+	dir := t.TempDir()
+	writePair(t, dir, "alpn.test")
+	store, err := newCertStore(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshd := banner(t, "sshd")
+	web := banner(t, "web")
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsConfig(store, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go serve(ln, sshd.Addr().String(), web.Addr().String(), 8)
+
+	for _, tc := range []struct {
+		name       string
+		protos     []string
+		proto, got string
+	}{
+		{"no ALPN, as ssh through openssl s_client", nil, "", "sshd"},
+		{"an HTTP/1.1 client", []string{"http/1.1"}, "http/1.1", "web"},
+		{"a browser, which prefers h2", []string{"h2", "http/1.1"}, "http/1.1", "web"},
+	} {
+		proto, got := greeting(t, ln.Addr().String(), tc.protos...)
+		if proto != tc.proto || got != tc.got {
+			t.Errorf("%s: negotiated %q and reached %q, want %q and %q", tc.name, proto, got, tc.proto, tc.got)
+		}
+	}
+
+	// A client that speaks only something else is refused in the handshake
+	// and reaches neither backend.
+	if c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}}); err == nil {
+		c.Close()
+		t.Error("an h2-only client completed the handshake")
+	}
+}
+
+func TestNoHTTPWithoutAddress(t *testing.T) {
+	dir := t.TempDir()
+	writePair(t, dir, "plain.test")
+	store, err := newCertStore(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshd := banner(t, "sshd")
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsConfig(store, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go serve(ln, sshd.Addr().String(), "", 8)
+
+	// Without HTTP_ADDRESS no protocol is offered: every client reaches sshd.
+	proto, got := greeting(t, ln.Addr().String(), "http/1.1")
+	if proto != "" || got != "sshd" {
+		t.Errorf("negotiated %q and reached %q, want no protocol and sshd", proto, got)
 	}
 }

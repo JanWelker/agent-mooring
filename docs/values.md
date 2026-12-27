@@ -1,6 +1,6 @@
 # Chart values
 
-A long-running coding agent session in one pod, reachable over SSH. Claude Code is the first harness; plugins, integrations and the Rex multiplexer are modules turned on by switches.
+A long-running coding agent session in one pod, reachable over SSH. The harness (Claude Code or the OpenCode server), plugins, integrations and the Rex multiplexer are modules turned on by switches.
 
 ## Requirements
 
@@ -53,6 +53,10 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.mcp.servers | object | `{}` | MCP servers, merged into `~/.claude.json` on start; a server removed here is removed there, servers added by hand are kept. WARNING: stored in a plain ConfigMap and in the Helm release; never put a token, an `Authorization` header or any other secret here. Write `${NAME}` and list NAME in `secretEnv`. |
 | modules.openappa.enabled | bool | `false` | Plugin: OpenAPPA guardrails for Claude Code, from the image. Requires `claude-code`. |
 | modules.openappa.policy | string | `""` | Root OpenAPPA policy (`appa.toml`), installed over `~/.config/appa/appa.toml` when it loads. Empty leaves the policy on the PVC alone. |
+| modules.opencode.config | object | `{}` | Merged over the chart's default OpenCode config and mounted as `/etc/mooring/opencode/opencode.json` (`OPENCODE_CONFIG`). The default turns `autoupdate` off, because the image pins the version. WARNING: stored in a plain ConfigMap and in the Helm release; never put an API key here. Sign in with `opencode auth login` in the pod, or from a client. |
+| modules.opencode.enabled | bool | `false` | Harness: the OpenCode server (opencode.ai), downloaded and verified by the `fetch` init container and run in session `main` in place of an agent in a terminal. Remote OpenCode clients (terminal, desktop app, browser) reach it through an SSH port forward. At most one harness may be enabled. |
+| modules.opencode.https.enabled | bool | `false` | Serve the OpenCode server at `https://<session>.<ingress.domain>`, the session's SSH host, so clients need no SSH port forward. Needs `ingress.mode: gateway`: the `tls` sidecar tells HTTPS from SSH by the TLS handshake (ALPN `http/1.1`) and passes it on to the loopback port. No extra host name, certificate, route or open port. WARNING: anyone who can reach the Gateway can then try the server's password; with `false` an SSH key is needed first. |
+| modules.opencode.port | int | `4096` | Loopback TCP port of the server. |
 | modules.repos.enabled | bool | `false` | Integration: GitHub repositories cloned once into the home volume; never pulled or reset. Requires `github`. |
 | modules.repos.list | list | `[]` | Repositories as `{repo, path}`: `repo` is `owner/name`, `path` defaults to `~/<name>`. |
 | modules.rex.enabled | bool | `false` | Runtime: run the harness session in a Rex server (superlogical.com) instead of tmux, downloaded and verified by the `fetch` init container. |

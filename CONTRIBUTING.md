@@ -135,8 +135,8 @@ secret is a module instead.
 | End to end on kind | `tests/e2e/kind.sh` | `make e2e` |
 | Go | `cmd/tls-proxy/main_test.go` | `make go` |
 
-A module's `test.sh` runs in CI inside the `test` image, which has Claude Code
-and Rex baked in. It must use a temporary `HOME`.
+A module's `test.sh` runs in CI inside the `test` image, which has Claude
+Code, OpenCode and Rex baked in. It must use a temporary `HOME`.
 
 The scripts read their paths from environment variables, so the tests can
 run them against temporary directories. These variables exist for tests only
@@ -151,7 +151,7 @@ and have production defaults. Do not set them in a chart:
 `TOOLS_DIR` and `TARGETARCH`.
 
 Scripts call external programs by bare name (`curl`, `gpg`, `gh`, `git`,
-`claude`, `tmux`, `rex`, `jq`, `yq`), so a test puts a stub first on
+`claude`, `opencode`, `tmux`, `rex`, `jq`, `yq`), so a test puts a stub first on
 `PATH`. `lib.sh` resets `PATH` to `MOORING_SYSTEM_PATH`, so a test sets that
 too (the unit tests' `setup_env` does), and `mooring-entrypoint` starts
 `MOORING_SSHD` (default `/usr/sbin/sshd`). Scripts that ship in the image

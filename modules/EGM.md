@@ -38,7 +38,7 @@ implementation).
 
 | File | Module | Read by |
 | --- | --- | --- |
-| `/opt/mooring/modules/<name>/fetch.env` (`VERSION`, `URL_AMD64`, `SHA256_AMD64`, `URL_ARM64`, `SHA256_ARM64`) | `sha256` fetch modules (`rex`) | `mooring-fetch` |
+| `/opt/mooring/modules/<name>/fetch.env` (`VERSION`, `URL_AMD64`, `SHA256_AMD64`, `URL_ARM64`, `SHA256_ARM64`) | `sha256` fetch modules (`opencode`, `rex`) | `mooring-fetch` |
 | `/opt/mooring/modules/<name>/key.asc`, `fingerprint`, `default-version` | `gpg-manifest` modules (`claude-code`) | `mooring-fetch` |
 | `/opt/mooring/plugins/<name>/.claude-plugin/plugin.json` | plugins with a plugin directory (`egm`) | `claude-code/configure.sh` links it into `/run/mooring/plugins/` |
 | `/opt/mooring/plugins/openappa/bundle.tar.gz`, `bundle.sha256`, `release` | `openappa` | `openappa/configure.sh` |
@@ -53,7 +53,9 @@ with `fromYaml`. Keys: `kind` (required, equal to `module.yaml`),
 module has `background.sh`), `env`, `egress`, `ciliumEgress`, `files`
 (below `/etc/mooring/<name>/`), `secrets` (`{name, key, path?}`, mounted
 below `/var/run/secrets/mooring/<name>/`), `settings` (merged into Claude
-Code's managed settings). `kind`, `requires`, `fetch` and `background` are
+Code's managed settings), `http` (`{port}`: in gateway mode the `tls` sidecar
+passes HTTPS for the pod's host on to this loopback port; one module at
+most). `kind`, `requires`, `fetch` and `background` are
 plain YAML at the top level, so `scripts/check-modules.sh` can read them
 without Helm.
 
@@ -74,8 +76,8 @@ only by tests: `MOORING_RUN_DIR` (`/tmp/mooring`), `MOORING_STATUS_DIR`
 `PATH`: sourcing `lib.sh` sets it to the system directories
 (`MOORING_SYSTEM_PATH`, overridden only by tests), so nothing on the
 agent-writable home volume is looked up; `user_bin_path` appends
-`~/.local/bin`, for scripts that run a fetched binary (`claude-code`'s
-`session.sh`, `rex` and `openappa`'s `configure.sh`).
+`~/.local/bin`, for scripts that run a fetched binary (`claude-code`'s and
+`opencode`'s `session.sh`, `rex` and `openappa`'s `configure.sh`).
 
 Tokens: `mooring-token <module>` prints `$MOORING_TOKEN_DIR/<module>/token`;
 scripts never write a token to the PVC or the env file.

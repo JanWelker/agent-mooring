@@ -292,6 +292,31 @@ modules:
       conversation context.
 
       When reporting back, mention which model each subagent ran on.
+  opencode:
+    # -- Harness: the OpenCode server (opencode.ai), downloaded and verified by
+    # the `fetch` init container and run in session `main` in place of an
+    # agent in a terminal. Remote OpenCode clients (terminal, desktop app,
+    # browser) reach it through an SSH port forward. At most one harness may
+    # be enabled.
+    enabled: false
+    # -- Loopback TCP port of the server.
+    port: 4096
+    https:
+      # -- Serve the OpenCode server at `https://<session>.<ingress.domain>`,
+      # the session's SSH host, so clients need no SSH port forward. Needs
+      # `ingress.mode: gateway`: the `tls` sidecar tells HTTPS from SSH by the
+      # TLS handshake (ALPN `http/1.1`) and passes it on to the loopback port.
+      # No extra host name, certificate, route or open port. WARNING: anyone
+      # who can reach the Gateway can then try the server's password; with
+      # `false` an SSH key is needed first.
+      enabled: false
+    # -- Merged over the chart's default OpenCode config and mounted as
+    # `/etc/mooring/opencode/opencode.json` (`OPENCODE_CONFIG`). The default
+    # turns `autoupdate` off, because the image pins the version. WARNING:
+    # stored in a plain ConfigMap and in the Helm release; never put an API
+    # key here. Sign in with `opencode auth login` in the pod, or from a
+    # client.
+    config: {}
   egm:
     # -- Plugin: the Elephant-Goldfish Model (https://egm.dev) for Claude Code,
     # from the image. Requires `claude-code`.
