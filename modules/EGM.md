@@ -96,8 +96,10 @@ scripts never write a token to the PVC or the env file.
   (`env_set`); `scripts/check-modules.sh` rejects network commands in it.
 - A failing `configure.sh` or `background.sh` is recorded in
   `/tmp/mooring/status/<name>.json` (`state` `failed`, `exit`, `message` =
-  last output line) and does not stop the other modules. The file holds the
-  module's latest step: a module with two phases keeps the later one.
+  last output line) and does not stop the other modules. The file keeps one
+  record per phase under `phases`; the top-level keys are a running phase,
+  else the latest failed one, else the latest one, so a later phase never
+  hides an earlier failure. A retry of the same phase replaces its record.
 - `install.sh` writes only below `$DESTDIR/opt/mooring/` and, for
   `openappa`, `$DESTDIR/usr/local/bin/appa`; `/opt/mooring` is read-only at
   run time.

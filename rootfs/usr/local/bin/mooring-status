@@ -1,7 +1,8 @@
 #!/bin/bash
-# Prints the start-up status of every module: phase (fetch, configure,
-# background), state, duration and the last error line, from
-# $MOORING_STATUS_DIR/*.json, then where the full log is.
+# Prints the start-up status of every module, one row per phase (fetch,
+# configure, background): state, duration and the last error line, from
+# $MOORING_STATUS_DIR/*.json, then where the full log is. A failed phase
+# stays listed when a later phase of the same module succeeds.
 #
 #   mooring-status            every status file
 #   mooring-status --failed   only failed steps; nothing when none failed
@@ -31,13 +32,20 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# One TSV row per file: module, phase, state, duration, message.
+# One TSV row per module and phase (fetch, configure, background, in that
+# order): module, phase, state, duration, message. A file without `phases`
+# is one row.
 rows="$(
   for f in "${files[@]}"; do
     m="${f##*/}"
-    jq -r --arg m "${m%.json}" --argjson now "$(date +%s)" '
+    jq -er --arg m "${m%.json}" --argjson now "$(date +%s)" '
       def secs: if . == null then null else (try fromdateiso8601 catch null) end;
-      (.started | secs) as $s
+      def rank: {fetch: 0, configure: 1, background: 2}[.phase] // 3;
+      if type != "object" then error("not an object") else . end
+      | if (.phases | type) == "object" and (.phases | length) > 0
+        then [.phases | to_entries[] | .value + {phase: .key}] | sort_by(rank) | .[]
+        else . end
+      | (.started | secs) as $s
       | ((.finished | secs) // $now) as $e
       | [$m, (.phase // "?"), (.state // "?"),
          (if $s == null then "-" else "\($e - $s)s" end),

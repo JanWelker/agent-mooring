@@ -10,6 +10,8 @@
 #   unreadable status file                       state unreadable, exit 1
 #   tabs and newlines in a message               flattened to spaces
 #   unknown option                               exit 2, usage
+#   several phases of one module                 one row per phase, in the order fetch, configure, background
+#   a failed phase, a later phase ok             --failed prints the failed phase only and its container, exit 1
 
 load helpers
 
@@ -94,4 +96,28 @@ setup() {
   run "$st" --bogus
   [ "$status" -eq 2 ]
   [[ "$output" == *"usage: mooring-status [--failed]"* ]]
+}
+
+@test "one row per phase, in phase order" {
+  bash -c '. "$MOORING_LIB"
+    MOORING_PHASE=background status_end m ok 0 ""
+    MOORING_PHASE=configure status_end m failed 2 "configure broke"
+    MOORING_PHASE=fetch status_end m ok 0 ""'
+  run "$st"
+  [ "$status" -eq 1 ]
+  [[ "${lines[1]}" =~ ^m[[:space:]]+fetch[[:space:]]+ok ]]
+  [[ "${lines[2]}" =~ ^m[[:space:]]+configure[[:space:]]+failed[[:space:]]+[0-9]+s[[:space:]]+configure\ broke$ ]]
+  [[ "${lines[3]}" =~ ^m[[:space:]]+background[[:space:]]+ok ]]
+}
+
+@test "--failed keeps a failed phase that a later phase did not repeat" {
+  export MOORING_SESSION=demo
+  bash -c '. "$MOORING_LIB"
+    MOORING_PHASE=configure status_end m failed 2 "configure broke"
+    MOORING_PHASE=background status_end m ok 0 ""'
+  run "$st" --failed
+  [ "$status" -eq 1 ]
+  [[ "$output" =~ m[[:space:]]+configure[[:space:]]+failed ]]
+  [[ "$output" != *background* ]]
+  [[ "$output" == *"kubectl logs mooring-demo-0 -c agent"* ]]
 }

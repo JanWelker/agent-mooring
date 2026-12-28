@@ -24,6 +24,7 @@
 #   --stop without Rex                           tmux kill-server only
 #   unknown argument                             exit 1
 #   PATH of the session                          system directories, then ~/.local/bin
+#   state version newer or not a number          exit 1 with the reason, nothing started; --stop still works
 
 load helpers
 
@@ -314,4 +315,30 @@ workers_cfg() {
   run "$sess"
   [ "$status" -eq 0 ]
   not_logged_re '^rex .*hosts '
+}
+
+@test "an unsupported state version starts no session" {
+  enable h rex
+  mkdir -p "$HOME/.mooring"
+  for v in 7 garbage; do
+    echo "$v" >"$HOME/.mooring/state-version"
+    run "$sess"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"PVC state version $v is not supported"*"the session is not started"* ]]
+    [ "$(call_count tmux)" -eq 0 ]
+    [ "$(call_count rex)" -eq 0 ]
+    [ "$(cat "$HOME/.mooring/state-version")" = "$v" ]
+  done
+  run "$sess" --stop
+  [ "$status" -eq 0 ]
+  logged 'tmux kill-server'
+}
+
+@test "a supported older state version starts the session" {
+  enable h
+  mkdir -p "$HOME/.mooring"
+  echo 1 >"$HOME/.mooring/state-version"
+  MOORING_STATE_VERSION=2 run "$sess"
+  [ "$status" -eq 0 ]
+  logged "tmux new-session -d -s main -c $HOME $pane"
 }

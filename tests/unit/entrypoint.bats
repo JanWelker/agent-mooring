@@ -19,7 +19,11 @@
 #   missing                                      written (1), modules configured
 #   older                                        upgraded, modules configured
 #   newer, or not a number                       mooring.json failed, no module configured, no session, ready and sshd still there, file untouched
-#   good again                                   an old mooring.json is removed
+#   a directory instead of the file              the same; sshd still starts
+#   good again                                   an old mooring.json is removed; a failure fetch recorded stays
+#   container restart, newer version             configure records of the earlier start removed, fetch and background ones kept
+# Container restart (same emptyDir):
+#   configure passes on the retry                its failed record is replaced; the module's background record stays
 # Modules:
 #   configure failure                            status failed with the last output line, loop continues, ready written, exit 0
 #   configure success                            status ok, env_set lines in the env file
@@ -256,6 +260,55 @@ wait_for_log() {
   run "$entry"
   [ "$status" -eq 0 ]
   [ ! -e "$MOORING_STATUS_DIR/mooring.json" ]
+}
+
+@test "state version: a directory instead of the file starts sshd only" {
+  module probe integration 'touch "$HOME/configured"'
+  enable probe
+  mkdir -p "$HOME/.mooring/state-version"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ -d "$HOME/.mooring/state-version" ]
+  [ ! -e "$HOME/configured" ]
+  [[ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .message)" == *"cannot be read"* ]]
+  logged_re '^sshd -D '
+}
+
+@test "state version: fitting again clears only this phase's failure" {
+  MOORING_PHASE=fetch bash -c '. "$MOORING_LIB"; status_end mooring failed 1 "from fetch"'
+  MOORING_PHASE=configure bash -c '. "$MOORING_LIB"; status_end mooring failed 1 "old"'
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(jqf "$MOORING_STATUS_DIR/mooring.json" '.phases | keys | join(",")')" = fetch ]
+  [ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .message)" = "from fetch" ]
+}
+
+@test "state version: a restart onto a newer version drops the earlier configure results" {
+  module probe integration 'true'
+  enable probe
+  run "$entry"
+  [ "$(status_of probe)" = ok ]
+  MOORING_PHASE=background bash -c '. "$MOORING_LIB"; status_end probe ok 0 ""'
+  echo 7 >"$HOME/.mooring/state-version"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(jqf "$MOORING_STATUS_DIR/probe.json" '.phases | keys | join(",")')" = background ]
+  [ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .phases.configure.state)" = failed ]
+}
+
+@test "a container restart replaces a failed configure record and keeps the background one" {
+  module flaky integration '[ -e "$HOME/fixed" ] || { echo "not yet" >&2; exit 2; }'
+  enable flaky
+  run "$entry"
+  [ "$(status_of flaky)" = failed ]
+  MOORING_PHASE=background bash -c '. "$MOORING_LIB"; status_end flaky ok 0 ""'
+  [ "$(status_of flaky)" = failed ]
+  touch "$HOME/fixed"
+  run "$entry"
+  [ "$status" -eq 0 ]
+  [ "$(status_of flaky)" = ok ]
+  [ "$(jqf "$MOORING_STATUS_DIR/flaky.json" .phases.configure.state)" = ok ]
+  [ "$(jqf "$MOORING_STATUS_DIR/flaky.json" .phases.background.state)" = ok ]
 }
 
 @test "a configure failure is recorded and the loop continues" {

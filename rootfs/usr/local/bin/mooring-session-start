@@ -1,7 +1,8 @@
 #!/bin/bash
 # Claude Code SessionStart hook and OpenCode context plugin (30 s). Runs each enabled
 # module's session-start.sh (10 s each, output discarded unless it prints
-# for the agent), then prints what this agent can reach, which the harness
+# for the agent; skipped on a home volume whose state version this image does
+# not support), then prints what this agent can reach, which the harness
 # adds to the session context. Makes no network call itself. Always exits 0.
 set -uo pipefail
 
@@ -11,17 +12,27 @@ export MOORING_PHASE=session MOORING_MODULE=""
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}" || exit 0
 
-for m in $(enabled_modules); do
-  script="$MOORING_MODULES_DIR/$m/session-start.sh"
-  [ -f "$script" ] || continue
-  MOORING_MODULE="$m" timeout -k 2 10 bash "$script" </dev/null 2>/dev/null || true
-done
+# A home volume this image does not support (lib.sh state_check) is left
+# alone: the modules' session-start.sh do not run.
+state_supported=true
+state_check || state_supported=false
+
+if [ "$state_supported" = true ]; then
+  for m in $(enabled_modules); do
+    script="$MOORING_MODULES_DIR/$m/session-start.sh"
+    [ -f "$script" ] || continue
+    MOORING_MODULE="$m" timeout -k 2 10 bash "$script" </dev/null 2>/dev/null || true
+  done
+fi
 
 state_of() {
   jq -r '.state // empty' "$MOORING_STATUS_DIR/$1.json" 2>/dev/null || true
 }
 
 echo "Agent environment (mooring-${MOORING_SESSION:-agent}):"
+if [ "$state_supported" = false ]; then
+  echo "- Home volume: $MOORING_STATE_MESSAGE. Modules were not set up; do not change ~/.mooring/state-version"
+fi
 if module_enabled github && mooring-token github >/dev/null 2>&1; then
   echo "- GitHub: a token is mounted; gh and git push use it"
 else
@@ -85,7 +96,7 @@ fi
 failed=""
 for f in "$MOORING_STATUS_DIR"/*.json; do
   [ -e "$f" ] || continue
-  if [ "$(jq -r '.state // empty' "$f" 2>/dev/null)" = failed ]; then
+  if status_failed "$f"; then
     name="${f##*/}"
     failed="${failed:+$failed, }${name%.json}"
   fi

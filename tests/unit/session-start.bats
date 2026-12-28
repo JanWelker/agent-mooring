@@ -16,6 +16,8 @@
 #   MOORING_WORKER                               "- This pod is the worker <name>"
 #   neither                                      no worker line
 #   always exits 0                               also with a failed library source or broken status files
+#   a failed phase under a later ok phase        listed as failed
+#   state version newer or not a number          "Home volume: ..." line; the modules' session-start.sh do not run
 
 load helpers
 
@@ -170,4 +172,26 @@ setup() {
   [ "$status" -eq 0 ]
   [[ "$output" != *"Workers"* ]]
   [[ "$output" != *"This pod is the worker"* ]]
+}
+
+@test "a failed phase is listed although a later phase passed" {
+  bash -c '. "$MOORING_LIB"; MOORING_PHASE=configure status_end a failed 1 x; MOORING_PHASE=background status_end a ok 0 ""'
+  run "$hook"
+  [[ "$output" == *"Failed start-up steps: a (run mooring-status)"* ]]
+}
+
+@test "an unsupported state version is reported and no session-start.sh runs" {
+  export MOORING_MODULES_DIR="$BATS_TEST_TMPDIR/modules"
+  mkdir -p "$MOORING_MODULES_DIR/noisy" "$HOME/.mooring"
+  printf 'echo "hint for the agent"\n' >"$MOORING_MODULES_DIR/noisy/session-start.sh"
+  enable noisy
+  echo 7 >"$HOME/.mooring/state-version"
+  run "$hook"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"- Home volume: PVC state version 7 is not supported by this image (state version 1)"* ]]
+  [[ "$output" != *"hint for the agent"* ]]
+  echo 1 >"$HOME/.mooring/state-version"
+  run "$hook"
+  [[ "$output" != *"Home volume"* ]]
+  [[ "$output" == *"hint for the agent"* ]]
 }

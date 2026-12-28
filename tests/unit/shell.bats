@@ -12,6 +12,7 @@
 #   mooring-session fails                        message on stderr, login shell still opens
 #   nothing failed                               nothing printed by mooring-status
 #   PATH                                         the env file's, then ~/.local/bin
+#   unsupported state version (real mooring-session)  failed `mooring` rows and the reason printed, no session, login shell opens
 
 load helpers
 
@@ -109,4 +110,25 @@ setup() {
   run "$msh" </dev/null
   [ "$status" -eq 0 ]
   [[ "$output" == *"could not start the session; see mooring-status"* ]]
+}
+
+@test "a login on an unsupported volume reports why and opens a shell without a session" {
+  # The real mooring-session ahead of its stub, with a fixture harness.
+  mkdir -p "$BATS_TEST_TMPDIR/real" "$BATS_TEST_TMPDIR/modules/h" "$HOME/.mooring"
+  ln -s "$REPO_ROOT/rootfs/usr/local/bin/mooring-session" "$BATS_TEST_TMPDIR/real/mooring-session"
+  export PATH="$BATS_TEST_TMPDIR/real:$PATH"
+  export MOORING_MODULES_DIR="$BATS_TEST_TMPDIR/modules"
+  printf 'name: h\ndescription: test\nkind: harness\n' >"$MOORING_MODULES_DIR/h/module.yaml"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$MOORING_MODULES_DIR/h/session.sh"
+  chmod +x "$MOORING_MODULES_DIR/h/session.sh"
+  enable h
+  echo 7 >"$HOME/.mooring/state-version"
+  MOORING_PHASE=configure bash -c '. "$MOORING_LIB"; status_end mooring failed 1 "PVC state version 7 is not supported by this image (state version 1); modules not configured, sshd only"'
+  run "$msh" </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ mooring[[:space:]]+configure[[:space:]]+failed ]]
+  [[ "$output" == *"the session is not started"* ]]
+  [[ "$output" == *"could not start the session; see mooring-status"* ]]
+  [ "$(call_count tmux)" -le 1 ]
+  not_logged_re '^tmux new'
 }

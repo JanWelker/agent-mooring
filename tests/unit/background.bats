@@ -11,6 +11,9 @@
 #   module without background.sh, disabled one   not run
 #   background.timeout from module.yaml          step killed, status failed "timed out after 1s"
 #   no steps                                     exit 0
+#   state version newer or not a number          no step runs, exit 1, mooring.json failed in phase background, earlier background records removed
+#   a failed configure, then a passing step      both phases kept; mooring-status --failed still shows the configure failure
+#   a configure retry that passes                mooring-status --failed prints nothing
 #   SIGTERM without --once                       the sidecar idles after the steps and exits 143 on TERM
 #   unknown argument                             exit 1
 
@@ -159,4 +162,49 @@ step() {
   run "$bg" --bogus
   [ "$status" -eq 1 ]
   [[ "$output" == *"usage: mooring-background"* ]]
+}
+
+@test "an unsupported state version runs no step" {
+  step a 'touch "$HOME/ran-a"'
+  enable a
+  touch "$MOORING_RUN_DIR/ready"
+  MOORING_PHASE=background bash -c '. "$MOORING_LIB"; status_end a ok 0 ""'
+  MOORING_PHASE=configure bash -c '. "$MOORING_LIB"; status_end mooring failed 1 "from configure"'
+  mkdir -p "$HOME/.mooring"
+  for v in 7 garbage; do
+    echo "$v" >"$HOME/.mooring/state-version"
+    run "$bg" --once
+    [ "$status" -eq 1 ]
+    [ ! -e "$HOME/ran-a" ]
+    [ ! -e "$MOORING_STATUS_DIR/a.json" ]
+    [ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .phases.background.state)" = failed ]
+    [[ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .phases.background.message)" == *"no background step runs"* ]]
+    [ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .phases.configure.message)" = "from configure" ]
+    [ "$(cat "$HOME/.mooring/state-version")" = "$v" ]
+  done
+}
+
+@test "a failed configure stays reported after the background step passes" {
+  export MOORING_SESSION=demo
+  step a 'true'
+  enable a
+  touch "$MOORING_RUN_DIR/ready"
+  bash -c '. "$MOORING_LIB"; status_start a configure; MOORING_PHASE=configure status_end a failed 3 "no token"'
+  run "$bg" --once
+  [ "$status" -eq 0 ]
+  [ "$(jqf "$MOORING_STATUS_DIR/a.json" .phases.background.state)" = ok ]
+  run mooring-status --failed
+  [ "$status" -eq 1 ]
+  [[ "$output" =~ a[[:space:]]+configure[[:space:]]+failed[[:space:]]+[0-9]+s[[:space:]]+no\ token ]]
+  [[ "$output" != *background*ok* ]]
+  [[ "$output" == *"kubectl logs mooring-demo-0 -c agent"* ]]
+  [[ "$output" != *"-c background"* ]]
+  run mooring-status
+  [ "$status" -eq 1 ]
+  [[ "$output" =~ a[[:space:]]+configure[[:space:]]+failed ]]
+  [[ "$output" =~ a[[:space:]]+background[[:space:]]+ok ]]
+  bash -c '. "$MOORING_LIB"; status_start a configure; MOORING_PHASE=configure status_end a ok 0 ""'
+  run mooring-status --failed
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }

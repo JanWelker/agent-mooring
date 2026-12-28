@@ -10,6 +10,9 @@
 #   mooring-session --stop   stop Rex and tmux (the pod's preStop hook);
 #                            errors are ignored, done within 20 s
 #
+# A home volume whose state version this image does not support (lib.sh
+# state_check) starts nothing: exit 1 with the reason; --stop still works.
+#
 # Before starting it waits up to $MOORING_SESSION_WAIT seconds (default 120)
 # while the repos module's clone is running, so the session can start in the
 # single cloned repository; otherwise it starts in $HOME.
@@ -63,6 +66,11 @@ fi
 harness="$(harness_module || true)"
 if [ -z "$harness" ]; then
   exit 0
+fi
+# The same check as every start-up phase (lib.sh state_check): a home volume
+# this image does not support gets no harness, also not from a login.
+if ! state_check; then
+  fail "$MOORING_STATE_MESSAGE; the session is not started (see mooring-status)"
 fi
 export MOORING_MODULE="$harness"
 pane="$MOORING_MODULES_DIR/$harness/session.sh"
