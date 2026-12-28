@@ -6,7 +6,7 @@
 #                                     tools/README.md and docs/modules.md
 #
 # Checks per module: module.yaml valid (name, one-line description, kind,
-# plugin.for, requires, fetch, background.timeout, `# renovate:` line above
+# requires, fetch, background.timeout, `# renovate:` line above
 # `version:`); every *.sh is executable with a `#!/bin/bash` shebang;
 # harness modules have session.sh; test.sh and README.md present; no network
 # command in configure.sh. When chart/agent-mooring/modules/ exists: one
@@ -59,14 +59,14 @@ phases() {
 }
 
 check_manifest() {
-  local name="$1" f="$MODULES/$1/module.yaml" kind v r m n
+  local name="$1" f="$MODULES/$1/module.yaml" kind v m n harness=false
   if ! yq -e 'type == "!!map"' "$f" >/dev/null 2>&1; then
     err "$name: module.yaml is not a YAML map"
     return
   fi
   for k in $(yq -r 'keys | .[]' "$f"); do
     case "$k" in
-      name | description | kind | plugin | version | digest | requires | fetch | background) ;;
+      name | description | kind | version | digest | requires | fetch | background) ;;
       # Module-specific keys of the build-time pin (openappa, egm, rex).
       url | arch | verify | extract | source | release) ;;
       *) err "$name: unknown key '$k' in module.yaml" ;;
@@ -82,19 +82,23 @@ check_manifest() {
     *" $kind "*) ;;
     *) err "$name: kind '$kind' is not one of: $KINDS" ;;
   esac
-  if [ "$kind" = plugin ]; then
-    r="$(yget "$f" .plugin.for)"
-    [ -n "$r" ] || err "$name: a plugin needs plugin.for"
-    [ -z "$r" ] || [ -f "$MODULES/$r/module.yaml" ] || err "$name: plugin.for names an unknown module '$r'"
-  elif [ -n "$(yget "$f" .plugin)" ]; then
-    err "$name: plugin is set but kind is $kind"
-  fi
+  [ "$name" != harness ] || err "$name: harness is a reserved dependency name"
   if [ -n "$(yget "$f" .requires)" ]; then
     yq -e '.requires | type == "!!seq"' "$f" >/dev/null 2>&1 || err "$name: requires must be a list"
     for m in $(yq -r '.requires[]? // ""' "$f"); do
       [ "$m" != "$name" ] || err "$name: requires itself"
-      [ -f "$MODULES/$m/module.yaml" ] || err "$name: requires an unknown module '$m'"
+      if [ "$m" = harness ]; then
+        [ "$kind" != harness ] || err "$name: a harness cannot require harness"
+        harness=true
+      elif [ ! -f "$MODULES/$m/module.yaml" ]; then
+        err "$name: requires an unknown module '$m'"
+      elif [ "$(yget "$MODULES/$m/module.yaml" .kind)" = harness ]; then
+        harness=true
+      fi
     done
+  fi
+  if [ "$kind" = plugin ] && ! "$harness"; then
+    err "$name: a plugin must require harness or a specific harness module"
   fi
   # A pin is a `version:` line with the C5 `# renovate:` comment right above.
   if grep -q '^version:' "$f"; then
@@ -311,7 +315,6 @@ docs() {
   while IFS= read -r name; do
     f="$MODULES/$name/module.yaml"
     kind="$(yget "$f" .kind)"
-    [ "$kind" != plugin ] || kind="plugin ($(yget "$f" .plugin.for))"
     req="$(yq -r '.requires // [] | map("`" + . + "`") | join(", ")' "$f")"
     table+="
 | \`$name\` | $kind | ${req:--} | $(phases "$name") | $(yget "$f" .description | sed 's/|/\\|/g') |"

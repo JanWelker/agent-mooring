@@ -8,7 +8,9 @@ set -euo pipefail
 
 work="$(mktemp -d)"
 export HOME="$work/home" MOORING_RUN_DIR="$work/run" XDG_RUNTIME_DIR="$work/xdg"
-export MOORING_MODULES=opencode MOORING_OPENCODE_PORT=4196
+export MOORING_MODULES="opencode egm impeccable openappa tokeneconomizer" MOORING_OPENCODE_PORT=4196
+export MOORING_ETC_DIR="$work/etc" OPENCODE_CONFIG="$MOORING_RUN_DIR/opencode.json"
+modules="${MOORING_MODULES_DIR:-/opt/mooring/modules}"
 # No network here: the model catalog is the one built into the binary.
 export OPENCODE_DISABLE_MODELS_FETCH=1
 server=""
@@ -37,11 +39,15 @@ http_code() {
   curl -s -m 5 -o /dev/null -w '%{http_code}' "$@" "http://127.0.0.1:$MOORING_OPENCODE_PORT/api/info" || true
 }
 
+mkdir -p "$HOME/.claude/skills/team" "$HOME/.agents/skills/shared"
+printf '%s\n' --- 'name: team' 'description: Shared skill' --- 'Ready' >"$HOME/.claude/skills/team/SKILL.md"
+printf '%s\n' --- 'name: shared' 'description: Shared skill' --- 'Ready' >"$HOME/.agents/skills/shared/SKILL.md"
 mooring-fetch
-bash /opt/mooring/modules/opencode/configure.sh
+bash "$modules/opencode/configure.sh"
+bash "$modules/openappa/configure.sh"
 oc="$HOME/.local/bin/opencode"
 state="$HOME/.config/opencode/service.json"
-pin="$(yq -r .version /opt/mooring/modules/opencode/module.yaml)"
+pin="$(yq -r .version "$modules/opencode/module.yaml")"
 
 check "the linked opencode is the pinned version" grep -qF "$pin" <("$oc" --version)
 check "the service address is loopback and the port" \
@@ -49,7 +55,7 @@ check "the service address is loopback and the port" \
 check "the service file is private" test "$(stat -c %a "$state")" = 600
 
 cd "$HOME"
-"$oc" serve --service >"$work/server.log" 2>&1 &
+bash "$modules/opencode/session.sh" >"$work/server.log" 2>&1 &
 server=$!
 for _ in $(seq 60); do
   [ "$(http_code)" = 401 ] && break
@@ -68,15 +74,33 @@ check "opencode pair issues a link for the forwarded port" \
   <("$oc" pair --url "http://localhost:$MOORING_OPENCODE_PORT" 2>&1)
 # The busy watcher's signal: the route exists in this release, and a server
 # with no turn is idle.
-active() {
+api() {
   curl -fsS -m 5 -u "opencode:$(jq -r '.password // ""' "$state")" \
-    "http://127.0.0.1:$MOORING_OPENCODE_PORT/api/session/active"
+    "http://127.0.0.1:$MOORING_OPENCODE_PORT/api/$1"
 }
 idle() {
-  ! bash /opt/mooring/modules/opencode/busy.sh --once
+  ! bash "$modules/opencode/busy.sh" --once
 }
-check "the server lists its active sessions, none now" jq -e '.data == {}' <(active)
+check "the server lists its active sessions, none now" jq -e '.data == {}' <(api session/active)
 check "busy.sh reports an idle server as idle" idle
+
+# The server can answer /info before the location's plugins and MCP are ready.
+for _ in $(seq 30); do
+  if api mcp | jq -e 'any(.data[]; .name == "appa" and .status.status == "connected")' >/dev/null; then
+    break
+  fi
+  sleep 1
+done
+check "AppenCode connected to the local runtime" \
+  jq -e 'any(.data[]; .name == "appa" and .status.status == "connected")' <(api mcp)
+check "session hook, TokenEconomizer and AppenCode active" \
+  jq -e '[.data[] | select(.state.status == "active").id] | contains(["mooring-session-start","tokeneconomizer","appa.appencode"])' <(api plugin)
+check "shared and bundled skills discovered" \
+  jq -e '[.data[].id] | contains(["team","shared","egm-review","impeccable"])' <(api skill)
+check "plugin commands discovered" \
+  jq -e '[.data[].name] | contains(["egm-review","impeccable","tokeneconomizer/status"])' <(api command)
+check "EGM reviewers available as subagents" \
+  jq -e 'any(.data[]; .id == "egm-style" and .mode == "subagent")' <(api agent)
 
 if [ "$failures" -ne 0 ]; then
   echo "--- server log"

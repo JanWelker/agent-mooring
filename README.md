@@ -60,6 +60,9 @@ module that runs the agent is called the *harness*.
 | [Claude Code in a terminal](#run-claude-code) | `modules: {claude-code: {enabled: true}}` |
 | [OpenCode from your own client](#run-the-opencode-server) | `modules: {opencode: {enabled: true}}` |
 
+Both harnesses support [shared skills, EGM, Impeccable, TokenEconomizer,
+MCP servers and OpenAPPA](docs/modules.md#modules-and-the-harness).
+
 ### Install and connect
 
 Run these commands on your workstation. Leave the port forward running.

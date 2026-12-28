@@ -194,8 +194,8 @@ Snapshot the home claim, `mooring-<session>` by default or the claim named
 in `persistence.existingClaim`. Each worker has a separate claim. **Protect
 snapshots like credentials.** They can contain SSH host keys, Claude Code's
 login, OpenCode's server password and provider credentials, as well as
-clones and conversations. Back up the chart values and module Secrets
-separately.
+clones, conversations, plugin data and OpenAPPA policies. Back up the chart
+values and module Secrets separately.
 
 With a CSI driver that supports snapshots, save this as `snapshot.yaml`.
 Replace `my-snapshot-class` with a class from `kubectl get volumesnapshotclass`.
@@ -369,7 +369,7 @@ kubectl annotate externalsecret mooring-<session>-github \
 | Other credential | How to rotate it |
 | --- | --- |
 | Argo CD | Follow the GitHub steps with the `-argocd` Secret and check with `argocd account get-user-info`. |
-| MCP credentials in `modules.mcp.secretEnv` | Update the `-mcp` Secret or its source. Restart the harness once the mounted files change. |
+| MCP credentials in `modules.mcp.secretEnv` | Update the `-mcp` Secret or its source. Restart the harness once the mounted files change. For OpenCode, run `opencode service stop` and let the session restart it with the new credentials. |
 | Claude Code login | Run `/login` in the session. |
 | OpenCode server password | Follow the [OpenCode rotation instructions](../modules/opencode/README.md#security). Clients need to reconnect with the new password or a fresh pairing link. |
 

@@ -168,8 +168,8 @@ each worker as a Rex host, so this works in the session:
 rex -S magni run -- make -C /home/agent/project test
 ```
 
-The session start text tells Claude Code which workers exist and how to run
-a command on them. A pod with no key says so there instead.
+The session start text tells Claude Code or OpenCode which workers exist
+and how to run a command on them. It also reports a missing dispatch key.
 
 The path is the session's pod, then the activator, then the worker. The
 activator picks the worker by the server name that `openssl s_client` sends,

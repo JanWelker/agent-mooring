@@ -1,11 +1,9 @@
 name: openappa
-description: OpenAPPA policy enforcement for Claude Code, restored offline from a bundle made at build time
+description: OpenAPPA policy enforcement using the selected harness's adapter
 kind: plugin
-plugin:
-  for: claude-code
-requires: [claude-code]
+requires: [harness]
 # The appa CLI; install.sh installs it to /usr/local/bin/appa and builds the
-# Claude Code bundle of the same release.
+# offline bundle of the same release for both adapters.
 # renovate: datasource=github-releases depName=archestra-ai/OpenAPPA
 version: 0.52.0
 url: https://github.com/archestra-ai/OpenAPPA/releases/download/v{version}/appa-{arch}-unknown-linux-gnu.tar.gz

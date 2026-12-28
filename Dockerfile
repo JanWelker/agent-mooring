@@ -17,10 +17,10 @@ ARG WOLFI_REFRESH
 RUN sed -i 's/[=~<>].*//' /etc/apk/world \
  && apk upgrade --no-cache \
  && apk add --no-cache \
-      actionlint bash bats ca-certificates-bundle coreutils curl gh git gpg gpg-agent \
+      actionlint bash bats bubblewrap ca-certificates-bundle coreutils curl gh git gpg gpg-agent \
       helm-docs jq less make nodejs-24 npm \
       openssh-client openssh-keygen openssh-server openssh-sftp-server openssl procps \
-      python-3.14 ripgrep rsync shadow shfmt tini tmux tzdata util-linux-misc yq \
+      python-3.14 ripgrep rsync shadow shfmt socat tini tmux tzdata util-linux-misc yq \
  && rm -f /etc/ssh/ssh_host_* \
  && install -d -m 0755 /run/sshd \
  && groupadd -g 1000 agent \
@@ -170,6 +170,11 @@ ENTRYPOINT ["/tls-proxy"]
 # Everything of the agent image except the baked files.
 FROM base AS image
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# AppenCode needs the sandbox even on a pod with no registry access.
+COPY modules/openappa/sandbox/ /opt/mooring/plugins/openappa/sandbox/
+RUN npm ci --prefix /opt/mooring/plugins/openappa/sandbox --ignore-scripts --no-audit --no-fund \
+ && npm cache clean --force
 
 ARG VERSION
 LABEL org.opencontainers.image.source="https://github.com/JanWelker/agent-mooring" \

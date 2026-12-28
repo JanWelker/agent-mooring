@@ -39,6 +39,51 @@ installed() {
   chmod +x "$HOME/.local/bin/clappa"
 }
 
+opencode_setup() {
+  enable opencode openappa
+  adapter="$plug/marketplace/plugins/opencode"
+  policy="$HOME/.config/appa/opencode/appa.toml"
+  config="$MOORING_RUN_DIR/opencode.json"
+  mkdir -p "$adapter" "$MOORING_RUN_DIR" "$MOORING_ETC_DIR/openappa"
+  echo plugin >"$adapter/index.js"
+  echo default >"$adapter/default.appa.toml"
+  echo '{"plugins":["/other"],"mcp":{"servers":{"docs":{"url":"https://docs.example"}}}}' >"$config"
+}
+
+@test "OpenCode: verify its own policy and enable the adapter and direct MCP tools" {
+  opencode_setup
+  "$mod/configure.sh"
+  logged "appa describe --adapter opencode --config $policy.chart --batteries-dir $plug/marketplace/batteries --check"
+  not_logged_re 'plugin install'
+  [ "$(cat "$policy")" = default ]
+  [ ! -e "$HOME/.config/appa/appa.toml" ]
+  jq -e --arg adapter "$adapter" '.plugins == ["/other", $adapter]
+    and .mcp.servers.appa == {type:"remote",url:"http://127.0.0.1:8789/mcp",oauth:false,codemode:false}
+    and .mcp.servers.docs.codemode == false' "$config"
+}
+
+@test "OpenCode: invalid chart policy preserves the PVC and prevents adapter registration" {
+  opencode_setup
+  mkdir -p "${policy%/*}"
+  echo original >"$policy"
+  echo invalid >"$MOORING_ETC_DIR/openappa/policy.toml"
+  export STUB_APPA_EXIT_describe=1
+  run "$mod/configure.sh"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$policy")" = original ]
+  [ ! -e "$policy.chart" ]
+  jq -e '.plugins == ["/other"]' "$config"
+}
+
+@test "OpenCode: the appa server name cannot be taken by another MCP server" {
+  opencode_setup
+  echo '{"mcp":{"servers":{"appa":{"url":"https://example.com"}}}}' >"$config"
+  run "$mod/configure.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"name is reserved"* ]]
+  jq -e '.mcp.servers.appa.url == "https://example.com"' "$config"
+}
+
 @test "configure: a missing bundle fails" {
   rm "$plug/bundle.tar.gz"
   run "$mod/configure.sh"
@@ -150,7 +195,10 @@ case "$1" in
   plugin) echo '{"status": "ok"}' ;;
   bundle)
     out="$3"
-    echo "bundle of appa" >"$out"
+    mkdir -p "$HOME/marketplace/plugins/opencode" "$HOME/marketplace/batteries"
+    echo 'plugin' >"$HOME/marketplace/plugins/opencode/index.js"
+    echo 'policy' >"$HOME/marketplace/plugins/opencode/default.appa.toml"
+    tar -czf "$out" -C "$HOME" marketplace
     jq -n --arg s "$(sha256sum "$out" | awk '{print $1}')" '{status: "ok", result: {sha256: $s}, version: {release: "v9.9.9"}}'
     ;;
 esac
@@ -174,6 +222,7 @@ SH
   [ "$status" -eq 0 ]
   [ -x "$DESTDIR/usr/local/bin/appa" ]
   out="$DESTDIR/opt/mooring/plugins/openappa"
+  [ -f "$out/marketplace/plugins/opencode/index.js" ]
   [ "$(cat "$out/release")" = v9.9.9 ]
   [ "$(cat "$out/bundle.sha256")" = "$(sha256sum "$out/bundle.tar.gz" | awk '{print $1}')" ]
   logged_re 'releases/download/v[0-9.]+/appa-x86_64-unknown-linux-gnu.tar.gz$'

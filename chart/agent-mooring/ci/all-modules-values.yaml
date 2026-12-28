@@ -47,6 +47,10 @@ modules:
       - No emojis in commit messages.
   egm:
     enabled: true
+  impeccable:
+    enabled: true
+  tokeneconomizer:
+    enabled: true
   openappa:
     enabled: true
     policy: |

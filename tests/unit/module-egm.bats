@@ -22,6 +22,9 @@ setup() {
   src="$BATS_TEST_TMPDIR/src"
   mkdir -p "$src/.claude-plugin"
   echo '{"name": "egm"}' >"$src/.claude-plugin/plugin.json"
+  mkdir -p "$src/skills/egm-review" "$src/agents"
+  printf '%s\n' --- 'name: egm-review' 'description: Review a file' --- 'Review.' >"$src/skills/egm-review/SKILL.md"
+  printf '%s\n' --- 'name: egm-style' 'description: Style' --- 'Check style.' >"$src/agents/style.md"
   echo readme >"$src/README"
   rgit -C "$src" init -q -b main
   rgit -C "$src" add .
@@ -37,6 +40,10 @@ setup() {
   run "$inst"
   [ "$status" -eq 0 ]
   [ -f "$DESTDIR/opt/mooring/plugins/egm/.claude-plugin/plugin.json" ]
+  jq -e '.commands["egm-review"].description == "Review a file"
+    and (.agents["egm-style"].system | contains("Check style."))
+    and .agents["egm-style"].permissions[0].effect == "deny"' \
+    "$DESTDIR/opt/mooring/plugins/egm/opencode.json"
   [ "$(cat "$DESTDIR/opt/mooring/plugins/egm/README")" = readme ]
   [ "$(stat -c %a "$DESTDIR/opt/mooring/plugins/egm/README")" -ge 644 ]
   local version

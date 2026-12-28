@@ -32,6 +32,94 @@ setup() {
   mod="$REPO_ROOT/modules/opencode"
   enable opencode
   state="$HOME/.config/opencode/service.json"
+  config="$MOORING_RUN_DIR/opencode.json"
+}
+
+@test "configure: combines enabled plugins and chart settings anew without editing global config" {
+  mkdir -p "$MOORING_ETC_DIR/opencode" "$MOORING_PLUGINS_DIR/egm" "$MOORING_PLUGINS_DIR/impeccable" "$HOME/.config/opencode"
+  echo '// mine' >"$HOME/.config/opencode/opencode.jsonc"
+  echo '{"model":"acme/example","skills":["/shared"],"plugins":["/mine"],"commands":{"local":{"template":"local"}}}' \
+    >"$MOORING_ETC_DIR/opencode/opencode.json"
+  echo '{"skills":["/egm"],"commands":{"egm-review":{"template":"review"}}}' >"$MOORING_PLUGINS_DIR/egm/opencode.json"
+  echo '{"skills":["/impeccable"]}' >"$MOORING_PLUGINS_DIR/impeccable/opencode.json"
+  enable opencode egm skills
+  # shellcheck disable=SC2088 # literal tilde from the chart
+  export MOORING_SKILLS_PATH='~/team skills'
+  "$mod/configure.sh"
+  "$mod/configure.sh"
+  jq -e --arg custom "$HOME/team skills" --arg hook "$mod/session-start" '
+    .model == "acme/example" and .plugins == [$hook, "/mine"]
+    and .skills == ["/egm", "/shared", $custom]
+    and (.commands | keys) == ["egm-review", "local"]' "$config"
+  enable opencode
+  "$mod/configure.sh"
+  jq -e '.skills == ["/shared"] and (.commands | keys) == ["local"]' "$config"
+  [ "$(cat "$HOME/.config/opencode/opencode.jsonc")" = '// mine' ]
+}
+
+@test "configure: neither the shared default nor a legacy clone needs a duplicate skill source" {
+  enable opencode skills
+  export MOORING_SKILLS_PATH=''
+  "$mod/configure.sh"
+  jq -e '.skills == []' "$config"
+  mkdir -p "$HOME/.claude/skills/.git"
+  "$mod/configure.sh"
+  jq -e '.skills == []' "$config"
+}
+
+@test "session: exports MCP credentials only to the OpenCode service" {
+  enable opencode mcp
+  mkdir -p "$MOORING_TOKEN_DIR/mcp"
+  echo 'Bearer test-secret' >"$MOORING_TOKEN_DIR/mcp/DOCS_AUTH"
+  export STUB_OPENCODE_TOUCH="$HOME/.mooring-hold" STUB_ENV_VARS=DOCS_AUTH
+  run "$mod/session.sh" </dev/null
+  [ "$status" -eq 0 ]
+  logged 'env DOCS_AUTH=Bearer test-secret'
+  [ ! -e "$MOORING_RUN_DIR/env" ]
+}
+
+@test "session: no OpenCode without the selected OpenAPPA adapter or its runtime" {
+  enable opencode openappa
+  export STUB_OPENCODE_TOUCH="$HOME/.mooring-hold"
+  "$mod/configure.sh"
+  run "$mod/session.sh" </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"AppenCode is missing"* ]]
+  not_logged_re '^opencode serve'
+  jq -n --arg dir "$MOORING_PLUGINS_DIR/openappa/marketplace/plugins/opencode" \
+    '{plugins:[$dir], mcp:{servers:{appa:{url:"http://127.0.0.1:8789/mcp"}}}}' >"$config"
+  export STUB_APPA_EXIT_runtime=1
+  run "$mod/session.sh" </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"OpenAPPA could not start"* ]]
+  logged_re '^appa runtime --adapter opencode .*--listen 127.0.0.1:8789'
+  not_logged_re '^opencode serve'
+}
+
+@test "session: if the policy runtime exits, the managed OpenCode service stops too" {
+  enable opencode openappa
+  mkdir -p "$MOORING_RUN_DIR" "$BATS_TEST_TMPDIR/bin"
+  export MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/bin:$MOORING_SYSTEM_PATH"
+  jq -n --arg dir "$MOORING_PLUGINS_DIR/openappa/marketplace/plugins/opencode" \
+    '{plugins:[$dir], mcp:{servers:{appa:{url:"http://127.0.0.1:8789/mcp"}}}}' >"$config"
+  cat >"$BATS_TEST_TMPDIR/bin/appa" <<'SH'
+#!/bin/bash
+echo http://127.0.0.1:8789
+until [ -s "$HOME/server" ]; do sleep 0.05; done
+exit 1
+SH
+  cat >"$BATS_TEST_TMPDIR/bin/opencode" <<'SH'
+#!/bin/bash
+trap 'touch "$HOME/stopped"; exit 0' TERM
+echo "$PATH" >"$HOME/server"
+while true; do sleep 0.05; done
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/"*
+  run timeout 8 "$mod/session.sh" </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"OpenAPPA stopped"* ]]
+  grep -qF "$MOORING_PLUGINS_DIR/openappa/sandbox/node_modules/.bin:" "$HOME/server"
+  [ -e "$HOME/stopped" ]
 }
 
 @test "configure: links the fetched binary" {

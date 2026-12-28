@@ -102,9 +102,10 @@ new_volume() {
 # every module: authorized_keys, CLAUDE.md, MCP servers.
 make_etc() {
   local d="$1"
-  mkdir -p "$d/ssh" "$d/claude-code" "$d/mcp"
+  mkdir -p "$d/ssh" "$d/claude-code" "$d/opencode" "$d/mcp"
   cp "$work/id_ed25519.pub" "$d/ssh/authorized_keys"
   echo "# image test" >"$d/claude-code/CLAUDE.md"
+  echo '{"update":"disable"}' >"$d/opencode/opencode.json"
   echo '{"mcpServers": {"example": {"type": "http", "url": "https://mcp.example.com/mcp"}}}' >"$d/mcp/servers.json"
   chmod -R a+rX "$d"
 }
@@ -167,6 +168,10 @@ order() {
       [[ " ${out[*]} " == *" $n "* ]] && continue
       ready=true
       for r in ${REQUIRES[$n]:-}; do
+        if [ "$r" = harness ]; then
+          [[ " ${out[*]} " == *" claude-code "* || " ${out[*]} " == *" opencode "* ]] || ready=false
+          continue
+        fi
         [[ " ${out[*]} " == *" $r "* ]] || ready=false
       done
       if [ "$ready" = true ]; then
@@ -193,6 +198,7 @@ with_requires() {
     [[ " ${seen[*]} " == *" $m "* ]] && continue
     seen+=("$m")
     for r in ${REQUIRES[$m]:-}; do
+      [ "$r" != harness ] || r=claude-code
       todo+=("$r")
     done
   done
@@ -383,9 +389,22 @@ assert_phase2() {
   [ "$bad" -eq 0 ]
 }
 
+# all_with <harness>: exercise both choices without running two harnesses
+# against the same home (a combination Helm rejects).
+all_with() {
+  local m names=("$1")
+  for m in "${MODULES[@]}"; do
+    case "$m" in
+      claude-code | opencode) ;;
+      *) names+=("$m") ;;
+    esac
+  done
+  order "${names[@]}"
+}
+
 check_phase2_public() {
   local all
-  all="$(order "${MODULES[@]}")"
+  all="$(all_with claude-code)"
   phase2 "$PUBLIC" public no "$all"
   # openappa registers with Claude Code, which the public image does not
   # have and which phase 1 cannot fetch without network.
@@ -398,9 +417,12 @@ check_phase2_public() {
 
 check_phase2_test() {
   local all
-  all="$(order "${MODULES[@]}")"
+  all="$(all_with claude-code)"
   phase2 "$TEST" test yes "$all"
   assert_phase2 test "$all" ""
+  all="$(all_with opencode)"
+  phase2 "$TEST" opencode yes "$all"
+  assert_phase2 opencode "$all" ""
 }
 
 # Every tools/*.yaml tool reports its pinned version; appa (openappa module)
@@ -489,17 +511,19 @@ check_no_proprietary() {
   docker export "$c" | tar -tf - >"$work/public-files.txt"
   docker rm -f "$c" >/dev/null
   echo "$(wc -l <"$work/public-files.txt") paths in the public image"
-  hits="$(grep -E \
-    -e '(^|/)claude$' \
-    -e '(^|/)rex$' \
-    -e '(^|/)rex-linux-[^/]*$' \
-    -e '(^|/)rex\.env$' \
-    -e '@anthropic-ai(/|$)' \
-    -e 'claude-agent-(sdk|acp)' \
-    -e 'claude-code-acp' \
-    -e 'claude_agent_sdk' \
-    -e '(^|/)opt/mooring/baked(/|$)' \
-    "$work/public-files.txt" || true)"
+  # Strip only the allowed namespace prefix of the Apache-2.0 sandbox.
+  # The rest of each path still gets checked for nested packages or binaries.
+  hits="$(sed -E 's#^opt/mooring/plugins/openappa/sandbox/node_modules/@anthropic-ai/($|sandbox-runtime/)#sandbox-runtime/#' \
+    "$work/public-files.txt" | grep -E \
+      -e '(^|/)claude$' \
+      -e '(^|/)rex$' \
+      -e '(^|/)rex-linux-[^/]*$' \
+      -e '(^|/)rex\.env$' \
+      -e '@anthropic-ai(/|$)' \
+      -e 'claude-agent-(sdk|acp)' \
+      -e 'claude-code-acp' \
+      -e 'claude_agent_sdk' \
+      -e '(^|/)opt/mooring/baked(/|$)' || true)"
   if [ -n "$hits" ]; then
     echo "proprietary files found:"
     printf '%s\n' "$hits"

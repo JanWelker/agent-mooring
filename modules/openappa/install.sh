@@ -99,4 +99,10 @@ release="$(jq -er '.version.release' "$work/bundle.json")"
 printf '%s\n' "$sha" >"$out/bundle.sha256"
 printf '%s\n' "$release" >"$out/release"
 chmod 0644 "$out/bundle.tar.gz" "$out/bundle.sha256" "$out/release"
+# The verified bundle includes the matching V2 adapter and batteries.
+# Use its manual deployment layout: no npm install or user-config edits.
+tar -xzf "$out/bundle.tar.gz" -C "$out" marketplace/plugins/opencode marketplace/batteries
+test -s "$out/marketplace/plugins/opencode/index.js"
+test -s "$out/marketplace/plugins/opencode/default.appa.toml"
+chmod -R a+rX "$out/marketplace"
 echo "openappa install.sh: appa $version, bundle $release ($sha)"

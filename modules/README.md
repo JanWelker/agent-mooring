@@ -10,6 +10,8 @@ names to the containers in `MOORING_MODULES`.
 | [`claude-code`](claude-code/README.md) | harness | Claude Code in session `main` |
 | [`opencode`](opencode/README.md) | harness | The OpenCode server in session `main`, for remote OpenCode clients |
 | [`egm`](egm/README.md) | plugin | The Elephant-Goldfish Model plugin |
+| [`impeccable`](impeccable/README.md) | plugin | Frontend design skill and engine |
+| [`tokeneconomizer`](tokeneconomizer/README.md) | plugin | Token usage and failure-loop detection |
 | [`openappa`](openappa/README.md) | plugin | OpenAPPA policy enforcement |
 | [`mcp`](mcp/README.md) | integration | MCP servers from the chart |
 | [`skills`](skills/README.md) | integration | A shared skills repository |
@@ -27,7 +29,7 @@ modules/<name>/
   configure.sh       optional, phase 2 (agent container, offline)
   background.sh      optional, phase 3 (background sidecar, network)
   session.sh         harness modules only: the command of session main
-  session-start.sh   optional: run when a Claude Code session starts
+  session-start.sh   optional: run when a harness session starts
   test.sh            image test
   README.md          what it does, values, egress, PVC state, removal
 chart/agent-mooring/modules/<name>.yaml   the Kubernetes side
@@ -42,7 +44,7 @@ chart/agent-mooring/modules/<name>.yaml   the Kubernetes side
 | `configure.sh` | Pod start, `agent` container (`mooring-entrypoint`), in the order of `MOORING_MODULES` | uid 1000, offline | 30 s; only files, links and `env_set`; no network command (CI checks) |
 | `background.sh` | `background` sidecar (`mooring-background`), all in parallel, after phase 2 | uid 1000, network | `background.timeout`, default 180 s; not retried before the next pod start |
 | `session.sh` | `mooring-session`, as the pane command of session `main` | uid 1000 | Runs until the pod stops |
-| `session-start.sh` | `mooring-session-start`, Claude Code's `SessionStart` hook | uid 1000 | 10 s; stdout goes into the session context, stderr is dropped |
+| `session-start.sh` | `mooring-session-start`, from Claude Code's `SessionStart` hook or OpenCode's first prompt | uid 1000 | 10 s; stdout goes into the session context, stderr is dropped |
 | `test.sh` | CI, in the `test` image (Claude Code, OpenCode and Rex baked in) | uid 1000, read-only root, no network | Exit non-zero on failure; use a temporary `HOME` |
 
 Every script is bash with `set -euo pipefail` and sources
@@ -65,6 +67,8 @@ and the last output line go to `/tmp/mooring/status/<name>.json`, which
       timeout: 120
     ```
 
+    A plugin declares `requires: [harness]` for both harnesses, or names a
+    specific harness in `requires`. The chart puts that harness first.
     A pinned upstream version is a `version:` line with
     `# renovate: datasource=... depName=...` directly above it, optionally
     followed by `digest:`. GitHub release pins have no leading `v`.

@@ -7,8 +7,8 @@ client, the desktop app or a browser). The client reaches the server through
 an SSH port forward or, when you turn it on, at an HTTPS URL.
 
 OpenCode is the harness in place of `claude-code`: at most one harness may be
-enabled. The plugins and integrations for Claude Code (`egm`, `openappa`,
-`mcp`) do not load with it.
+enabled. [Shared modules](../../docs/modules.md#modules-and-the-harness)
+provide EGM, Impeccable, TokenEconomizer, OpenAPPA, MCP servers and skills.
 
 ## What it does
 
@@ -119,7 +119,14 @@ ConfigMap and in the Helm release.
 | `modules.opencode.enabled` | Turns the module on |
 | `modules.opencode.port` | Loopback TCP port of the server, default `4096` |
 | `modules.opencode.https.enabled` | Serves the server at `https://<session>.<ingress.domain>` through the `tls` sidecar. Needs `ingress.mode: gateway`. Default `false` |
-| `modules.opencode.config` | Merged over the chart's default OpenCode config and mounted as `/etc/mooring/opencode/opencode.json`, which `OPENCODE_CONFIG` names. The default is `autoupdate: false` |
+| `modules.opencode.config` | Mounted as `/etc/mooring/opencode/opencode.json` with `update: disable` by default |
+
+At startup the chart settings override plugin defaults. The `plugins` and
+`skills` arrays are combined. MCP and OpenAPPA then add their entries.
+`OPENCODE_CONFIG` points to the result in `/tmp/mooring/opencode.json`,
+rebuilt on every boot. Your own JSON and JSONC files stay untouched. A
+server plugin runs `mooring-session-start` at the first prompt of each
+conversation to refresh skills and add the environment summary.
 
 The version is the image's `module.yaml` pin, bumped by Renovate. An image
 built with `MOORING_BAKE=opencode` carries the binary and downloads nothing.
@@ -224,5 +231,7 @@ other paths hold your credentials and conversations.
 `Ctrl-C` during the restart pause, or `touch ~/.mooring-hold`, leaves a shell
 in the pane. Remove the file and run
 `/opt/mooring/modules/opencode/session.sh` to start the server again.
-`opencode service restart` in a shell also works: it starts the server outside
-the pane, and the pane waits until that server ends.
+To restart the managed service, use `opencode service stop` and let the
+pane bring it back. `opencode service restart` in a shell starts a separate
+server outside the pane, without the MCP credentials or the managed sandbox
+environment. The pane waits until that server ends.

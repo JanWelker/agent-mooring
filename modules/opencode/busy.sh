@@ -1,7 +1,7 @@
 #!/bin/bash
 # Says whether OpenCode is working, for mooring-busy: on a worker, a working
-# harness keeps the pod from being stopped as idle. OpenCode has no hooks
-# that run a command, so this asks the server, every
+# harness keeps the pod from being stopped as idle. To cover every project
+# and conversation, this asks the server every
 # $MOORING_OPENCODE_BUSY_INTERVAL seconds (default 30):
 #
 #   GET /api/session/active                  the sessions whose agent runs now,

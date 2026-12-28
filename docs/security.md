@@ -134,9 +134,15 @@ home volume, and every process in the pod can reach loopback. The password
 is not rotated for you. `opencode pair --remote` publishes the server through
 a tunnel service on the internet; `networkPolicy.type: cilium` blocks that,
 a plain NetworkPolicy does not. The chart's deny rules do not exist for
-OpenCode: set its `permission` rules in `modules.opencode.config`, and
+OpenCode: set its `permissions` rules in `modules.opencode.config`, and
 protect your branches. Details are in the
 [module's README](../modules/opencode/README.md#security).
+
+With [OpenAPPA](../modules/openappa/README.md#opencode) enabled, AppenCode
+checks tools against a separate policy runtime on `127.0.0.1:8789`. Keep
+that port private: the runtime trusts local callers. Its default policy
+blocks skill loading, and its shell sandbox requires unprivileged user
+namespaces.
 
 ## Tokens
 
@@ -310,10 +316,10 @@ Rex or Claude Agent SDK.
 
 **Build-time downloads.** Each tool in `tools/*.yaml` is checked against a
 checksum or a signature that the build downloads from the vendor over HTTPS.
-The repository holds no hashes. So the check shows that the file is what the
-vendor published, not that the vendor was not compromised. The EGM plugin is
-checked against a pinned commit. OpenAPPA is checked against its release's
-`SHA256SUMS`. Renovate proposes every version change as a pull request.
+These checks depend on the vendor's release infrastructure. The build checks
+the source archives for EGM, Impeccable and TokenEconomizer against pinned
+commit IDs. It verifies Impeccable's engine against the checksum in that
+skill release and OpenAPPA against its release's `SHA256SUMS`.
 
 **Fetched binaries.** The pod downloads what the image may not contain, and
 OpenCode, which is too large for it:

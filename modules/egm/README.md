@@ -1,8 +1,7 @@
 # egm
 
 The [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model)
-plugin for Claude Code: review agents and skills for design documents and
-code.
+skills and review agents for design documents and code.
 
 ## What it does
 
@@ -10,15 +9,19 @@ code.
 | --- | --- | --- |
 | build | `install.sh` | Downloads the source archive of the pinned tag, checks it was made from the pinned commit, and unpacks it to `/opt/mooring/plugins/egm/` (read-only) |
 | 2, configure | `claude-code`'s `configure.sh` | Links `/run/mooring/plugins/egm` to it; Claude Code loads it as `egm@inline` |
+| 2, configure | `opencode`'s `configure.sh` | Loads the eight skills, matching slash commands and ten subagents generated at build time from EGM's Markdown. The eight reviewers have read and glob permissions; the coordinators can also delegate and write reports subject to your permissions |
 
-Nothing is installed into the PVC, and nothing is downloaded at run time.
-A disabled module has no link, so the plugin is not loaded.
+Start a review with `/egm-review docs/design.md` in OpenCode or
+`/egm:egm-review docs/design.md` in Claude Code.
+Use a file path for untrusted material: command arguments can contain shell
+expansions. This image targets OpenCode V2; the upstream installer targets
+V1. Disabling the module drops the registrations on the next pod start.
 
 ## Values
 
 | Key | Meaning |
 | --- | --- |
-| `modules.egm.enabled` | Turns the module on; needs `claude-code` |
+| `modules.egm.enabled` | Turns the module on; needs `claude-code` or `opencode` |
 
 The version is the image's: `version` and `digest` in `module.yaml`, kept
 current by Renovate.

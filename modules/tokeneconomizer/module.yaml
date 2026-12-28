@@ -1,0 +1,9 @@
+name: tokeneconomizer
+description: TokenEconomizer session analysis, repository facts and failure-loop intervention
+kind: plugin
+requires: [harness]
+# v0.1.0 predates OpenCode support. Fetch the reviewed commit, never a moving branch.
+# renovate: datasource=git-refs depName=https://github.com/microsoft/TokenEconomizer.git
+version: main
+digest: 7cdeb264383e9600445b1d86a6d5a4304a540ead
+source: https://github.com/microsoft/TokenEconomizer/archive/{digest}.tar.gz

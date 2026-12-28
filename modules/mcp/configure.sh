@@ -1,7 +1,8 @@
 #!/bin/bash
 # Phase 2, offline. Merges the chart's MCP servers
 # ($MOORING_ETC_DIR/mcp/servers.json, {"mcpServers": {...}}) into
-# ~/.claude.json as user-scope servers, before Claude Code starts. The names
+# the selected harness. OpenCode starts with a freshly composed config.
+# For Claude Code, they are user-scope servers in ~/.claude.json. The names
 # the chart set last time are kept in ~/.claude/mooring-mcp-servers.json, so
 # a server dropped from the chart is removed; servers added by hand stay.
 # On a jq failure ~/.claude.json is left unchanged.
@@ -15,6 +16,17 @@ set -euo pipefail
 src="$MOORING_ETC_DIR/mcp/servers.json"
 if [ ! -r "$src" ]; then
   log "no $src; nothing to merge"
+  exit 0
+fi
+if module_enabled opencode; then
+  config="$MOORING_RUN_DIR/opencode.json"
+  if ! jq -e --slurpfile servers "$src" -f "$MOORING_MODULES_DIR/mcp/opencode.jq" \
+    "$config" >"$config.tmp"; then
+    rm -f "$config.tmp"
+    fail "could not merge MCP servers into the OpenCode config"
+  fi
+  mv "$config.tmp" "$config"
+  log "MCP servers: $(jq -r '.mcpServers | keys | join(", ")' "$src")"
   exit 0
 fi
 state="$HOME/.claude.json"

@@ -196,8 +196,8 @@ env_set() {
 # export_mcp_secrets: exports one variable per file under
 # $MOORING_TOKEN_DIR/mcp/ (modules.mcp.secretEnv; the file name is the
 # variable name, the value the file's content without the final newline), for
-# Claude Code to expand ${NAME} in the MCP servers. Call it in the process
-# that starts Claude, never for the env file. Files whose name is not a valid
+# the harness to expand placeholders in the MCP servers. Call it in the process
+# that starts the harness, never for the env file. Files whose name is not a valid
 # variable name, and dot files (the kubelet's ..data), are skipped.
 export_mcp_secrets() {
   local dir="${MOORING_TOKEN_DIR:-/var/run/secrets/mooring}/mcp" f name value

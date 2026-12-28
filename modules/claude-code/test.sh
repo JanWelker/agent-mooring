@@ -8,7 +8,7 @@ set -euo pipefail
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" MOORING_RUN_DIR="$work/run" MOORING_PLUGIN_LINK_DIR="$work/plugins"
-export MOORING_ETC_DIR="$work/etc" MOORING_MODULES="claude-code egm" MOORING_REPOS="octo/one"
+export MOORING_ETC_DIR="$work/etc" MOORING_MODULES="claude-code egm impeccable tokeneconomizer" MOORING_REPOS="octo/one"
 mkdir -p "$HOME" "$MOORING_ETC_DIR/claude-code"
 echo "# test" >"$MOORING_ETC_DIR/claude-code/CLAUDE.md"
 
@@ -34,8 +34,11 @@ check "\$HOME is trusted" \
 check "the repository directory is trusted" \
   jq -e --arg d "$HOME/one" '.projects[$d].hasTrustDialogAccepted' "$HOME/.claude.json"
 check "CLAUDE.md written" cmp "$MOORING_ETC_DIR/claude-code/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
-check "claude loads egm@inline" bash -c \
-  "CLAUDE_CODE_PLUGIN_DIRS='$MOORING_PLUGIN_LINK_DIR' '$HOME/.local/bin/claude' plugin list --json | jq -e 'any(.[]; .id == \"egm@inline\")'"
+CLAUDE_CODE_PLUGIN_DIRS="$MOORING_PLUGIN_LINK_DIR" "$HOME/.local/bin/claude" plugin list --json >"$work/plugins.json"
+for plugin in egm impeccable tokeneconomizer; do
+  check "claude loads $plugin@inline" jq -e --arg id "$plugin@inline" \
+    'any(.[]; .id == $id and (.errors | length) == 0)' "$work/plugins.json"
+done
 sl=/opt/mooring/modules/claude-code/statusline.sh
 sample='{"model":{"display_name":"Opus 5.5"},"context_window":{"used_percentage":36},"cost":{"total_cost_usd":3.2249},"rate_limits":{"five_hour":{"used_percentage":17.2,"resets_at":1796586600},"seven_day":{"used_percentage":9,"resets_at":1796925600}}}'
 check "the status line shows every part" test \

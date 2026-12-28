@@ -24,13 +24,16 @@ module_enabled openappa && claude="$HOME/.local/bin/clappa"
 
 while [ ! -e "$hold" ]; do
   start=$SECONDS
-  # modules.mcp.secretEnv: exported to Claude Code only, read at every start.
-  export_mcp_secrets
   if [ "$claude" != claude ] && [ ! -x "$claude" ]; then
     echo "OpenAPPA is on but $claude is missing; see mooring-status."
-  # --continue fails on the first start, when there is no conversation yet.
-  elif ! "$claude" --remote-control "$name" --name "$name" --continue; then
-    "$claude" --remote-control "$name" --name "$name"
+  else
+    # Keep the MCP credentials out of the login shell on hold or Ctrl-C.
+    (
+      export_mcp_secrets
+      # --continue fails on the first start, before there is a conversation.
+      "$claude" --remote-control "$name" --name "$name" --continue ||
+        exec "$claude" --remote-control "$name" --name "$name"
+    )
   fi
   # A Claude that keeps dying right away backs off to 5 minutes.
   if [ $((SECONDS - start)) -lt 60 ]; then

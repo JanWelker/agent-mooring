@@ -244,7 +244,8 @@ helper renders `chart/agent-mooring/modules/<name>.yaml` with `tpl` and
 reads the result as YAML. That result is a fragment. The helper merges all
 fragments into the StatefulSet, the ConfigMap, the network policy, the
 Secret mounts and Claude Code's managed settings. No template has an `if`
-for one module. See [Modules](modules.md) for the keys of a fragment.
+for one module. Before ordering the modules, Helm resolves `requires: [harness]`
+to the selected harness. See [Modules](modules.md) for the keys of a fragment.
 
 The merge fails the render when:
 
@@ -260,7 +261,7 @@ The merge fails the render when:
 | Place | Lifetime | Holds |
 | --- | --- | --- |
 | `/home/agent` (PVC; a worker has its own) | Until the claim is deleted, including after `helm uninstall` | Host keys by default, `~/.mooring/state-version`, fetched binaries, Claude Code login, OpenCode password and provider credentials, saved conversations, clones and OpenAPPA policy |
-| `/tmp` (emptyDir) | The pod | `/tmp/mooring/`: `env`, `ready`, `sshd_config`, `ssh_config` (with workers), `sshd.pid`, `session.lock/`, `status/` and `busy/` (on a worker) |
+| `/tmp` (emptyDir) | The pod | `/tmp/mooring/`: `env`, `ready`, `sshd_config`, `ssh_config` (with workers), `sshd.pid`, `session.lock/`, `status/`, `opencode.json` (with OpenCode) and `busy/` (on a worker) |
 | `/run/mooring` (emptyDir) | The pod | `plugins/`: links to the enabled Claude Code plugins |
 | `/dev/shm/mooring` | The container | `XDG_RUNTIME_DIR`, for the sockets of Claude Code and Rex |
 | `/var/run/secrets/mooring` | Mounted for the pod's lifetime | Module credentials projected from Kubernetes Secrets |
@@ -364,7 +365,7 @@ flowchart TB
 | --- | --- |
 | `base` | Wolfi base image pinned by digest, the apk packages (openssh, openssl, tmux, git, gh, jq, yq, nodejs, python, gnupg, tzdata and others) and the `agent` user |
 | `tools` | Runs `tools/install.sh`, which downloads and verifies every `tools/*.yaml` into `/out`: kubectl, helm, argocd, cilium, bao, hadolint, kubeconform, git-cliff |
-| `modules` | Runs each `modules/<name>/install.sh` in name order: Anthropic's signing key, the OpenCode and Rex pins, the EGM plugin, the OpenAPPA bundle |
+| `modules` | Runs each `modules/<name>/install.sh` in name order: Anthropic's signing key, the OpenCode and Rex pins, EGM, Impeccable, TokenEconomizer and the OpenAPPA bundle |
 | `verify-fetch`, `verify` | CI only. Fetch the pinned software of every fetch module with the same code as the init container, so CI checks the pins and Trivy scans the binaries. Never copied into the image |
 | `bake`, `bake-test` | Fetch software at build time into `/opt/mooring/baked`. `bake` follows `MOORING_BAKE` and is empty by default. `bake-test` always takes `claude-code`, `opencode` and `rex`, for the test image |
 | `tls-proxy-build`, `tls-proxy` | Build the TLS sidecar and put it in a distroless static image |

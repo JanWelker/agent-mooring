@@ -74,12 +74,12 @@ tests:
           path: spec.template.spec.volumes[3].configMap.items
           content: {key: claude-code.CLAUDE.md, path: claude-code/CLAUDE.md, mode: 420}
         template: statefulset.yaml
-  - it: egm requires claude-code
+  - it: egm requires a harness
     set:
       modules.egm.enabled: true
     asserts:
       - failedTemplate:
-          errorMessage: "modules.egm requires modules.claude-code; set modules.claude-code.enabled: true"
+          errorMessage: "modules.egm requires a harness; enable one harness module"
         template: statefulset.yaml
   - it: egm adds no egress, env or files
     set:
@@ -103,11 +103,11 @@ tests:
         template: statefulset.yaml
       - lengthEqual: {path: spec.egress, count: 2}
         template: ciliumnetworkpolicy.yaml
-  - it: openappa requires claude-code
+  - it: openappa requires a harness
     set:
       modules.openappa.enabled: true
     asserts:
-      - failedTemplate: {errorPattern: "modules.openappa requires modules.claude-code"}
+      - failedTemplate: {errorPattern: "modules.openappa requires a harness"}
         template: statefulset.yaml
   - it: mcp writes servers.json and opens npm
     set:
@@ -217,13 +217,13 @@ tests:
       modules.opencode:
         enabled: true
         port: 4500
-        config: {model: anthropic/claude-sonnet-5-5, permission: {bash: ask}}
+        config: {model: anthropic/claude-sonnet-5-5, permissions: [{action: shell, resource: "*", effect: ask}]}
     asserts:
       - equal: {path: "spec.template.spec.initContainers[0].name", value: fetch}
         template: statefulset.yaml
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_OPENCODE_PORT, value: "4500"}}
         template: statefulset.yaml
-      - contains: {path: "spec.template.spec.containers[0].env", content: {name: OPENCODE_CONFIG, value: /etc/mooring/opencode/opencode.json}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: OPENCODE_CONFIG, value: /tmp/mooring/opencode.json}}
         template: statefulset.yaml
       - contains:
           path: spec.template.spec.volumes[3].configMap.items
@@ -242,11 +242,11 @@ tests:
         template: ciliumnetworkpolicy.yaml
       - lengthEqual: {path: "spec.egress[1].toFQDNs", count: 6}
         template: ciliumnetworkpolicy.yaml
-      - matchRegex: {path: 'data["opencode.opencode.json"]', pattern: '"autoupdate": false'}
+      - matchRegex: {path: 'data["opencode.opencode.json"]', pattern: '"update": "disable"'}
         template: configmap.yaml
       - matchRegex: {path: 'data["opencode.opencode.json"]', pattern: '"model": "anthropic/claude-sonnet-5-5"'}
         template: configmap.yaml
-      - matchRegex: {path: 'data["opencode.opencode.json"]', pattern: '"bash": "ask"'}
+      - matchRegex: {path: 'data["opencode.opencode.json"]', pattern: '"effect": "ask"'}
         template: configmap.yaml
       - notExists: {path: 'data["managed-settings.json"]'}
         template: configmap.yaml
@@ -258,7 +258,7 @@ tests:
         template: statefulset.yaml
       - equal:
           path: 'data["opencode.opencode.json"]'
-          value: "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"autoupdate\": false\n}"
+          value: "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"update\": \"disable\"\n}"
         template: configmap.yaml
       - matchRegex: {path: 'data["opencode.AGENTS.md"]', pattern: '## Subagents'}
         template: configmap.yaml
@@ -293,13 +293,45 @@ tests:
       - failedTemplate:
           errorMessage: "at most one harness module may be enabled; enabled: claude-code, opencode"
         template: statefulset.yaml
-  - it: a plugin for Claude Code does not load with opencode
+  - it: opencode precedes shared plugins and MCP without adding Claude settings or egress
     set:
       modules.opencode.enabled: true
       modules.egm.enabled: true
+      modules.impeccable.enabled: true
+      modules.tokeneconomizer.enabled: true
+      modules.openappa.enabled: true
+      modules.mcp: {enabled: true, secretEnv: [DOCS_AUTH]}
     asserts:
-      - failedTemplate:
-          errorMessage: "modules.egm requires modules.claude-code; set modules.claude-code.enabled: true"
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: MOORING_MODULES, value: opencode egm impeccable mcp openappa tokeneconomizer}
+        template: statefulset.yaml
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: secrets-mcp, mountPath: /var/run/secrets/mooring/mcp, readOnly: true}
+        template: statefulset.yaml
+      - notExists: {path: 'data["managed-settings.json"]'}
+        template: configmap.yaml
+      - contains: {path: "spec.egress[1].toFQDNs", content: {matchName: impeccable.style}}
+        template: ciliumnetworkpolicy.yaml
+      - notContains: {path: "spec.egress[1].toFQDNs", content: {matchName: api.anthropic.com}}
+        template: ciliumnetworkpolicy.yaml
+  - it: claude-code also supports both new plugins
+    set:
+      modules.claude-code.enabled: true
+      modules.impeccable.enabled: true
+      modules.tokeneconomizer.enabled: true
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: MOORING_MODULES, value: claude-code impeccable tokeneconomizer}
+        template: statefulset.yaml
+  - it: opencode cannot bind the port the enabled OpenAPPA runtime needs
+    set:
+      modules.opencode: {enabled: true, port: 8789}
+      modules.openappa.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "OpenAPPA uses loopback port 8789"}
         template: statefulset.yaml
 
   - it: opencode keeps the tls sidecar on SSH only by default

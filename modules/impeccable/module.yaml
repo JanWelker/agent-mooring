@@ -1,0 +1,10 @@
+name: impeccable
+description: Impeccable design skill with its matching local detection engine
+kind: plugin
+requires: [harness]
+# renovate: datasource=github-tags depName=pbakaus/impeccable
+version: skill-v4.13.22
+digest: 0e1a11e3f501388468b5d9949534f95a45dbb554
+source: https://github.com/pbakaus/impeccable/archive/refs/tags/{version}.tar.gz
+arch: {amd64: x64, arm64: arm64}
+url: https://github.com/pbakaus/impeccable/releases/download/engine-v{version}/impeccable-linux-{arch}

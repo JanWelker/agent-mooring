@@ -1,5 +1,6 @@
 #!/bin/bash
-# Phase 2, offline. Restores OpenAPPA's Claude Code integration from the
+# Phase 2, offline. Registers AppenCode in the OpenCode service config, or
+# restores OpenAPPA's Claude Code integration from the
 # bundle in the image when the installed release differs from the image's
 # (hooks in ~/.claude/settings.json, the `appa` MCP server, the appa-guide
 # skill, the runtime and `clappa` under ~/.local), then installs the chart's
@@ -16,6 +17,44 @@ set -euo pipefail
 user_bin_path
 
 dir="$MOORING_PLUGINS_DIR/openappa"
+src="$MOORING_ETC_DIR/openappa/policy.toml"
+
+if module_enabled opencode; then
+  # AppenCode uses a separate policy, database and MCP endpoint. Keep the
+  # registration in the ephemeral config so it goes away with the module.
+  plugin="$dir/marketplace/plugins/opencode"
+  policy="$HOME/.config/appa/opencode/appa.toml"
+  mkdir -p "${policy%/*}"
+  test -s "$plugin/index.js" || fail "missing AppenCode plugin in the image"
+  if [ ! -s "$src" ]; then
+    src="$policy"
+    [ -f "$src" ] || src="$plugin/default.appa.toml"
+  fi
+  candidate="$policy.chart"
+  trap 'rm -f "$candidate"' EXIT
+  cp "$src" "$candidate"
+  appa describe --adapter opencode --config "$candidate" \
+    --batteries-dir "$dir/marketplace/batteries" --check >/dev/null ||
+    fail "OpenCode policy does not load; the current policy stays"
+  if ! cmp -s "$candidate" "$policy"; then
+    [ ! -f "$policy" ] || cp -p "$policy" "$policy.bak"
+    mv "$candidate" "$policy"
+  fi
+  config="$MOORING_RUN_DIR/opencode.json"
+  if ! jq -e --arg plugin "$plugin" '
+      if .mcp.servers.appa then error("the appa MCP server name is reserved") else . end
+      | .plugins += [$plugin]
+      | .mcp.servers.appa = {type: "remote", url: "http://127.0.0.1:8789/mcp", oauth: false}
+      | .mcp.servers |= map_values(.codemode = false)
+    ' "$config" >"$config.tmp"; then
+    rm -f "$config.tmp"
+    fail "could not register AppenCode"
+  fi
+  mv "$config.tmp" "$config"
+  log "AppenCode configured with $policy"
+  exit 0
+fi
+
 bundle="$dir/bundle.tar.gz"
 [ -r "$bundle" ] || fail "no $bundle in the image"
 want="$(cat "$dir/release")"
@@ -36,7 +75,6 @@ fi
 # The chart's policy replaces the root policy. It is checked in place,
 # beside the batteries its include list names; one that does not load
 # leaves the current policy serving.
-src="$MOORING_ETC_DIR/openappa/policy.toml"
 policy="$HOME/.config/appa/appa.toml"
 if [ -s "$src" ] && [ -d "${policy%/*}" ] && ! cmp -s "$src" "$policy"; then
   candidate="${policy%/*}/.appa.toml.chart"

@@ -3,7 +3,7 @@
 # prints $STUB_REX_OUT_skill_status) and install.sh with the curl stub.
 #
 # configure.sh:
-#   claude-code not enabled                      exit 0, "no Rex skill set up", rex not called
+#   no harness enabled                           exit 0, "no Rex skill set up", rex not called
 #   rex version fails                            exit 0, skipped, no setup
 #   skill missing (first setup in this HOME)     rex --autostart=false skill setup --agent claude --session-naming
 #   skill present, or status unreadable          the same without --session-naming
@@ -27,12 +27,20 @@ skill_status() {
   export STUB_REX_OUT_skill_status="{\"harnesses\": [{\"id\": \"claude\", \"items\": [{\"kind\": \"skill\", \"state\": \"$1\"}]}]}"
 }
 
-@test "configure: nothing happens without claude-code" {
+@test "configure: nothing happens without a harness" {
   enable rex
   run "$mod/configure.sh"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"claude-code is not enabled"* ]]
+  [[ "$output" == *"no harness enabled"* ]]
   [ "$(call_count rex)" -eq 0 ]
+}
+
+@test "configure: OpenCode uses its own skill status and setup" {
+  enable opencode rex
+  export STUB_REX_OUT_skill_status='{"harnesses":[{"id":"claude","items":[{"kind":"skill","state":"ok"}]},{"id":"opencode","items":[{"kind":"skill","state":"missing"}]}]}'
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  logged 'rex --autostart=false skill setup --agent opencode --session-naming'
 }
 
 @test "configure: a rex that does not run is skipped" {
@@ -77,7 +85,7 @@ skill_status() {
 @test "configure: the skill is kept out of the skills clone's git status" {
   enable claude-code rex skills
   skill_status ok
-  mkdir -p "$HOME/.claude/skills/.git"
+  mkdir -p "$HOME/.claude/skills/.git" "$HOME/.claude/skills/rex"
   run "$mod/configure.sh"
   run "$mod/configure.sh"
   [ "$status" -eq 0 ]
