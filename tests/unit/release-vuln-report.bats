@@ -119,6 +119,11 @@ attestations() {
   two_findings | jq -c 'del(.Results[0].Vulnerabilities[0].VulnerabilityID)' >"$f"
   run "$vr" check "$f"
   [ "$status" -eq 1 ]
+  for bad in '.Results = false' '.Results = null' '.Results[0].Vulnerabilities = false'; do
+    two_findings | jq -c "$bad" >"$f"
+    run "$vr" check "$f"
+    [ "$status" -eq 1 ]
+  done
   run "$vr" check "$BATS_TEST_TMPDIR/missing.json"
   [ "$status" -eq 1 ]
 }
@@ -194,6 +199,15 @@ attestations() {
   run --separate-stderr "$vr" verify img@sha256:abc
   [ "$status" -eq 0 ]
   logged "cosign verify-attestation --type vuln --certificate-identity-regexp ^https://example/wf@main\$ --certificate-oidc-issuer https://issuer.example img@sha256:abc"
+}
+
+@test "verify compares a report larger than the single-argument limit" {
+  local file="$BATS_TEST_TMPDIR/large.json"
+  two_findings | jq '.Results[0].Vulnerabilities[0].Description = ("a" * 200000)' >"$file"
+  "$vr" predicate "$file" | jq -c '{predicate: ., predicateType: "https://cosign.sigstore.dev/attestation/vuln/v1"} | {payload: (. | @base64)}' >"$BATS_TEST_TMPDIR/att"
+  echo "img@sha256:abc|$BATS_TEST_TMPDIR/att" >"$STUB_COSIGN_MAP"
+  run "$vr" verify img@sha256:abc "$file"
+  [ "$status" -eq 0 ]
 }
 
 @test "verify with another report fails" {

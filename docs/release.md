@@ -77,9 +77,8 @@ then scans two images: the published agent image, by the digest that
 `cosign verify` accepts for its tag, and the rebuild. Both scans use one downloaded Trivy database, the same platform
 and the same filters (`--scanners vuln --severity HIGH,CRITICAL
 --ignore-unfixed`). A lower count of distinct fixable findings in the
-rebuild releases a patch. The release's own vulnerability attestation is not
-compared: its database is up to a week old, and older releases carry an
-empty one ([see below](#verifying-images-and-chart)).
+rebuild releases a patch. The previous attestation may use an older
+database or [lack a report](#verifying-images-and-chart).
 
 The plan job fails, and opens the `Release failed` issue, when a script
 fails or a decision is missing: no version from `next-version.sh`, or no
@@ -115,10 +114,9 @@ The vulnerability attestation has the predicate type
 the Trivy JSON report of fixable HIGH and CRITICAL findings at release time.
 `scanner.version` and `scanner.db.version` give the Trivy and database
 versions, and `metadata.scanStartedOn` gives the scan time. A report without
-findings is valid and has no `Results` or empty ones. Older releases,
-2.4.0 included, attested the raw report, which cosign reduced to an empty
-predicate with `scanner.result: null`. These attestations carry no findings
-and should not be read as a clean scan. The publish job checks the signed
+findings can omit `Results` or have an empty array. Workflows through
+2.4.0 passed raw reports to Cosign. If an older attestation shows
+`scanner.result: null`, the scan result is unknown. The publish job checks the signed
 payload before it reuses an attestation and after it creates one. When the
 payload has no report, the job adds a new attestation.
 

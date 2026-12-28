@@ -41,12 +41,12 @@ def strings($keys): . as $o | all($keys[]; ($o[.] | type) == "string");
 def valid_report:
   type == "object"
   and .SchemaVersion == 2
-  and (.ArtifactName | type) == "string"
-  and ((.Results // []) | type) == "array"
+  and (.ArtifactName | type == "string" and length > 0)
+  and (has("Results") == false or (.Results | type) == "array")
   and all((.Results // [])[];
     type == "object"
     and (.Target | type) == "string"
-    and ((.Vulnerabilities // []) | type) == "array"
+    and (has("Vulnerabilities") == false or (.Vulnerabilities | type) == "array")
     and all((.Vulnerabilities // [])[];
       type == "object"
       and strings(["VulnerabilityID", "PkgName", "InstalledVersion", "Severity"])));
@@ -128,10 +128,9 @@ statements() {
 }
 
 verify() {
-  local ref="$1" report="${2:-}" all valid want='null'
+  local ref="$1" report="${2:-}" all valid
   if [ -n "$report" ]; then
     check "$report"
-    want="$(jq -c . "$report")"
   fi
   all="$(statements "$ref")"
   if [ -z "$all" ]; then
@@ -146,7 +145,8 @@ verify() {
     echo "vuln-report: the vuln attestations on ${ref} hold no Trivy report (malformed)" >&2
     return 1
   fi
-  if [ -n "$report" ] && ! jq -e -n --argjson want "$want" '[inputs] | any(. == $want)' <<<"$valid" >/dev/null; then
+  # Real image reports can exceed the kernel's limit on a single argument.
+  if [ -n "$report" ] && ! jq -e -n --slurpfile want "$report" 'any(inputs; . == $want[0])' <<<"$valid" >/dev/null; then
     echo "vuln-report: no vuln attestation on ${ref} matches ${report}" >&2
     return 1
   fi
