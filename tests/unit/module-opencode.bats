@@ -61,6 +61,13 @@ setup() {
   [[ "$output" == *"127.0.0.1:4500"* ]]
 }
 
+@test "configure: starts without a test override for the config directory" {
+  unset MOORING_ETC_DIR
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(jqf "$state" '.port')" = 4096 ]
+}
+
 @test "configure: the shared guide takes precedence over a legacy fallback; opt-out removes only the managed link" {
   local src="$MOORING_ETC_DIR/opencode/AGENTS.md" dest="${state%/*}/AGENTS.md"
   mkdir -p "${src%/*}" "$HOME/.claude"

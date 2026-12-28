@@ -8,6 +8,7 @@
 set -euo pipefail
 
 : "${HOME:=/home/agent}"
+: "${MOORING_ETC_DIR:=/etc/mooring}"
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
 
