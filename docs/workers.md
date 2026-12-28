@@ -250,7 +250,8 @@ so the harness can save its work. Claude Code uses `--continue` on wake.
 
 - Workers require `ingress.mode: gateway`. Each name must be a unique DNS
   label, different from the session name and `activator`. The full name
-  `mooring-<session>-<name>` must fit in 52 characters.
+  `mooring-<session>-<name>` must fit in 52 characters, the same budget as
+  the session's own `mooring-<session>` (see [session names](operations.md#session-names)).
 - Each session has one activator. An upgrade that replaces it interrupts
   open worker connections.
 - Removing a name from `workers.names` removes the StatefulSet. Its volume

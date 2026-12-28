@@ -39,8 +39,8 @@ rotating a credential.
 | Key | Meaning |
 | --- | --- |
 | `modules.mcp.enabled` | Turns the module on; needs `claude-code` or `opencode` |
-| `modules.mcp.servers` | Map of server name to MCP server definition. Stored in a plain ConfigMap: no secrets in it |
-| `modules.mcp.secretEnv` | Variables from the module's Secret (`modules.mcp.secret`); files under `/var/run/secrets/mooring/mcp/`, exported to the harness at launch. Use `${NAME}` in `servers`. Default: none |
+| `modules.mcp.servers` | Map of server name to MCP server definition. Stored in a plain ConfigMap: no secrets in it. The name `appa` is reserved when `modules.openappa` is on |
+| `modules.mcp.secretEnv` | Variables from the module's Secret (`modules.mcp.secret`); files under `/var/run/secrets/mooring/mcp/`, exported to the harness at launch. Use `${NAME}` in `servers`. A name may not be one the chart or another module sets, start with `MOORING_` or be in `extraEnv`. Default: none |
 
 ## Egress
 

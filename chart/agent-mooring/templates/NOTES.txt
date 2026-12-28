@@ -9,7 +9,7 @@ tls sidecar terminates it.
 
   Host *.{{ .Values.ingress.domain }}
     User agent
-    ProxyCommand openssl s_client -quiet -verify_return_error -servername %h -connect %h:443
+    ProxyCommand openssl s_client -quiet -verify_return_error -verify_hostname %h -servername %h -connect %h:443
 
 Then connect:
 

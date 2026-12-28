@@ -1,0 +1,204 @@
+suite: input validation
+values:
+  - fixtures/base-values.yaml
+templates:
+  - statefulset.yaml
+  - configmap.yaml
+  - NOTES.txt
+tests:
+  # Authorized keys: one line each, indented as a whole.
+  - it: an authorized key with a newline is rejected
+    template: configmap.yaml
+    set:
+      ssh.authorizedKeys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample a\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther b"
+    asserts:
+      - failedTemplate: {errorPattern: "authorizedKeys"}
+  - it: an authorized key with a carriage return is rejected
+    template: configmap.yaml
+    set:
+      ssh.authorizedKeys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample a\rcommand=\"x\" ssh-ed25519 AAAA"
+    asserts:
+      - failedTemplate: {errorPattern: "authorizedKeys"}
+  - it: a key with a trailing newline from a block scalar is trimmed
+    template: configmap.yaml
+    set:
+      ssh.authorizedKeys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@laptop\n"
+        - "ecdsa-sha2-nistp256 AAAAE2Vj second key with spaces"
+    asserts:
+      - equal:
+          path: 'data["ssh.authorized_keys"]'
+          value: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@laptop\necdsa-sha2-nistp256 AAAAE2Vj second key with spaces\n"
+  - it: the worker keys are one line each, with the dispatch key last
+    template: configmap.yaml
+    set:
+      session: gw
+      ingress: {mode: gateway, domain: ssh.example.com, gateway: {name: gw}}
+      tls.certManager.issuerRef.name: le
+      workers.names: [magni]
+      workers.ssh.publicKey: "ssh-ed25519 AAAADispatch dispatch\n"
+    asserts:
+      - equal:
+          path: 'data["ssh.worker_authorized_keys"]'
+          value: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample user@laptop\nssh-ed25519 AAAADispatch dispatch\n"
+  - it: a dispatch key with a newline is rejected
+    template: configmap.yaml
+    set:
+      workers.ssh.publicKey: "ssh-ed25519 AAAADispatch d\nssh-ed25519 AAAAOther o"
+    asserts:
+      - failedTemplate: {errorPattern: "publicKey"}
+  # StatefulSet name budget: mooring-<session> and mooring-<session>-<name>.
+  - it: a session of 44 characters fits
+    template: statefulset.yaml
+    set:
+      session: abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqr
+    asserts:
+      - equal: {path: metadata.name, value: mooring-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqr}
+  - it: a session of 45 characters is rejected
+    template: statefulset.yaml
+    set:
+      session: abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrs
+    asserts:
+      - failedTemplate: {errorPattern: "session"}
+  # Names the chart generates.
+  - it: extraEnv may set an ordinary variable
+    template: statefulset.yaml
+    set:
+      extraEnv: [{name: TZ, value: Europe/Zurich}]
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: TZ, value: Europe/Zurich}}
+  - it: extraEnv may not repeat a name
+    template: statefulset.yaml
+    set:
+      extraEnv: [{name: TZ, value: a}, {name: TZ, value: b}]
+    asserts:
+      - failedTemplate: {errorMessage: "extraEnv sets TZ twice"}
+  - it: extraEnv may not override a module's variable
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+      extraEnv: [{name: OPENCODE_CONFIG, value: /x}]
+    asserts:
+      - failedTemplate: {errorMessage: "extraEnv sets OPENCODE_CONFIG, which modules.opencode sets or exports; change the module's setting instead"}
+  - it: extraEnv may not override an MCP secret variable
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+      modules.mcp: {enabled: true, secretEnv: [API_KEY]}
+      extraEnv: [{name: API_KEY, value: x}]
+    asserts:
+      - failedTemplate: {errorPattern: "extraEnv sets API_KEY, which modules.mcp"}
+  - it: an MCP secret variable may not be reserved or MOORING_
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+      modules.mcp: {enabled: true, secretEnv: [MOORING_TOKEN_DIR]}
+    asserts:
+      - failedTemplate: {errorMessage: "modules.mcp exports env MOORING_TOKEN_DIR, which the chart sets"}
+  - it: an MCP secret variable may not replace the executable search path
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+      modules.mcp: {enabled: true, secretEnv: [PATH]}
+    asserts:
+      - failedTemplate: {errorPattern: "modules.mcp exports env PATH"}
+  - it: extraEnv may not move the home directory
+    template: statefulset.yaml
+    set:
+      extraEnv: [{name: HOME, value: /tmp}]
+    asserts:
+      - failedTemplate: {errorPattern: "HOME"}
+  - it: an MCP secret variable may not repeat another module's variable
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+      modules.mcp: {enabled: true, secretEnv: [OPENCODE_CONFIG]}
+    asserts:
+      - failedTemplate: {errorMessage: "env OPENCODE_CONFIG is set by modules.mcp and modules.opencode"}
+  - it: an MCP secret variable that is new renders
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+      modules.mcp: {enabled: true, secretEnv: [API_KEY]}
+      extraEnv: [{name: TZ, value: UTC}]
+    asserts:
+      - isKind: {of: StatefulSet}
+  - it: podLabels may not replace a generated label
+    template: statefulset.yaml
+    set:
+      podLabels: {app.kubernetes.io/instance: other}
+    asserts:
+      - failedTemplate: {errorMessage: "podLabels sets app.kubernetes.io/instance, which the chart sets"}
+  - it: podAnnotations may not replace the config checksum
+    template: statefulset.yaml
+    set:
+      podAnnotations: {checksum/config: x}
+    asserts:
+      - failedTemplate: {errorMessage: "podAnnotations sets checksum/config, which the chart sets"}
+  - it: other label and annotation keys under the same prefixes pass
+    template: statefulset.yaml
+    set:
+      podLabels: {app.kubernetes.io/team: a}
+      podAnnotations: {checksum/other: b}
+    asserts:
+      - equal: {path: 'spec.template.metadata.labels["app.kubernetes.io/team"]', value: a}
+      - equal: {path: 'spec.template.metadata.annotations["checksum/other"]', value: b}
+  # OpenCode port and the reserved appa MCP name.
+  - it: opencode may not listen on the tls sidecar's port
+    template: statefulset.yaml
+    set:
+      modules.opencode: {enabled: true, port: 2222}
+    asserts:
+      - failedTemplate: {errorPattern: "modules.opencode.port 2222"}
+  - it: opencode may not listen on sshd's loopback port in gateway mode
+    template: statefulset.yaml
+    set:
+      ingress: {mode: gateway, domain: ssh.example.com, gateway: {name: gw}}
+      tls.certManager.issuerRef.name: le
+      modules.opencode: {enabled: true, port: 2223}
+    asserts:
+      - failedTemplate: {errorPattern: "modules.opencode.port 2223"}
+  - it: port 2223 is free outside gateway mode
+    template: statefulset.yaml
+    set:
+      modules.opencode: {enabled: true, port: 2223}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_OPENCODE_PORT, value: "2223"}}
+  - it: opencode may not listen where OpenAPPA does
+    template: statefulset.yaml
+    set:
+      modules.opencode: {enabled: true, port: 8789}
+      modules.openappa.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "OpenAPPA uses loopback port 8789"}
+  - it: port 8789 is free without OpenAPPA
+    template: statefulset.yaml
+    set:
+      modules.opencode: {enabled: true, port: 8789}
+    asserts:
+      - isKind: {of: StatefulSet}
+  - it: the appa MCP name is reserved with OpenAPPA
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+      modules.openappa.enabled: true
+      modules.mcp: {enabled: true, servers: {appa: {command: x}}}
+    asserts:
+      - failedTemplate: {errorPattern: "modules.mcp.servers.appa"}
+  - it: the appa MCP name is free without OpenAPPA
+    template: statefulset.yaml
+    set:
+      modules.opencode.enabled: true
+      modules.mcp: {enabled: true, servers: {appa: {command: x}}}
+    asserts:
+      - isKind: {of: StatefulSet}
+  # Gateway instructions.
+  - it: NOTES verifies the hostname like docs/connect.md
+    template: NOTES.txt
+    set:
+      ingress: {mode: gateway, domain: ssh.example.com, gateway: {name: gw}}
+      tls.certManager.issuerRef.name: le
+    asserts:
+      - matchRegexRaw: {pattern: "openssl s_client -quiet -verify_return_error -verify_hostname %h -servername %h -connect %h:443"}

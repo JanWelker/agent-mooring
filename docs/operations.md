@@ -453,6 +453,30 @@ restart the affected pods. Verify the new fingerprints before changing
 `known_hosts`. Clearing `existingSecret` restores the keys on the volume,
 or generates them if absent.
 
+## Session names
+
+The StatefulSet `mooring-<session>` may have at most 52 characters, so a
+session has at most 44. Kubernetes labels each pod with
+`<StatefulSet name>-<10-character hash>`, and a label value has at most 63
+characters. A longer name is accepted by the API server, but no pod is
+created. Workers (`mooring-<session>-<name>`) have the same 52-character
+budget. Helm now rejects a name over the limit before it renders anything.
+
+A release whose session has 45 to 50 characters never started a pod, but its
+PVC may exist (the chart keeps it). Keep the volume while you shorten the
+name:
+
+```bash
+kubectl get pvc mooring-<old-session>      # confirm the claim exists
+helm uninstall <release>                   # the PVC is kept (resource policy)
+helm install <release> oci://ghcr.io/janwelker/charts/agent-mooring \
+  -f values.yaml --set session=<short> \
+  --set persistence.existingClaim=mooring-<old-session>
+```
+
+The SSH host becomes `<short>.<ingress.domain>`. Workers were already
+limited to 52 characters, so no existing worker is affected.
+
 ## Time zone
 
 The pod runs in UTC. The image has `tzdata`. Set `TZ` through `extraEnv`:

@@ -8,6 +8,7 @@ puts it to sleep.
 {{- define "mooring.statefulset" -}}
 {{- $worker := .worker }}
 {{- with .root }}
+{{- include "mooring.checkPodMeta" . }}
 {{- $name := include "mooring.fullname" . }}
 {{- $labels := include "mooring.labels" . }}
 {{- $selector := include "mooring.selectorLabels" . }}

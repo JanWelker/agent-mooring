@@ -17,7 +17,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | affinity | object | `{}` | Pod affinity. |
 | agentsMd | string | Project instructions and subagent guidance; see `values.yaml` | Shared Markdown instructions for the enabled harness. Set `""` to disable the chart default. Stored in a ConfigMap; never put secrets here. |
 | extraEgress | list | `[]` | Extra egress, added to what the enabled modules need: a list of `{host, ports}`. `host` is a name or a `*.` pattern; `ports` defaults to `[443]`. Cilium matches the host; a plain NetworkPolicy opens the ports only. |
-| extraEnv | list | `[]` | Extra environment for the `fetch`, `background` and `agent` containers, as a list of EnvVar. The render fails on a name the chart sets and on any name that starts with `MOORING_`. |
+| extraEnv | list | `[]` | Extra environment for the `fetch`, `background` and `agent` containers, as a list of EnvVar. Use unique names. The chart reserves `HOME`, `PATH`, `XDG_RUNTIME_DIR`, `MOORING_*` and names set or exported by enabled modules. |
 | fetch.mirror | string | `""` | Sets `MOORING_FETCH_MIRROR`: a URL whose scheme and host replace those of every download in the `fetch` init container; the path is kept. |
 | image.digest | string | `""` | Image digest (`sha256:...`). Wins over `image.tag`; the release sets it in the packaged chart. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
@@ -86,7 +86,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | resources.tls | object | `{"limits":{"memory":"128Mi"},"requests":{"cpu":"10m","memory":"16Mi"}}` | Resources of the `tls` sidecar. |
 | secrets.externalSecrets.store | object | `{"kind":"ClusterSecretStore","name":""}` | Required with `externalSecrets`. The SecretStore or ClusterSecretStore. |
 | secrets.source | string | `"existingSecret"` | Where module Secrets come from: `existingSecret` (Secrets you create) or `externalSecrets` (one ExternalSecret per module that needs a Secret). |
-| session | string | `""` | Required. Session name, a DNS label of at most 50 characters. Resources are named `mooring-<session>`; in `gateway` mode the SSH host is `<session>.<ingress.domain>`. |
+| session | string | `""` | Required. Session name, a DNS label of at most 44 characters, so that the StatefulSet `mooring-<session>` stays within 52. Resources are named `mooring-<session>`; in `gateway` mode the SSH host is `<session>.<ingress.domain>`. |
 | ssh.authorizedKeys | list | `[]` | Required. Public key lines for user `agent`, at least one. |
 | ssh.hostKeys.existingSecret | string | `""` | Optional. A Secret in the release namespace with the sshd host keys as the keys `ssh_host_ed25519_key` and `ssh_host_ecdsa_key` (OpenSSH private key format, both required). Mounted read-only outside the home volume and copied to a 0600 tmpfs path at start; sshd uses them and the entrypoint generates nothing. Empty: the keys are generated once into `~/.ssh/host/` on the home volume. |
 | tls.certManager.issuerRef | object | `{"kind":"ClusterIssuer","name":""}` | Required with `certManager`. Issuer of the per-session certificate. |

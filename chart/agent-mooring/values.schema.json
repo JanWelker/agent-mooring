@@ -50,7 +50,7 @@
       "type": "string",
       "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
       "minLength": 1,
-      "maxLength": 50
+      "maxLength": 44
     },
     "agentsMd": { "type": "string" },
     "image": { "$ref": "#/definitions/image" },
@@ -64,7 +64,7 @@
           "minItems": 1,
           "items": {
             "type": "string",
-            "pattern": "^(ssh-|ecdsa-|sk-)\\S+ \\S+"
+            "pattern": "^(ssh-|ecdsa-|sk-)\\S+ \\S+([ \\t][^\\r\\n]*)?\\n?$"
           }
         },
         "hostKeys": {
@@ -298,7 +298,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "publicKey": { "type": "string", "pattern": "^$|^(ssh|ecdsa|sk)-[^\\n]+$" },
+            "publicKey": { "type": "string", "pattern": "^$|^(ssh-|ecdsa-|sk-)\\S+ \\S+([ \\t][^\\r\\n]*)?\\n?$" },
             "secret": { "$ref": "#/definitions/secret" }
           }
         },
