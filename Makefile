@@ -122,15 +122,14 @@ chart:
 	fi
 	if [ -d $(CHART)/tests ]; then
 	  helm unittest $(CHART)
-	  # The fragment checks (two harnesses, env conflict, background secrets) need extra module
+	  # The fragment checks (two harnesses, env conflict) need extra module
 	  # fragments. .helmignore hides tests/ from the chart's files, so they
 	  # run on a copy with the fixtures placed in modules/.
 	  if [ -f $(CHART)/tests/fixtures/fragments_test.yaml ]; then
 	    tmp="$$(mktemp -d)"
 	    trap 'rm -rf "$$tmp"' EXIT
 	    cp -R $(CHART) "$$tmp/chart"
-	    cp "$$tmp"/chart/tests/fixtures/second-harness.yaml "$$tmp"/chart/tests/fixtures/env-conflict.yaml \
-	      "$$tmp"/chart/tests/fixtures/background-secrets.yaml "$$tmp/chart/modules/"
+	    cp "$$tmp"/chart/tests/fixtures/second-harness.yaml "$$tmp"/chart/tests/fixtures/env-conflict.yaml "$$tmp/chart/modules/"
 	    helm unittest --skip-schema-validation -f 'tests/fixtures/*_test.yaml' "$$tmp/chart"
 	  fi
 	else

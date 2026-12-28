@@ -4,8 +4,7 @@
 # and without the values schema (which rejects unknown modules):
 #
 #   tmp="$(mktemp -d)" && cp -r chart/agent-mooring "$tmp/c"
-#   cp "$tmp/c/tests/fixtures/second-harness.yaml" "$tmp/c/tests/fixtures/env-conflict.yaml" \
-#     "$tmp/c/tests/fixtures/background-secrets.yaml" "$tmp/c/modules/"
+#   cp "$tmp/c/tests/fixtures/second-harness.yaml" "$tmp/c/tests/fixtures/env-conflict.yaml" "$tmp/c/modules/"
 #   helm unittest --skip-schema-validation -f 'tests/fixtures/*_test.yaml' "$tmp/c"
 suite: module fragment checks
 values:
@@ -44,12 +43,12 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "modules.env-conflict sets env MOORING_SESSION, which the chart sets"
-  - it: backgroundSecrets mounts the named module's secrets in the background sidecar only
+  - it: backgroundSecrets adds the named module's secrets to the background sidecar
     template: statefulset.yaml
     set:
       modules.argocd: {enabled: true, server: argocd.example.com}
       modules.github.enabled: true
-      modules.background-secrets.enabled: true
+      modules.env-conflict: {enabled: true, background: true, backgroundSecrets: [argocd]}
     asserts:
       - equal: {path: "spec.template.spec.initContainers[0].name", value: background}
       - contains:
@@ -61,15 +60,15 @@ tests:
   - it: backgroundSecrets naming a module that is not enabled fails
     template: statefulset.yaml
     set:
-      modules.background-secrets.enabled: true
+      modules.env-conflict: {enabled: true, background: true, backgroundSecrets: [argocd]}
     asserts:
       - failedTemplate:
-          errorMessage: "modules.background-secrets: backgroundSecrets names modules.argocd, which is not enabled"
+          errorMessage: "modules.env-conflict: backgroundSecrets names modules.argocd, which is not enabled"
   - it: backgroundSecrets without background fails
     template: statefulset.yaml
     set:
       modules.argocd: {enabled: true, server: argocd.example.com}
-      modules.background-secrets: {enabled: true, foreground: true}
+      modules.env-conflict: {enabled: true, backgroundSecrets: [argocd]}
     asserts:
       - failedTemplate:
-          errorMessage: "modules.background-secrets: backgroundSecrets needs background: true in the fragment"
+          errorMessage: "modules.env-conflict: backgroundSecrets needs background: true in the fragment"
