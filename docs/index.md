@@ -1,50 +1,56 @@
-# Documentation
+# agent-mooring documentation
 
-This is the map of the agent-mooring documentation. Start with the README for
-the quick start, then pick the page that matches what you want to do.
+**First session?** Follow the [quick start](../README.md#quick-start) to
+install the chart and test SSH. You can start with a shell, run
+[Claude Code](../README.md#run-claude-code) in the pod, or connect a client
+to the [OpenCode server](../README.md#run-the-opencode-server).
 
-## I want to
+**Already running?** Jump to [status and logs](operations.md#status-and-logs),
+the [chart values](values.md) or the [glossary](glossary.md).
 
-| Goal | Read |
+## Set up a session
+
+| Task | Guide |
 | --- | --- |
-| Try it on a cluster | [README](../README.md) |
-| Know what runs in the pod and in which order | [Architecture](architecture.md) |
-| Turn a feature on, or write a new one | [Modules](modules.md) |
-| Find out why a module failed, upgrade, back up or move from 0.x | [Operations](operations.md) |
-| Spread parallel work over more pods | [Workers](workers.md) |
-| Judge the risk, or decide what to restrict | [Security](security.md) |
-| Look up a chart value | [Values](values.md) |
-| See how a release is made, or verify one | [Releases](release.md) |
-| Understand a word | [Glossary](glossary.md) |
-| Send a change | [Contributing](../CONTRIBUTING.md) |
-| Report a vulnerability | [Security policy](../SECURITY.md) |
+| Choose how to reach the pod | [Port forward, LoadBalancer or Gateway](connect.md) |
+| Give the agent a checkout | [Clone a GitHub repository](modules.md#clone-a-github-repository) |
+| Add plugins, integrations or Rex | [Module dependencies and settings](modules.md) |
+| Decide what the agent can access | [Tokens](security.md#tokens), [network policy](security.md#network-policy) and [RBAC](security.md#rbac) |
+| Run parallel jobs in separate pods | [Set up workers](workers.md#set-up) and [dispatch work](workers.md#dispatch-from-the-session) |
+| See a complete values file | [Homelab example](../examples/homelab-values.yaml) with Cilium, Gateway API, cert-manager and External Secrets |
 
-## Pages
+## Operate and troubleshoot
 
-- [Architecture](architecture.md): the pod's containers, the three start-up
-  phases, the workers' objects and the image's build stages, with diagrams.
-- [Modules](modules.md): the table of modules, generated from the
-  manifests, and a short guide to writing one. Each module's directory under
-  [`modules/`](../modules/) has its own README with values, egress and the
-  state it leaves on the volume.
-- [Operations](operations.md): `mooring-status`, logs per container,
-  upgrades and the state version, volume snapshots, an offline mirror,
-  baking software into the image, token rotation, workers and the time zone, plus the
-  table that maps 0.x chart values to 1.0.
-- [Workers](workers.md): extra pods of a session that sleep until used, the
-  activator that wakes them, and how to dispatch work to them.
-- [Security](security.md): the threat model, the controls and their limits.
-- [Values](values.md): every chart value with its default, generated from
-  `values.yaml`.
-- [Releases](release.md): the release workflow, version rules and how to
-  verify signatures.
-- [Glossary](glossary.md): session, module, harness, plugin, integration,
-  runtime, tool, phase, empty pod, fragment, worker, activator and hold.
+| Symptom or task | Where to start |
+| --- | --- |
+| The pod is stuck in `Init`, or SSH works but the agent doesn't | [Find the failing step](operations.md#status-and-logs) |
+| A worker won't wake or stops too soon | [Worker troubleshooting](workers.md#troubleshooting) |
+| The cluster can't reach a download host | [Mirror or bake the binaries](operations.md#offline-mirror-and-baking) |
+| A credential is expiring | [Rotate a token](operations.md#token-rotation) or [replace SSH host keys](operations.md#ssh-host-keys-from-a-secret) |
+| Change the chart or image version | [Verify signatures](release.md#verifying-images-and-chart), [take a snapshot](operations.md#volume-snapshots), then [upgrade](operations.md#upgrades-and-the-state-version) |
+| Reuse a 0.x installation | [Map the old values and volume](operations.md#moving-a-0x-values-file-to-10) |
 
-## Conventions
+## Understand or change the project
 
-- Commands run on your workstation with `kubectl` access to the namespace,
-  unless the text says "in the pod".
-- `<session>` stands for the `session` value. The pod is
-  `mooring-<session>-0`.
-- Time stamps in status files are UTC.
+- [Architecture](architecture.md): follow [start-up](architecture.md#start-up-phases),
+  see [what survives a restart](architecture.md#where-state-lives) or trace
+  the [image build](architecture.md#the-image).
+- [Security](security.md): review the trust boundaries and the limits of
+  each control. [Report a vulnerability privately](../SECURITY.md).
+- [Contributing](../CONTRIBUTING.md): run the checks, [write a module](modules.md#write-a-module)
+  or [add a CLI tool](../CONTRIBUTING.md#add-a-tool).
+- [Releases](release.md): see which changes trigger a release and how the
+  workflow tests, signs and publishes it.
+
+## Reading the examples
+
+Run commands on your workstation in the release namespace unless the guide
+says “in the pod”. Replace angle brackets and their contents before running
+a command. Status files use UTC.
+
+| Placeholder | Meaning | Quick start |
+| --- | --- | --- |
+| `<release>` | Name passed to Helm | `demo` |
+| `<session>` | `session` in `values.yaml`; determines resource names | `demo` |
+| `mooring-<session>` | StatefulSet, Service and default home volume claim | `mooring-demo` |
+| `mooring-<session>-0` | Session pod | `mooring-demo-0` |

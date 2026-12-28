@@ -1,12 +1,13 @@
 # Glossary
 
-This page defines the words the documentation and the code use. Terms are in
-alphabetical order.
-
 **Activator.** The Deployment `mooring-<session>-activator` that runs
 `tls-proxy activator`. It wakes a sleeping worker when a connection names its
 host, passes the connection through, and stops the worker when it was unused
-for `workers.idleTimeout`. See [Workers](workers.md).
+for `workers.idleTimeout`. See [Sleep and wake](workers.md#sleep-and-wake).
+
+**Dispatch key.** An optional SSH key pair for running commands from the
+session pod on its workers. Only the session pod mounts the private key.
+Only the workers authorize the public key. See [Dispatch from the session](workers.md#dispatch-from-the-session).
 
 **Empty pod.** A session with no module enabled. It runs sshd and has the
 command-line tools, and it starts no harness. It is what `helm install` gives
@@ -18,14 +19,18 @@ to a map with keys such as `kind`, `env`, `egress`, `files`, `secrets` and
 `settings`. The chart renders the fragment of every enabled module and merges
 the results. See [Modules](modules.md).
 
-**Harness.** The module that runs the coding agent in the session:
-`claude-code`, or `opencode` for the OpenCode server. At most one harness may
-be enabled.
+**Harness.** The module that runs [Claude Code](../modules/claude-code/README.md)
+or the [OpenCode server](../modules/opencode/README.md). A session can have
+one harness or none.
 
 **Hold.** A message from a worker to the activator, `POST /hold/<name>`, that
 says the worker is in use. `mooring-keepalive` sends one every 60 seconds while
 the harness works, so the worker is not stopped as idle. See
 [Workers](workers.md#busy-is-not-idle).
+
+**Ingress mode.** How SSH reaches the pod. `ingress.mode` selects a local
+port forward (`none`), a dedicated Service address (`loadBalancer`) or TLS
+passthrough (`gateway`). See [Connect to a session](connect.md).
 
 **Integration.** A module that connects the session to something else and
 needs no harness code of its own: `github`, `repos`, `skills`, `argocd` and
@@ -41,24 +46,27 @@ container) downloads and verifies software. Phase 2 (`agent` container) is
 offline configuration, then sshd. Phase 3 (`background` sidecar) is
 network-bound, best-effort work. See [Architecture](architecture.md#start-up-phases).
 
-**Plugin.** A module that extends a harness: `egm` and `openappa` for Claude
-Code. `plugin.for` in the manifest names the harness. A plugin ships in the
-image and needs no network at run time.
+**Plugin.** A module that extends a harness. For example, `egm` adds skills
+and `openappa` enforces a policy. The [module table](modules.md#the-modules)
+lists the dependencies for each plugin.
 
-**Runtime.** A module that changes how the session runs rather than what it
-runs: `rex`, a terminal multiplexer used instead of tmux.
+**PVC.** A Kubernetes PersistentVolumeClaim. Each session pod and each worker
+mounts its own claim at `/home/agent`. See [Where state lives](architecture.md#where-state-lives).
 
-**Session.** One Helm release. It has one pod (and, with `workers.names`, its
-workers), one volume, one network policy and one set of secrets. Its name is the `session` value, and its resources are
-named `mooring-<session>`. The word also names the tmux or Rex session
-`main`, in which the harness runs. The text says which one it means when
-that is not clear.
+**Runtime.** A module that changes how the harness runs. The
+[`rex` runtime](../modules/rex/README.md) uses the Rex terminal multiplexer
+with tmux as a fallback.
+
+**Session.** One [Helm release](architecture.md#one-release-one-session),
+with a long-running pod and optional workers. The `session` value determines
+resource names. Inside each pod, `main` is the tmux or Rex session that
+runs the harness.
 
 **Tool.** A plain command-line program in the image, such as `kubectl` or
 `helm`. A tool is one file under `tools/`. It has no switch, no
 configuration and no status. A tool is not a module.
 
-**Worker.** An extra pod of a session, a StatefulSet
-`mooring-<session>-<name>` with its own home volume, reached at
-`<name>.<ingress.domain>`. It sleeps at zero replicas until the activator wakes
-it. See [Workers](workers.md).
+**Worker.** An extra pod with its own home volume, reached at
+`<name>.<ingress.domain>`. The activator scales its StatefulSet
+`mooring-<session>-<name>` down to zero replicas when idle and back to one
+when a client connects. See [Workers](workers.md).

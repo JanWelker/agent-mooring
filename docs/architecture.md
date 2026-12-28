@@ -1,63 +1,53 @@
 # Architecture
 
-This page explains what runs in a session's pod, in which order it starts,
-how the chart turns modules into Kubernetes objects, and how the image is
-built. Read it before you change the start-up, or when a pod does not
-behave as you expect. For the vocabulary, see the [glossary](glossary.md).
+[Pod](#the-pod) · [Start-up](#start-up-phases) · [Modules](#modules-and-the-chart) ·
+[State](#where-state-lives) · [Workers](#workers) · [Image build](#the-image)
 
 ## One release, one session
 
-One Helm release creates one StatefulSet with one replica. The pod name is
-`mooring-<session>-0`. The release also creates a PersistentVolumeClaim
-(PVC), a Service, a ConfigMap, a ServiceAccount and a network policy.
-Depending on the values it creates a Role, a Certificate, a TLSRoute and
-ExternalSecrets. Every object is named `mooring-<session>`. With
-`workers.names` it also creates the workers and their activator; see
-[Workers](#workers).
+A Helm release runs one session pod in a StatefulSet. Closing SSH leaves the
+pod running. Replacing the pod ends its processes, but the new pod mounts
+the same home directory at `/home/agent`.
 
-The pod runs as uid 1000 with a read-only root file system, all capabilities
-dropped, no privilege escalation and the default seccomp profile.
+For example, `session: demo` gives you `mooring-demo-0`. In Gateway mode,
+adding `magni` to `workers.names` gives you a second pod on demand. The two
+pods use the same module settings and access rights. Each has its own
+PersistentVolumeClaim (PVC), so an edit in one checkout is visible only
+in that pod.
+
+```mermaid
+flowchart TB
+  accTitle: A session with one optional worker
+  accDescr: The demo pod and its worker magni share settings and module credentials. Each mounts a separate persistent home directory.
+  config["Session: demo<br/>Shared settings"]
+  config --> main["Session pod"]
+  config -.-> worker["Optional worker"]
+  main --> home[("demo's PVC<br/>/home/agent")]
+  worker --> other[("magni's PVC<br/>/home/agent")]
+```
+
+By default the StatefulSet, Service, ConfigMap, ServiceAccount, network
+policy and home claim use the name `mooring-<session>`. The chart can also
+create a Role and RoleBinding, a Certificate, a TLSRoute and ExternalSecrets.
+See [Workers](#workers) for the extra resources in the example.
 
 ## The pod
 
-| Container | Kind | Image | Present when | Job |
-| --- | --- | --- | --- | --- |
-| `fetch` | init container | agent image, `mooring-fetch` | an enabled module has software to fetch (`claude-code`, `opencode`, `rex`) | Phase 1: download and verify pinned software into the volume |
-| `tls` | native sidecar | tls-proxy image | `ingress.mode: gateway` | Terminate TLS on `:2222` and forward to sshd on `127.0.0.1:2223`. With `modules.opencode.https.enabled`, forward a connection that asked for HTTP/1.1 (ALPN), or for nothing without opening as ssh, to the OpenCode server on loopback instead |
-| `background` | native sidecar | agent image, `mooring-background` | an enabled module has background work (`github`, `repos`, `skills`) | Phase 3: network-bound, best-effort work |
-| `agent` | main container | agent image, `mooring-entrypoint` under `tini` | always | Phase 2: offline configuration, then the harness session and sshd |
+The [quick start](../README.md#quick-start) with no modules runs just
+`agent`. All containers run as uid 1000 with a read-only root file system,
+all capabilities dropped, no privilege escalation and the default seccomp
+profile.
 
-With no module enabled, the pod has only the `agent` container.
+| Container | Kind | Present when | Job |
+| --- | --- | --- | --- |
+| `fetch` | Init container | `claude-code`, `opencode` or `rex` enabled | Verify cached or downloaded binaries before the pod can start |
+| `tls` | Native sidecar | `ingress.mode: gateway` | End TLS on port 2222 and forward to sshd or the optional OpenCode HTTP endpoint |
+| `background` | Native sidecar | `github`, `repos` or `skills` enabled | Wait for configuration, then run network tasks in parallel |
+| `agent` | Main container | Always | Configure modules offline, start the harness if enabled and serve SSH |
 
-```mermaid
-flowchart LR
-  subgraph pod["Pod mooring-SESSION-0"]
-    fetch["fetch<br/>init container<br/>phase 1"]
-    tls["tls<br/>gateway mode only<br/>:2222 to 127.0.0.1:2223"]
-    bg["background<br/>native sidecar<br/>phase 3"]
-    agent["agent<br/>phase 2, then sshd<br/>harness in tmux or Rex"]
-  end
-  pvc[("PVC<br/>/home/agent")]
-  tmp[("emptyDir<br/>/tmp")]
-  run[("emptyDir<br/>/run/mooring")]
-  cfg[/"ConfigMap<br/>/etc/mooring"/]
-  sec[/"Secrets<br/>/var/run/secrets/mooring/MODULE"/]
-  fetch --> pvc
-  fetch --> tmp
-  bg --> pvc
-  bg --> tmp
-  agent --> pvc
-  agent --> tmp
-  agent --> run
-  cfg -.-> bg
-  cfg -.-> agent
-  sec -.-> bg
-  sec -.-> agent
-  tls -- "TCP" --> agent
-```
-
-`background` and `agent` mount the same volumes; `fetch` mounts only
-`/home/agent` and `/tmp`:
+`fetch`, `background` and `agent` use the agent image. The following
+mounts are shared by `background` and `agent`. Only the first two are
+available to `fetch`.
 
 | Mount | Source | Holds |
 | --- | --- | --- |
@@ -66,12 +56,13 @@ flowchart LR
 | `/run/mooring` | emptyDir, 64Mi | Runtime links, such as the Claude Code plugin directory |
 | `/etc/mooring` | ConfigMap, read-only | `ssh/authorized_keys` and the files each module declares |
 | `/etc/claude-code` | ConfigMap, read-only | Claude Code's managed settings, when a module contributes any |
-| `/var/run/secrets/mooring/<module>/` | Secret, read-only | The module's token, as the file `token` |
+| `/var/run/secrets/mooring/<module>/` | Secret, read-only | The `github` or `argocd` token, or one file per `mcp.secretEnv` name |
 
 The `tls` container mounts only the certificate Secret at `/tls`. With
 `rbac.access` not `none`, the `agent` container also gets the projected
 ServiceAccount token at `/var/run/secrets/kubernetes.io/serviceaccount`; no
-other container has it.
+other container in this pod has it. The optional [SSH host keys](security.md#ssh-host-keys)
+and [worker dispatch key](security.md#workers) also mount only in `agent`.
 
 ### How SSH reaches sshd
 
@@ -81,11 +72,17 @@ other container has it.
 | `loadBalancer` | Service of type LoadBalancer on port 2222 | `0.0.0.0:2222` |
 | `gateway` | Gateway API TLSRoute, TLS passthrough by SNI, to the `tls` sidecar | `127.0.0.1:2223` |
 
+The [connection guide](connect.md) shows each path and its SSH command.
 The Service always uses port 2222. In `gateway` mode the `tls` sidecar owns
-that port and sshd is reachable only from inside the pod. The `tls` sidecar
-is a static Go binary in a distroless image, so the one container that faces
-the network has no shell and no packages. See
-[`cmd/tls-proxy`](../cmd/tls-proxy/EGM.md).
+that port and sshd listens on loopback. The sidecar runs a
+[static Go binary](../cmd/tls-proxy/EGM.md) in a distroless image.
+
+By default the sidecar forwards every connection to sshd. With
+`modules.opencode.https.enabled`, it routes connections that negotiate
+`http/1.1` via ALPN to [OpenCode](security.md#the-opencode-server).
+Without ALPN it waits up to one second for four bytes. An `SSH-` prefix
+or fewer than four bytes sends the connection to sshd. Any other four
+bytes send it to OpenCode.
 
 sshd allows user `agent` with public keys only. Its `ForceCommand` is
 `mooring-shell`:
@@ -96,149 +93,87 @@ sshd allows user `agent` with public keys only. Its `ForceCommand` is
   With no session, it opens a login shell.
 - A login with a command runs that command. `scp`, `rsync` and `sftp` work.
 
-The probes check one thing: that sshd accepts a TCP connection on its port.
+The `agent` probes check that sshd accepts a TCP connection on its port.
 The `tls` sidecar's liveness probe runs `/tls-proxy probe`, which completes a
 TLS handshake on loopback. It fails when every connection slot is taken, and
 the sidecar restarts.
 
-## Workers
-
-`workers.names` adds pods to the session. See the [workers guide](workers.md)
-for how to use them. The chart creates, for each name, a StatefulSet
-`mooring-<session>-<name>`, a PVC and a ClusterIP Service of the same name,
-and once for all of them:
-
-| Object | Name | Job |
-| --- | --- | --- |
-| Deployment, one replica, strategy `Recreate` | `mooring-<session>-activator` | Runs `tls-proxy activator`, the same binary and image as the `tls` sidecar |
-| Service | `mooring-<session>-activator` | Port 2222 (TLS) and 8080 (holds) |
-| ServiceAccount, Role, RoleBinding | `mooring-<session>-activator` | `get` and `patch` on `statefulsets/scale` of the named workers, and nothing else |
-| TLSRoute | `mooring-<session>-workers` | The worker hosts, to the activator on 2222 |
-| NetworkPolicy or CiliumNetworkPolicy | `mooring-<session>-workers`, `mooring-<session>-activator` | See [Security](security.md#workers) |
-| ExternalSecret | `mooring-<session>-workers` | The dispatch key, with `externalSecrets` and `workers.ssh.publicKey` |
-
-A worker's pod is the session's pod template with other labels
-(`app.kubernetes.io/component: worker`), its own volume, the same ConfigMap
-and Secrets, and `ssh.worker_authorized_keys` as its authorized keys (the
-session's keys plus `workers.ssh.publicKey`). It has `MOORING_SESSION`
-`<session>-<name>`, `MOORING_SSH_DOMAIN` `<name>.<ingress.domain>`,
-`MOORING_WORKER` `<name>` and `MOORING_ACTIVATOR`. The session's own pod gets
-`MOORING_WORKERS` (the worker hosts, space separated) and `MOORING_ACTIVATOR`.
-`MOORING_ACTIVATOR`, `MOORING_WORKERS` and `MOORING_WORKER` are reserved:
-`extraEnv` cannot set them. A worker's StatefulSet has no `replicas` field, so Kubernetes starts one
-replica at the first install and the activator owns the field after that.
-
-The connection path to a worker:
-
-```text
-ssh -> Gateway :443 (TLS passthrough, SNI magni.DOMAIN) -> activator Service :2222
-    -> activator (reads the server name, scales the worker 0 to 1, waits)
-    -> worker Service :2222 -> worker's tls-proxy -> sshd 127.0.0.1:2223
-```
-
-From the session's pod, the same path starts at `ssh magni`, whose
-`ProxyCommand` is `openssl s_client -servername <host> -connect
-mooring-<session>-activator:2222`.
-
-The activator reads the TLS ClientHello of each connection, takes the server
-name, and passes the bytes on unchanged, the ClientHello first. It never ends
-TLS and holds no certificate. Its environment:
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `ACTIVATOR_ROUTES` | none, required | `host=statefulset` pairs, comma separated; set by the chart |
-| `ACTIVATOR_IDLE_TIMEOUT` | `1800` | Seconds without a connection or hold before a worker is scaled to zero; `0` never |
-| `ACTIVATOR_WAKE_TIMEOUT` | `300` | Seconds a connection waits for its worker |
-| `ACTIVATOR_PORT` | `2222` | The TLS passthrough listener |
-| `ACTIVATOR_HOLD_PORT` | `8080` | Plain HTTP for the cluster: `POST /hold/<name>` and `GET /healthz` (the probes) |
-| `ACTIVATOR_MAX_CONNECTIONS` | `256` | Connections in flight; more are closed at once |
-| `ACTIVATOR_SERVICEACCOUNT_DIR` | `/var/run/secrets/kubernetes.io/serviceaccount` | Where the token, `ca.crt` and `namespace` are read from; for tests |
-
-A worker is stopped when it had no open connection and no hold for
-`ACTIVATOR_IDLE_TIMEOUT`. On a worker, `mooring-keepalive` is started by
-`mooring-entrypoint`. Every 60 seconds, while `mooring-busy check` says a
-harness is working, it sends `POST http://$MOORING_ACTIVATOR:8080/hold/$MOORING_WORKER`.
-`mooring-busy` keeps one marker file per Claude Code session in
-`/tmp/mooring/busy`; the claude-code module's hooks call it. See
-[Sleep and wake](workers.md#sleep-and-wake).
-
 ## Start-up phases
 
-The pod starts in three phases. Phase 2 needs no network, so SSH never
-waits on a download or on GitHub.
+**SSH waits for verified downloads and offline configuration.** Once
+configuration finishes, sshd can accept connections while the background
+sidecar clones repositories. The harness launcher waits up to 120 seconds
+for `repos`. This is why a pod can be Ready before `main` appears.
+
+The diagram shows a session with a harness and `repos`. In Gateway mode
+Kubernetes also starts `tls` before `background`.
 
 ```mermaid
 sequenceDiagram
+  accTitle: What must finish before SSH and the harness start
+  accDescr: Fetch must succeed before the sidecars and agent start. After offline configuration, sshd can accept connections while repositories clone. The harness waits up to 120 seconds for repos.
+  participant F as fetch
   participant K as kubelet
-  participant F as fetch (init)
-  participant T as tls (sidecar)
-  participant B as background (sidecar)
   participant A as agent
-  K->>F: start
-  F->>F: for each enabled module with a fetch section<br/>use the cache, or download, verify, install and prune
-  F-->>K: exit 0 (a non-zero exit keeps the pod in Init)
-  K->>T: start sidecar (gateway mode)
-  K->>B: start sidecar
-  K->>A: start
-  par phase 3
-    B->>B: wait for the ready marker of phase 2
-    B->>B: each module's background.sh in parallel<br/>under its timeout, then write status
-  and phase 2
-    A->>A: state version, host keys, authorized_keys,<br/>sshd config, env file
-    A->>A: each module's configure.sh, offline, 30 s each
-    A->>A: write the ready marker
-    A->>A: start mooring-session in the background
-    A->>A: exec sshd (the probes pass)
+  participant B as background
+  K->>F: Start init container
+  Note over F: Phase 1<br/>Verify binaries
+  F-->>K: Success
+  K->>B: Start sidecar
+  K->>A: Start main container
+  Note over A: Phase 2<br/>Configure offline
+  A-->>B: Write ready file
+  par SSH
+    K->>A: Probe sshd
+    A-->>K: Port open
+  and Background work and harness
+    Note over B: Phase 3<br/>Clone repos
+    B-->>A: Write repos status
+    Note over A: Start main after repos<br/>or after 120 s
   end
-  A->>A: mooring-session waits for the repos status, at most 120 s<br/>then starts the harness in tmux or Rex session main
 ```
+
+The ready file signals the sidecar. Kubernetes checks sshd separately.
+While `main` is starting, an interactive login can wait for the launcher.
+An SSH command such as `mooring-status` runs immediately.
+For a failed start, [match the phase to the container log](operations.md#status-and-logs).
 
 ### Phase 1: fetch
 
-`mooring-fetch` runs in the `fetch` init container. For each enabled module
-whose `module.yaml` has a `fetch` section, it downloads and verifies the
-software the image may not redistribute. Modules fetch in parallel, each
-under its `fetch.timeout`: 600 s for `claude-code` and `opencode`, 300 s for `rex`.
-
-Two methods exist:
+`mooring-fetch` runs in the `fetch` init container. It handles each enabled
+module whose `module.yaml` has a `fetch` section. Modules fetch in parallel,
+each under its `fetch.timeout`: 600 s for `claude-code` and `opencode`,
+300 s for `rex`.
 
 | Method | Module | Check |
 | --- | --- | --- |
-| `gpg-manifest` | `claude-code` | The image holds Anthropic's signing key and its fingerprint. The init container downloads `manifest.json` and its signature, checks that the signature's primary key has the pinned fingerprint, then checks the binary against the manifest's sha256 |
-| `sha256` | `opencode`, `rex` | The image holds the URL and sha256 of the pinned build for each architecture, written at build time. The init container downloads the archive and compares |
+| `gpg-manifest` | `claude-code` | Verify the release manifest against Anthropic's signing key and pinned fingerprint, then check the binary's SHA-256 against the manifest |
+| `sha256` | `opencode`, `rex` | Compare the downloaded archive's SHA-256 with the checksum pinned in the image for this architecture |
 
 Verified files go to `~/.local/share/mooring/fetch/<module>/<version>/`.
-`.complete` is written last. The link `current` points at the active
-version, other versions are deleted, and each declared binary is linked into
-`~/.local/bin/`. The init container keeps what it verified with: the
-archive for `sha256`, the manifest and its signature for `gpg-manifest`. The
-home volume is writable by the agent, so a cached version is verified again
-on every start, offline, against the hash or key in the image: the archive's
-sha256, or the stored manifest's signature, and then the binary. One that
-verifies is not downloaded again, so later restarts take seconds. One that
-does not is deleted and downloaded again. `fetch.mirror` replaces the scheme and host of every
-download URL, for clusters without internet access. An image built with
-`MOORING_BAKE` carries the files and downloads nothing. Both are described
-in [Operations](operations.md#offline-mirror-and-baking).
+The init container writes `.complete` last, points `current` at that version,
+links the binaries into `~/.local/bin/` and removes old versions.
 
-A failure exits non-zero. The pod stays in `Init` and nothing unverified is
-installed. This is the one place where a failure keeps the pod down.
+The agent can write to the home volume. On every start, `fetch` rechecks
+the saved archive or signed manifest offline and compares the cached binary
+with it. A valid cache saves the download. An invalid cache is deleted and
+fetched again. If the new download or verification fails, the pod stays in
+`Init`. For restricted networks, see [mirrors and baking](operations.md#offline-mirror-and-baking).
 
 ### Phase 2: configure
 
 `mooring-entrypoint` runs in the `agent` container under `tini`. It is
 offline: it only writes files. In order:
 
-1. Read `~/.mooring/state-version`. A newer version than the image supports
-   means a downgrade: no module is configured, only sshd starts, and the
-   status says why. Missing or older, it runs the upgrade steps (version 1
-   has none) and writes the current version.
-2. Create the status directory and `XDG_RUNTIME_DIR` (`/dev/shm/mooring`).
+1. Prepare the status directory and check `~/.mooring/state-version`.
+   An unsupported version skips module configuration and automatic harness
+   startup. sshd still starts. See [Upgrades](operations.md#upgrades-and-the-state-version).
+2. Create `XDG_RUNTIME_DIR` (`/dev/shm/mooring`).
 3. Create the SSH host keys once, under `~/.ssh/host`, or, with `ssh.hostKeys.existingSecret`, copy the Secret's keys to a 0600 tmpfs path.
 4. Remove a `~/.ssh/authorized_keys` left by an older image. sshd reads
    the keys from the ConfigMap's read-only `/etc/mooring/ssh/authorized_keys`.
-5. Write the env file `/tmp/mooring/env`: the container environment, for
-   logins, panes and the background sidecar. It never holds tokens.
+5. Write the env file `/tmp/mooring/env` for logins, panes and the
+   background sidecar. The module tokens stay in their Secret mounts.
 6. Write the sshd config. With workers and a dispatch key, also write the ssh
    client config `/tmp/mooring/ssh_config`, which
    `/etc/ssh/ssh_config.d/mooring.conf` includes: one `Host` entry per worker.
@@ -256,13 +191,15 @@ requires. `scripts/check-modules.sh` rejects network commands in any
 
 ### Phase 3: background
 
-`mooring-background` runs in the `background` sidecar. It waits up to 120 s
-for the ready marker, then runs each enabled module's `background.sh` in
-parallel, each under its `background.timeout` (default 180 s). These steps
-clone repositories, update the skills checkout and set the git identity. A
-failed step is recorded and is not retried until the next pod start. When
-all steps are done the sidecar sleeps, because Kubernetes restarts a native
-sidecar that exits. Native sidecars need Kubernetes 1.29.
+`mooring-background` waits up to 120 seconds for the ready file. If the
+file never appears, the sidecar marks all background steps as failed.
+Otherwise it runs the enabled modules' `background.sh` scripts in parallel,
+each with its own `background.timeout` (default 180 seconds). These steps
+clone repositories, update the skills checkout and set the Git identity.
+
+The sidecar records the result of each step and then sleeps. Failed steps
+retry on the next pod start. Kubernetes would restart a native sidecar that
+exits, even after success.
 
 ### The session
 
@@ -277,17 +214,16 @@ nothing starts and a login gets a plain shell.
 With workers and the entrypoint's ssh config, `mooring-session` also adds each
 worker as a Rex host when Rex runs the session.
 
-`mooring-shell` runs `mooring-session` at every login, so a session that
-ended is started again. The pod's `preStop` hook runs
-`mooring-session --stop`, so the harness gets a hangup and saves its
-conversation before the pod goes.
+`mooring-shell` runs `mooring-session` at every interactive login to restart
+a session that ended. On a normal shutdown the pod's `preStop` hook runs
+`mooring-session --stop`, giving the harness a chance to save the conversation.
 
 ### Logs and status
 
-Every script prefixes its output with the phase and the module, for example
+Start-up steps prefix their output with the phase and the module, for example
 `[fetch] [claude-code] ...` or `[configure] [mcp] ...`. The output goes to
-the container's stdout and stderr, so Kubernetes collects it. Nothing
-writes log files. The `agent` container's log holds phase 2, the session
+the container's stdout and stderr, so Kubernetes collects it.
+The `agent` container's log holds phase 2, the session
 launcher and sshd (`sshd -e`).
 
 A user inside the pod usually cannot read the pod's logs, because
@@ -313,6 +249,7 @@ for one module. See [Modules](modules.md) for the keys of a fragment.
 The merge fails the render when:
 
 - two enabled fragments have `kind: harness`;
+- two fragments request an `http` endpoint on the TLS sidecar;
 - an enabled module requires a module that is not enabled;
 - two modules set the same environment variable, or a module sets one the
   chart owns;
@@ -322,15 +259,70 @@ The merge fails the render when:
 
 | Place | Lifetime | Holds |
 | --- | --- | --- |
-| `/home/agent` (PVC; a worker has its own) | The release, across restarts and upgrades | Host keys, `~/.mooring/state-version`, fetched binaries, Claude Code's login and conversations, repository clones, the skills clone, OpenAPPA's policy and runtime |
+| `/home/agent` (PVC; a worker has its own) | Until the claim is deleted, including after `helm uninstall` | Host keys by default, `~/.mooring/state-version`, fetched binaries, Claude Code login, OpenCode password and provider credentials, saved conversations, clones and OpenAPPA policy |
 | `/tmp` (emptyDir) | The pod | `/tmp/mooring/`: `env`, `ready`, `sshd_config`, `ssh_config` (with workers), `sshd.pid`, `session.lock/`, `status/` and `busy/` (on a worker) |
 | `/run/mooring` (emptyDir) | The pod | `plugins/`: links to the enabled Claude Code plugins |
 | `/dev/shm/mooring` | The container | `XDG_RUNTIME_DIR`, for the sockets of Claude Code and Rex |
-| `/var/run/secrets/mooring` | The pod | Module tokens, mounted from Secrets, never copied |
+| `/var/run/secrets/mooring` | Mounted for the pod's lifetime | Module credentials projected from Kubernetes Secrets |
 
 `XDG_RUNTIME_DIR` is on `/dev/shm` because `fsGroup` leaves `/tmp` and the
 home directory shared-writable without the sticky bit, and Claude Code
 refuses to put its sockets there.
+
+## Workers
+
+Each entry in `workers.names` adds a StatefulSet `mooring-<session>-<name>`,
+a PVC and a ClusterIP Service of the same name. The chart omits `replicas`.
+Kubernetes defaults to one replica on first install. After that, the
+activator scales the worker [up and down](workers.md#sleep-and-wake).
+
+These resources serve all workers in the release:
+
+| Object | Name | Job |
+| --- | --- | --- |
+| Deployment, one replica, strategy `Recreate` | `mooring-<session>-activator` | Runs `tls-proxy activator`, the same binary and image as the `tls` sidecar |
+| Service | `mooring-<session>-activator` | Port 2222 (TLS) and 8080 (holds) |
+| ServiceAccount, Role, RoleBinding | `mooring-<session>-activator` | `get` and `patch` on `statefulsets/scale` of the named workers only |
+| TLSRoute | `mooring-<session>-workers` | Routes the worker hosts to the activator on 2222 |
+| NetworkPolicy or CiliumNetworkPolicy | `mooring-<session>-workers`, `mooring-<session>-activator` | See [Security](security.md#workers) |
+| ExternalSecret | `mooring-<session>-workers` | The dispatch key, with `externalSecrets` and `workers.ssh.publicKey` |
+
+A worker uses the session's pod template with the label
+`app.kubernetes.io/component: worker`, its own claim and the ConfigMap key
+`ssh.worker_authorized_keys` (the session's keys plus `workers.ssh.publicKey`).
+For the `demo` session and worker `magni`, the chart sets:
+
+| Environment variable | Session pod | Worker pod |
+| --- | --- | --- |
+| `MOORING_SESSION` | `demo` | `demo-magni` |
+| `MOORING_SSH_DOMAIN` | `demo.ssh.example.com` | `magni.ssh.example.com` |
+| `MOORING_ACTIVATOR` | `mooring-demo-activator` | `mooring-demo-activator` |
+| `MOORING_WORKERS` | `magni.ssh.example.com` (space-separated for several workers) | Unset |
+| `MOORING_WORKER` | Unset | `magni` |
+
+### The activator
+
+Both [routes to a worker](workers.md#what-a-worker-is) arrive at the
+activator on port 2222. It reads the server name from the TLS ClientHello,
+wakes the named worker if necessary and waits for its Service on port 2222.
+It forwards the original bytes, starting with the ClientHello. Only the
+worker's `tls` sidecar holds the certificate and terminates TLS.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ACTIVATOR_ROUTES` | none, required | `host=statefulset` pairs, comma separated; set by the chart |
+| `ACTIVATOR_IDLE_TIMEOUT` | `1800` | Seconds without a connection or hold before a worker is scaled to zero; `0` never |
+| `ACTIVATOR_WAKE_TIMEOUT` | `300` | Seconds a connection waits for its worker |
+| `ACTIVATOR_PORT` | `2222` | The TLS passthrough listener |
+| `ACTIVATOR_HOLD_PORT` | `8080` | Plain HTTP for the cluster: `POST /hold/<name>` and `GET /healthz` (the probes) |
+| `ACTIVATOR_MAX_CONNECTIONS` | `256` | Connections in flight; more are closed at once |
+| `ACTIVATOR_SERVICEACCOUNT_DIR` | `/var/run/secrets/kubernetes.io/serviceaccount` | Where the token, `ca.crt` and `namespace` are read from; for tests |
+
+On a worker, `mooring-entrypoint` starts `mooring-keepalive`. Every 60
+seconds, while `mooring-busy check` finds a current marker in
+`/tmp/mooring/busy`, it sends `POST http://$MOORING_ACTIVATOR:8080/hold/$MOORING_WORKER`.
+The [worker guide](workers.md#busy-is-not-idle) explains how Claude Code
+and OpenCode set these markers.
 
 ## The image
 
@@ -339,18 +331,20 @@ default target.
 
 ```mermaid
 flowchart TB
-  base["base<br/>Wolfi, pinned by digest<br/>apk packages, user agent 1000"]
-  tools["tools<br/>tools/install.sh over tools/*.yaml"]
-  modules["modules<br/>modules/*/install.sh<br/>to /opt/mooring"]
-  vfetch["verify-fetch<br/>mooring-fetch of every fetch module"]
-  verify["verify<br/>the fetched files only"]
-  bake["bake<br/>MOORING_BAKE modules<br/>to /opt/mooring/baked"]
-  baket["bake-test<br/>claude-code, opencode and rex"]
-  tlsb["tls-proxy-build<br/>go build ./cmd/tls-proxy"]
-  tlsi["tls-proxy<br/>distroless static image"]
-  image["image<br/>base, tools, modules, rootfs"]
-  test["test<br/>image plus bake-test<br/>CI only, never pushed"]
-  final["final<br/>image plus bake output<br/>the published agent image"]
+  accTitle: Docker build stages
+  accDescr: Wolfi provides the base for tools, modules and the agent image. CI fetches and tests extra binaries. The TLS sidecar builds independently.
+  base["base<br/>Wolfi"]
+  tools["tools"]
+  modules["modules"]
+  vfetch["verify-fetch"]
+  verify["verify<br/>CI scan"]
+  bake["bake<br/>Empty by default"]
+  baket["bake-test"]
+  tlsb["tls-proxy-build"]
+  tlsi["tls-proxy<br/>Sidecar image"]
+  image["image"]
+  test["test<br/>CI tests"]
+  final["final<br/>Agent image"]
   base --> tools
   base --> modules
   base --> image

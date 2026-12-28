@@ -1,35 +1,40 @@
 # Releases
 
-agent-mooring releases itself. Every merge to `main` that changes something
-the image or the chart ships becomes a release, and a weekly run rebuilds
-the latest release when that removes known vulnerabilities. Nobody tags or
-bumps a version by hand. Because a merge is a release, Renovate does not
-automerge an update to a shipped path or to a workflow
-(`renovate.json`); those wait for a human merge. The workflow is
-[`.github/workflows/release.yml`](../.github/workflows/release.yml); the
-helpers it calls are in [`scripts/release/`](../scripts/release/).
+The chart, agent image and TLS sidecar share a version. To install a
+specific release, find its version in the [release notes](https://github.com/JanWelker/agent-mooring/releases),
+[verify the signatures](#verifying-images-and-chart) and
+[upgrade with Helm](operations.md#upgrades-and-the-state-version).
 
 ## Flow
 
+The [release workflow](../.github/workflows/release.yml) computes the next
+version with [these scripts](../scripts/release/). It tests and scans the
+images by digest before assigning version tags. Changes to shipped paths
+and workflows require a human merge under the [Renovate configuration](../renovate.json).
+
 ```mermaid
 flowchart TB
-  push["push to main"] --> plan
-  weekly["weekly schedule"] --> plan
-  dispatch["workflow_dispatch<br/>(dry run)"] --> plan
-  plan["plan<br/>next-version.sh; weekly: rebuild and cve-improved.sh"]
-  plan -- "version=skip or no improvement" --> stop["no release"]
-  plan --> build["build<br/>amd64 and arm64 on native runners<br/>push by digest, no tag"]
-  build --> manifest["manifest<br/>one manifest list per image, by digest"]
-  manifest --> test["test<br/>image tests on both architectures<br/>kind end-to-end on amd64"]
-  manifest --> scan["scan<br/>Trivy gate per platform, Trivy report<br/>license check"]
-  test --> publish
-  scan --> publish
-  publish["publish (skipped in a dry run)<br/>sign, attest, verify<br/>tag images, push and sign the chart<br/>git tag and GitHub release last"]
-  build -. failure .-> notify["notify<br/>open or update the 'Release failed' issue"]
-  test -. failure .-> notify
-  scan -. failure .-> notify
-  publish -. failure .-> notify
+  accTitle: How a release reaches GitHub
+  accDescr: A push, weekly rebuild or manual run starts planning. If a release is due, the workflow builds both architectures. Tests and scans must both pass before publishing. Dry runs stop before publishing.
+  push["Push to main"] --> plan
+  weekly["Weekly rebuild"] --> plan
+  manual["Manual run"] --> plan
+  plan{"Release due?"} -->|No| stop["Skip"]
+  plan -->|Yes| build["Build and push<br/>by digest"]
+  build --> manifest["Assemble image<br/>indexes"]
+  manifest --> test["Image and<br/>kind tests"]
+  manifest --> scan["Trivy and<br/>license checks"]
+  test --> passed["Both passed"]
+  scan --> passed
+  passed -->|Dry run| done["Stop"]
+  passed -->|Publish| sign["Sign images<br/>Attest and verify"]
+  sign --> chart["Tag images, push<br/>and sign chart"]
+  chart --> release["Git tag and<br/>GitHub release"]
 ```
+
+Builds and image tests run on native amd64 and arm64 runners. The kind
+end-to-end test runs on amd64. A failed release opens or updates a
+[`Release failed` issue](#re-running-a-failed-release).
 
 ## What triggers a release
 
@@ -37,7 +42,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | Push to `main` | the pushed commit | `git-cliff --bumped-version`, at least the next patch | a commit since the last release changed a shipped path |
 | Weekly schedule (Monday) | the latest release tag | next patch of the latest release | the rebuild has fewer fixable HIGH and CRITICAL findings than the last release |
-| `workflow_dispatch` | the selected branch | as for a push | never on its own: `dry-run` is on by default and always on outside `main` |
+| `workflow_dispatch` | the selected branch | as for a push | only on `main` when a shipped path changed and you explicitly turn off `dry-run` |
 
 Shipped paths are `Dockerfile`, `.dockerignore`, `go.mod`, `go.sum`,
 `cmd/`, `rootfs/`, `modules/`, `tools/`, `chart/agent-mooring/`, `LICENSE`
@@ -84,25 +89,29 @@ Every image and the chart are signed with cosign, keyless, by the release
 workflow on `main`. The images also carry an SPDX SBOM attestation and a
 vulnerability attestation (the Trivy report of fixable HIGH and CRITICAL
 findings at release time). Both attestations are attached to the multi-arch
-index and describe the amd64 image only; the arm64 image has none of its own. Build provenance is attached by BuildKit
-(`mode=max`).
+index and describe the amd64 image only. BuildKit attaches build provenance
+with `mode=max`.
+
+Set `version` to the exact release you intend to use. This example verifies
+all three signatures and the agent image's two attestations:
 
 ```bash
-identity='^https://github.com/JanWelker/agent-mooring/.github/workflows/release.yml@refs/heads/main$'
+version=2.2.1
+identity='https://github.com/JanWelker/agent-mooring/.github/workflows/release.yml@refs/heads/main'
 issuer='https://token.actions.githubusercontent.com'
 
-cosign verify ghcr.io/janwelker/agent-mooring:1.0.0 \
-  --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
-cosign verify ghcr.io/janwelker/agent-mooring-tls-proxy:1.0.0 \
-  --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
-cosign verify ghcr.io/janwelker/charts/agent-mooring:1.0.0 \
-  --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
+cosign verify "ghcr.io/janwelker/agent-mooring:$version" \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+cosign verify "ghcr.io/janwelker/agent-mooring-tls-proxy:$version" \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+cosign verify "ghcr.io/janwelker/charts/agent-mooring:$version" \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
 
 # The SBOM and the vulnerability report
-cosign verify-attestation --type spdxjson ghcr.io/janwelker/agent-mooring:1.0.0 \
-  --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
-cosign verify-attestation --type vuln ghcr.io/janwelker/agent-mooring:1.0.0 \
-  --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
+cosign verify-attestation --type spdxjson "ghcr.io/janwelker/agent-mooring:$version" \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+cosign verify-attestation --type vuln "ghcr.io/janwelker/agent-mooring:$version" \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
 ```
 
 Registry tags are not immutable. The refusal to retag a version is in the
@@ -119,8 +128,9 @@ the images it was released with.
 
 ## Re-running a failed release
 
-A failed run opens an issue titled `Release failed`, or comments on the one
-already open, with the run link, the trigger and the failed jobs.
+A failed run outside dry-run mode opens an issue titled `Release failed`,
+or comments on the one already open, with the run link, the trigger and
+the failed jobs.
 
 Re-run the failed jobs from the run page. Every publish step first checks
 whether its result exists (signature, attestation, image tag, chart version,
@@ -185,24 +195,6 @@ again, or pull requests wait for a check that never reports.
 
 ## Cut-over to 1.0
 
-Until the cut-over, `main` keeps the 0.x `ci.yml` and `release.yml`, and the
-1.0 work lands on `refactoring-for-v1`. There the release workflow runs only
-by `workflow_dispatch`, as a dry run. Once all 1.0 pull requests are merged
-into `refactoring-for-v1`, the maintainer:
-
-1.  Runs the release workflow on `refactoring-for-v1` by
-    `workflow_dispatch` with `dry-run` on, and checks that it passes.
-2.  Deletes the 243 old `chart-*` and `v*` tags and their GitHub releases.
-    GHCR images stay.
-
-    ```bash
-    scripts/release/delete-old-tags.sh           # lists and counts them
-    scripts/release/delete-old-tags.sh --apply
-    ```
-
-3.  Applies `main.json` and creates `release-tags.json` (see
-    [Rulesets](#rulesets)). From here, pull requests on `main` wait for the
-    new checks, so step 4 follows at once.
-4.  Merges `refactoring-for-v1` into `main` as one squash commit titled
-    `feat!: agent-mooring 1.0`. Its push runs the new `release.yml`; with no
-    release tag left, the version is `1.0.0`.
+The [1.0 release](https://github.com/JanWelker/agent-mooring/releases/tag/1.0.0)
+introduced the shared version and plain semver tags. If you still use a
+0.x chart, follow the [values and volume migration guide](operations.md#moving-a-0x-values-file-to-10).

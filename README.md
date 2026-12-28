@@ -2,38 +2,45 @@
 
 > A mooring keeps a boat where you left it. This one is for coding agents.
 
-agent-mooring is a container image and a Helm chart that run a coding agent
-as a long-running pod on Kubernetes. One Helm release is one session: one
-pod, one persistent volume, one network policy and one set of secrets. You
-reach the pod over SSH. The pod keeps the agent's conversation and working
-copies across restarts, so you can pick the work up from any device.
+Run [Claude Code](https://code.claude.com) or the [OpenCode](https://opencode.ai)
+server on Kubernetes. Disconnect your laptop and the agent keeps working.
+Reconnect over SSH from another machine to pick up the same session.
 
-A harness is a module you turn on. [Claude Code](https://code.claude.com)
-runs in a terminal of the pod. The [OpenCode](https://opencode.ai) server
-runs in the pod for OpenCode clients on your own machine. Plugins,
-integrations and the [Rex](https://www.superlogical.com/rex) terminal
-multiplexer are modules too. With no module on, the pod is an SSH
-server with the Kubernetes command-line tools and nothing else.
+**One Helm release is one session.** You choose what runs in the pod and
+connect from your own machine:
 
-| Artifact | Reference |
-| --- | --- |
-| Image | `ghcr.io/janwelker/agent-mooring:<version>` (amd64, arm64) |
-| TLS sidecar image | `ghcr.io/janwelker/agent-mooring-tls-proxy:<version>` (amd64, arm64) |
-| Chart | `oci://ghcr.io/janwelker/charts/agent-mooring` |
+```mermaid
+flowchart LR
+  accTitle: Where the agent runs
+  accDescr: Choose one setup. A terminal connects to a shell or Claude Code over SSH. An OpenCode client connects to the server over an SSH tunnel. Each setup keeps the home directory on a persistent volume.
+  subgraph client["Your machine"]
+    terminal["Terminal"]
+    app["OpenCode client"]
+  end
+  subgraph pod["Kubernetes pod · choose one"]
+    shell["Shell or<br/>Claude Code"]
+    server["OpenCode server"]
+  end
+  terminal -->|SSH| shell
+  app -->|SSH tunnel| server
+  shell --- home[("Persistent home<br/>/home/agent")]
+  server --- home
+```
 
-The image holds only open-source software. Claude Code and Rex are not open
-source, so the pod downloads and verifies them when it starts. So it does
-with OpenCode, which is open source but large. Images and
-chart are signed; see [Releases](docs/release.md).
+If Kubernetes replaces the pod, its processes start over. Your checkouts,
+sign-ins and saved conversations [stay on the volume](docs/architecture.md#where-state-lives).
 
 ## Quick start
 
-You need Kubernetes 1.29 or newer with a default StorageClass, `helm`,
-`kubectl` and an SSH key pair. No Cilium, Gateway API, cert-manager or
-External Secrets is needed.
+You need Kubernetes 1.29 or newer, a default StorageClass, `helm`, `kubectl`
+and an SSH key pair. Use a namespace where `demo` is free. The example
+requests 20 GiB of storage, creates no external route and gives the pod
+no Kubernetes API token. It needs no Gateway or certificate.
 
-Put your public key in a values file. `session` and `ssh.authorizedKeys` are
-the only required values:
+### Choose what to run
+
+In a new directory, create `values.yaml` with your **public** key. Adjust
+the path if your key has a different name.
 
 ```bash
 cat > values.yaml <<EOF
@@ -44,110 +51,120 @@ ssh:
 EOF
 ```
 
-Install the chart and wait for the pod:
+For a shell with the [command-line tools](tools/README.md), that's all you
+need. To run an agent, add **one** of these lines to `values.yaml`. The
+module that runs the agent is called the *harness*.
+
+| How you want to work | Add to `values.yaml` |
+| --- | --- |
+| [Claude Code in a terminal](#run-claude-code) | `modules: {claude-code: {enabled: true}}` |
+| [OpenCode from your own client](#run-the-opencode-server) | `modules: {opencode: {enabled: true}}` |
+
+### Install and connect
+
+Run these commands on your workstation. Leave the port forward running.
 
 ```bash
-helm install demo oci://ghcr.io/janwelker/charts/agent-mooring -f values.yaml
+helm upgrade --install demo oci://ghcr.io/janwelker/charts/agent-mooring -f values.yaml
 kubectl rollout status statefulset/mooring-demo
-```
-
-The default `ingress.mode: none` creates no external route. Forward the SSH
-port and log in:
-
-```bash
 kubectl port-forward pod/mooring-demo-0 2222:2222
 ```
 
-In a second terminal:
+On the first start with a harness, the pod stays in `Init` while it downloads
+and verifies the software. If it gets stuck, check
+`kubectl logs mooring-demo-0 -c fetch` or follow the
+[troubleshooting guide](docs/operations.md#status-and-logs).
+
+In a **second terminal**, check the session without attaching to it:
+
+```bash
+ssh -p 2222 agent@localhost mooring-status
+```
+
+With no modules enabled, expect `No start-up status recorded in /tmp/mooring/status.`
+Run `ssh -p 2222 agent@localhost` for a shell. With a harness, look for
+its `configure` row, then follow the matching section below.
+
+To change your choice, edit `values.yaml` and repeat the
+[install and connect steps](#install-and-connect). Replacing the pod closes
+the old port forward.
+
+## Run Claude Code
+
+With `claude-code` enabled, attach to the running terminal:
 
 ```bash
 ssh -p 2222 agent@localhost
 ```
 
-You get a shell with `kubectl`, `helm`, `argocd`, `cilium` and `bao` on the
-`PATH`. No harness runs, because no module is on. `mooring-status` lists the
-start-up steps of the modules that are on:
+Sign in with `/login` the first time. Press `Ctrl-b`, then `d` to detach
+from tmux. Run the same SSH command to reattach to `main`. Claude Code
+also starts Remote Control as `mooring-demo`.
 
-```console
-$ mooring-status
-No start-up status recorded in /tmp/mooring/status.
-```
-
-## Run Claude Code
-
-Turn the `claude-code` module on. Add this to `values.yaml`:
-
-```yaml
-modules:
-  claude-code:
-    enabled: true
-```
-
-Upgrade the release:
-
-```bash
-helm upgrade demo oci://ghcr.io/janwelker/charts/agent-mooring -f values.yaml
-```
-
-The new pod starts in `Init` while the `fetch` init container downloads
-Claude Code and checks it against Anthropic's signed manifest. When the pod
-is Ready, forward the port again and log in. The login attaches tmux session
-`main`, which runs Claude Code. On the first run, sign in with `/login`.
-Detach with `Ctrl-b d`; Claude Code keeps running. The session also appears
-in the Claude apps as `mooring-demo` through Remote Control.
-
-If the download fails, the pod stays in `Init`. `kubectl logs
-mooring-demo-0 -c fetch` names the module, the URL and the reason.
+See the [Claude Code module](modules/claude-code/README.md) for managed
+settings, `CLAUDE.md` and the status line.
 
 ## Run the OpenCode server
 
-To work from an OpenCode client on your machine instead, turn the `opencode`
-module on in place of `claude-code`:
-
-```yaml
-modules:
-  opencode:
-    enabled: true
-```
-
-After the upgrade the pod runs the OpenCode server on loopback port 4096.
-Forward the port over SSH and ask for a one-time link:
+With `opencode` enabled, the server listens on `127.0.0.1:4096` inside the
+pod. In the second terminal, run `ssh -p 2222 agent@localhost opencode service status`.
+Once it prints the server URL, ask for a one-time link and open the tunnel:
 
 ```bash
-ssh -N -p 2222 -L 4096:127.0.0.1:4096 agent@localhost &
 ssh -p 2222 agent@localhost opencode pair --url http://localhost:4096
+ssh -N -o ExitOnForwardFailure=yes -p 2222 -L 4096:127.0.0.1:4096 agent@localhost
 ```
 
-Open the link in a browser or in the OpenCode desktop app. The
-[module's README](modules/opencode/README.md) has the terminal client, model
-providers, what protects the server, and an option to serve it at an HTTPS
-URL without the port forward.
+Leave both terminals running. Open the link within five minutes in your
+browser or the OpenCode desktop app, then
+[connect a model provider](modules/opencode/README.md#model-providers).
+To reconnect a paired client, restart the port forward and SSH tunnel.
+For the terminal client or a direct HTTPS URL, see
+[OpenCode connection options](modules/opencode/README.md#connect).
 
-To spread parallel work over more nodes, add workers: pods of the same session
-that sleep until you connect to them. See [Workers](docs/workers.md).
+## Remove the demo
 
-The other modules turn on the same way: `egm`, `openappa`, `mcp`, `skills`,
-`repos`, `github`, `argocd` and `rex`. The first three need `claude-code`. The [modules page](docs/modules.md)
-lists them, and the [values reference](docs/values.md) lists every key.
+Stop the forwards with `Ctrl-C`, then remove the release:
+
+```bash
+helm uninstall demo
+kubectl get pvc mooring-demo
+```
+
+The chart keeps the home volume. It can still contain credentials and
+uncommitted work, and storage charges may continue. To reuse it, set
+`persistence.existingClaim: mooring-demo` on the next install. Only run
+`kubectl delete pvc mooring-demo` if you intend to discard that data.
 
 ## Documentation
 
-| Page | What it covers |
-| --- | --- |
-| [Documentation index](docs/index.md) | Where to start |
-| [Architecture](docs/architecture.md) | Pod, start-up phases, workers, image |
-| [Modules](docs/modules.md) | What each module does, how to write one |
-| [Workers](docs/workers.md) | Extra pods that sleep until used, to spread parallel work over nodes |
-| [Operations](docs/operations.md) | Status, logs, upgrades, backups, mirrors, moving from 0.x |
-| [Security](docs/security.md) | Threat model, and what each control does and does not do |
-| [Values](docs/values.md) | Every chart value, generated |
-| [Releases](docs/release.md) | How releases are made and verified |
-| [Glossary](docs/glossary.md) | The words this project uses |
-| [Contributing](CONTRIBUTING.md) | Build, test, add a module or a tool |
-| [Security policy](SECURITY.md) | Reporting a vulnerability |
+- [Connect through a LoadBalancer or Gateway](docs/connect.md) to reach the
+  pod without `kubectl port-forward`.
+- [Explore the architecture](docs/architecture.md) and
+  [choose modules](docs/modules.md) for your session.
+- [Clone a GitHub repository](docs/modules.md#clone-a-github-repository)
+  into the session, or [add workers](docs/workers.md) for parallel jobs.
+- [Review security](docs/security.md) before giving the agent credentials
+  or [Kubernetes access](docs/security.md#rbac).
+- [Check logs, upgrade or back up a session](docs/operations.md).
 
-[`examples/homelab-values.yaml`](examples/homelab-values.yaml) is a complete
-setup with Cilium, a Gateway, cert-manager and External Secrets.
+[All guides](docs/index.md) · [Chart values](docs/values.md) ·
+[Homelab example](examples/homelab-values.yaml) ·
+[Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
+
+## Published artifacts
+
+| Artifact | Reference |
+| --- | --- |
+| Image | `ghcr.io/janwelker/agent-mooring:<version>` (amd64, arm64) |
+| TLS sidecar image | `ghcr.io/janwelker/agent-mooring-tls-proxy:<version>` (amd64, arm64) |
+| Chart | `oci://ghcr.io/janwelker/charts/agent-mooring` |
+
+The public image contains only open-source software. Claude Code and
+[Rex](https://www.superlogical.com/rex) are proprietary. OpenCode is open
+source but large. The pod [fetches and verifies](docs/architecture.md#phase-1-fetch)
+these binaries when enabled. Both images and the chart are
+[signed](docs/release.md#verifying-images-and-chart).
 
 ## Trademarks
 
