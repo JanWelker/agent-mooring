@@ -1,12 +1,20 @@
+{{- if and .Values.rbac.manageIngresses (ne .Values.rbac.access "write") }}
+{{- fail "rbac.manageIngresses needs rbac.access: write" }}
+{{- end }}
 {{- if and .Values.rbac.create (ne .Values.rbac.access "none") }}
 {{- $read := list "get" "list" "watch" }}
 {{- $verbs := $read }}
 {{- if eq .Values.rbac.access "write" }}
 {{- $verbs = concat $read (list "create" "update" "patch" "delete") }}
 {{- end }}
-# Namespaced only, and never Secrets. Even with write, NetworkPolicies,
-# routes and ServiceAccounts stay read-only: changing them would lift the
-# pod's network policy or publish a route on a shared Gateway.
+{{- $ingressVerbs := $read }}
+{{- if .Values.rbac.manageIngresses }}
+{{- $ingressVerbs = $verbs }}
+{{- end }}
+# Namespaced only, and never Secrets. Even with write, Endpoints,
+# NetworkPolicies, routes and ServiceAccounts stay read-only: changing them
+# would redirect a Service, lift the pod's network policy or publish a route
+# on a shared Gateway. Ingresses are written only with rbac.manageIngresses.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -15,7 +23,7 @@ metadata:
     {{- include "mooring.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: [pods, pods/log, services, endpoints, configmaps, events, persistentvolumeclaims]
+    resources: [pods, pods/log, services, configmaps, events, persistentvolumeclaims]
     verbs: {{ toJson $verbs }}
   - apiGroups: [apps]
     resources: [deployments, statefulsets, daemonsets, replicasets]
@@ -25,9 +33,9 @@ rules:
     verbs: {{ toJson $verbs }}
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
-    verbs: {{ toJson $verbs }}
+    verbs: {{ toJson $ingressVerbs }}
   - apiGroups: [""]
-    resources: [serviceaccounts]
+    resources: [endpoints, serviceaccounts]
     verbs: {{ toJson $read }}
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]

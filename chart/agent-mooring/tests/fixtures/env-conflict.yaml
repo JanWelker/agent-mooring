@@ -4,6 +4,10 @@ optionally one the chart reserves. fragments_test.yaml copies it to
 modules/env-conflict.yaml in a scratch copy of the chart.
 */ -}}
 kind: integration
+{{- if .Module.backgroundSecrets }}
+background: {{ .Module.background | default false }}
+backgroundSecrets: {{ .Module.backgroundSecrets | toJson }}
+{{- end }}
 env:
   MOORING_SKILLS_REPO: other/skills
   {{- if .Module.reserved }}

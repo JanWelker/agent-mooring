@@ -2,6 +2,8 @@
 kind: integration
 requires: [github]
 background: true
+# The Secrets the background sidecar mounts: only the GitHub token.
+backgroundSecrets: [github]
 env:
   MOORING_SKILLS_REPO: {{ .Module.repo | quote }}
   MOORING_SKILLS_REF: {{ .Module.ref | quote }}

@@ -1,6 +1,8 @@
 {{- /* Integration: the GitHub token for gh and git, and the git identity. */ -}}
 kind: integration
 background: true
+# The Secrets the background sidecar mounts: only the GitHub token.
+backgroundSecrets: [github]
 egress:
   {{- include "mooring.githubEgress" . | nindent 2 }}
 secrets:

@@ -96,14 +96,20 @@ tests:
           path: rules
           content: {apiGroups: [""], resources: [pods/exec, pods/portforward], verbs: [create]}
         template: role.yaml
-  - it: write keeps NetworkPolicies, routes and ServiceAccounts read-only
+  - it: write keeps Endpoints, Ingresses, NetworkPolicies, routes and ServiceAccounts read-only
     set:
       rbac.access: write
     template: role.yaml
     asserts:
+      - equal:
+          path: "rules[0]"
+          value:
+            apiGroups: [""]
+            resources: [pods, pods/log, services, configmaps, events, persistentvolumeclaims]
+            verbs: [get, list, watch, create, update, patch, delete]
       - contains:
           path: rules
-          content: {apiGroups: [""], resources: [serviceaccounts], verbs: [get, list, watch]}
+          content: {apiGroups: [""], resources: [endpoints, serviceaccounts], verbs: [get, list, watch]}
       - contains:
           path: rules
           content: {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list, watch]}
@@ -112,9 +118,44 @@ tests:
           content: {apiGroups: [gateway.networking.k8s.io], resources: [httproutes, tlsroutes], verbs: [get, list, watch]}
       - contains:
           path: rules
-          content: {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [get, list, watch, create, update, patch, delete]}
+          content: {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [get, list, watch]}
       - notContains: {path: "rules[0].resources", content: serviceaccounts}
+      - notContains: {path: "rules[0].resources", content: endpoints}
       - lengthEqual: {path: rules, count: 8}
+  - it: read keeps Endpoints and Ingresses read-only
+    set:
+      rbac.access: read
+    template: role.yaml
+    asserts:
+      - contains:
+          path: rules
+          content: {apiGroups: [""], resources: [endpoints, serviceaccounts], verbs: [get, list, watch]}
+      - contains:
+          path: rules
+          content: {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [get, list, watch]}
+  - it: manageIngresses with write grants the write verbs on Ingresses only
+    set:
+      rbac.access: write
+      rbac.manageIngresses: true
+    template: role.yaml
+    asserts:
+      - contains:
+          path: rules
+          content: {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [get, list, watch, create, update, patch, delete]}
+      - contains:
+          path: rules
+          content: {apiGroups: [""], resources: [endpoints, serviceaccounts], verbs: [get, list, watch]}
+      - contains:
+          path: rules
+          content: {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list, watch]}
+      - lengthEqual: {path: rules, count: 8}
+  - it: manageIngresses without write fails
+    set:
+      rbac.access: read
+      rbac.manageIngresses: true
+    template: role.yaml
+    asserts:
+      - failedTemplate: {errorMessage: "rbac.manageIngresses needs rbac.access: write"}
   - it: no rule names secrets
     set:
       rbac.access: write

@@ -132,7 +132,7 @@ rm -f "$HOME/.ssh/authorized_keys" 2>/dev/null || warn "cannot remove ~/.ssh/aut
 
 # 5. The env file: the container environment for ssh logins, tmux and Rex
 # panes and the background sidecar. Tokens are files, never in here.
-skip_env='^(HOME|HOSTNAME|OLDPWD|PWD|SHLVL|TERM|USER|LOGNAME|SHELL|MAIL|_|MOORING_ENV_LOADED|MOORING_PHASE|MOORING_MODULE|MOORING_PREFIXED|GH_TOKEN|GITHUB_TOKEN|ARGOCD_AUTH_TOKEN)$'
+skip_env='^(HOME|HOSTNAME|OLDPWD|PWD|SHLVL|TERM|USER|LOGNAME|SHELL|MAIL|_|MOORING_ENV_LOADED|MOORING_PHASE|MOORING_MODULE|MOORING_PREFIXED|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|ARGOCD_AUTH_TOKEN)$'
 tmp_env="$(mktemp "$MOORING_RUN_DIR/.env.XXXXXX")"
 {
   echo "# Written by mooring-entrypoint on every start; do not edit."

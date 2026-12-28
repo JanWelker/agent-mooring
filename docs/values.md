@@ -76,8 +76,9 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | persistence.storageClass | string | `""` | StorageClass; empty uses the cluster default. |
 | podAnnotations | object | `{}` | Extra pod annotations. |
 | podLabels | object | `{}` | Extra pod labels. |
-| rbac.access | string | `"none"` | Kubernetes access of the agent in the release namespace: `none` (no token mounted), `read` or `write`. Never Secrets, never cluster-wide. The token is mounted into the `agent` container only. `write` changes pods, workloads, Services, ConfigMaps, PVCs and Ingresses, with exec and port-forward, but only reads NetworkPolicies, Gateway API routes and ServiceAccounts. |
+| rbac.access | string | `"none"` | Kubernetes access of the agent in the release namespace: `none` (no token mounted), `read` or `write`. Never Secrets, never cluster-wide. The token is mounted into the `agent` container only. `write` changes pods, workloads, Services, ConfigMaps and PVCs, with exec and port-forward, but only reads Endpoints, Ingresses, NetworkPolicies, Gateway API routes and ServiceAccounts. |
 | rbac.create | bool | `true` | Create the ServiceAccount `mooring-<session>` and, for `read` and `write`, a Role and RoleBinding. With `false`, create a ServiceAccount of that name yourself, or name an existing one in `serviceAccountName`. |
+| rbac.manageIngresses | bool | `false` | With `access: write`, also create, change and delete Ingresses. An Ingress publishes a Service through the cluster's ingress controller, so this is off by default; the render fails with any other `access`. |
 | rbac.serviceAccountName | string | `""` | Run the pod as this existing ServiceAccount instead of `mooring-<session>`; only with `create: false`. Its rights are whatever the cluster binds to it, for example a cluster-wide read role; `access` then only decides whether the token is mounted. |
 | resources.agent | object | `{"limits":{"memory":"8Gi"},"requests":{"cpu":"500m","memory":"2Gi"}}` | Resources of the `agent` container. |
 | resources.background | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Resources of the `background` sidecar. |

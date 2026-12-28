@@ -152,10 +152,14 @@ rbac:
   # -- Kubernetes access of the agent in the release namespace: `none` (no
   # token mounted), `read` or `write`. Never Secrets, never cluster-wide.
   # The token is mounted into the `agent` container only. `write` changes
-  # pods, workloads, Services, ConfigMaps, PVCs and Ingresses, with exec and
-  # port-forward, but only reads NetworkPolicies, Gateway API routes and
-  # ServiceAccounts.
+  # pods, workloads, Services, ConfigMaps and PVCs, with exec and
+  # port-forward, but only reads Endpoints, Ingresses, NetworkPolicies,
+  # Gateway API routes and ServiceAccounts.
   access: none
+  # -- With `access: write`, also create, change and delete Ingresses. An
+  # Ingress publishes a Service through the cluster's ingress controller, so
+  # this is off by default; the render fails with any other `access`.
+  manageIngresses: false
 
 persistence:
   # -- Size of the home volume.

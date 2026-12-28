@@ -40,6 +40,40 @@ tests:
       - equal: {path: "spec.template.spec.initContainers[0].name", value: background}
       - equal: {path: "spec.template.spec.initContainers[0].restartPolicy", value: Always}
       - equal: {path: "spec.template.spec.initContainers[0].command", value: [/usr/local/bin/mooring-background]}
+  - it: the background sidecar mounts only the GitHub token; agent mounts every module secret
+    template: statefulset.yaml
+    set:
+      modules.claude-code.enabled: true
+      modules.github.enabled: true
+      modules.repos: {enabled: true, list: [{repo: example/one}]}
+      modules.skills: {enabled: true, repo: example/skills}
+      modules.argocd: {enabled: true, server: argocd.example.com}
+      modules.mcp: {enabled: true, secretEnv: [API_KEY]}
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[1].name", value: background}
+      - equal:
+          path: "spec.template.spec.initContainers[1].volumeMounts"
+          value:
+            - {name: home, mountPath: /home/agent}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/mooring}
+            - {name: config, mountPath: /etc/mooring, readOnly: true}
+            - {name: managed, mountPath: /etc/claude-code, readOnly: true}
+            - {name: secrets-github, mountPath: /var/run/secrets/mooring/github, readOnly: true}
+      - equal:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          value:
+            - {name: home, mountPath: /home/agent}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/mooring}
+            - {name: config, mountPath: /etc/mooring, readOnly: true}
+            - {name: managed, mountPath: /etc/claude-code, readOnly: true}
+            - {name: secrets-argocd, mountPath: /var/run/secrets/mooring/argocd, readOnly: true}
+            - {name: secrets-github, mountPath: /var/run/secrets/mooring/github, readOnly: true}
+            - {name: secrets-mcp, mountPath: /var/run/secrets/mooring/mcp, readOnly: true}
+      - equal:
+          path: "spec.template.spec.initContainers[0].volumeMounts"
+          value: [{name: home, mountPath: /home/agent}, {name: tmp, mountPath: /tmp}]
   - it: fetch, background and agent share env; background and agent share mounts, fetch has no token
     template: statefulset.yaml
     set:

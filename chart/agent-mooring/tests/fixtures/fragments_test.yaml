@@ -43,3 +43,32 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "modules.env-conflict sets env MOORING_SESSION, which the chart sets"
+  - it: backgroundSecrets adds the named module's secrets to the background sidecar
+    template: statefulset.yaml
+    set:
+      modules.argocd: {enabled: true, server: argocd.example.com}
+      modules.github.enabled: true
+      modules.env-conflict: {enabled: true, background: true, backgroundSecrets: [argocd]}
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: background}
+      - contains:
+          path: "spec.template.spec.initContainers[0].volumeMounts"
+          content: {name: secrets-argocd, mountPath: /var/run/secrets/mooring/argocd, readOnly: true}
+      - contains:
+          path: "spec.template.spec.initContainers[0].volumeMounts"
+          content: {name: secrets-github, mountPath: /var/run/secrets/mooring/github, readOnly: true}
+  - it: backgroundSecrets naming a module that is not enabled fails
+    template: statefulset.yaml
+    set:
+      modules.env-conflict: {enabled: true, background: true, backgroundSecrets: [argocd]}
+    asserts:
+      - failedTemplate:
+          errorMessage: "modules.env-conflict: backgroundSecrets names modules.argocd, which is not enabled"
+  - it: backgroundSecrets without background fails
+    template: statefulset.yaml
+    set:
+      modules.argocd: {enabled: true, server: argocd.example.com}
+      modules.env-conflict: {enabled: true, backgroundSecrets: [argocd]}
+    asserts:
+      - failedTemplate:
+          errorMessage: "modules.env-conflict: backgroundSecrets needs background: true in the fragment"
