@@ -41,7 +41,7 @@ end-to-end test runs on amd64. A failed release opens or updates a
 | Trigger | Ref built | Version | Released when |
 | --- | --- | --- | --- |
 | Push to `main` | the pushed commit | `git-cliff --bumped-version`, at least the next patch | a commit since the last release changed a shipped path |
-| Weekly schedule (Monday) | the latest release tag | next patch of the latest release | the rebuild has fewer fixable HIGH and CRITICAL findings than the last release |
+| Weekly schedule (Monday) | the latest release tag | next patch of the latest release | the rebuild has fewer fixable HIGH and CRITICAL findings than the last release ([how they are compared](#the-weekly-comparison)) |
 | `workflow_dispatch` | the selected branch | as for a push | only on `main` when a shipped path changed and you explicitly turn off `dry-run` |
 
 Shipped paths are `Dockerfile`, `.dockerignore`, `go.mod`, `go.sum`,
@@ -69,6 +69,24 @@ The agent image, the tls-proxy image and the chart share the version, and
 the chart's `appVersion` equals it. Tags are plain semver without a `v`.
 Only exact tags exist; there is no `latest` and no `1` or `1.4`.
 
+### The weekly comparison
+
+The weekly run builds the latest release tag for `linux/amd64` with the
+day's Wolfi packages. [`cve-improved.sh`](../scripts/release/cve-improved.sh)
+then scans two images: the published agent image, by the digest that
+`cosign verify` accepts for its tag, and the rebuild. Both scans use one downloaded Trivy database, the same platform
+and the same filters (`--scanners vuln --severity HIGH,CRITICAL
+--ignore-unfixed`). A lower count of distinct fixable findings in the
+rebuild releases a patch. The previous attestation may use an older
+database or [lack a report](#verifying-images-and-chart).
+
+The plan job fails, and opens the `Release failed` issue, when a script
+fails or a decision is missing: no version from `next-version.sh`, or no
+`improved` result on a scheduled run. A scheduled run without a release to
+rebuild and a push without a shipped change are skipped without failing.
+The publication gate in the scan job is separate and still scans
+`linux/amd64` and `linux/arm64`.
+
 ## Reading the release notes
 
 Each GitHub release has three parts:
@@ -87,10 +105,20 @@ the package changes.
 
 Every image and the chart are signed with cosign, keyless, by the release
 workflow on `main`. The images also carry an SPDX SBOM attestation and a
-vulnerability attestation (the Trivy report of fixable HIGH and CRITICAL
-findings at release time). Both attestations are attached to the multi-arch
+vulnerability attestation. Both attestations are attached to the multi-arch
 index and describe the amd64 image only. BuildKit attaches build provenance
 with `mode=max`.
+
+The vulnerability attestation has the predicate type
+`https://cosign.sigstore.dev/attestation/vuln/v1`. Its `scanner.result` is
+the Trivy JSON report of fixable HIGH and CRITICAL findings at release time.
+`scanner.version` and `scanner.db.version` give the Trivy and database
+versions, and `metadata.scanStartedOn` gives the scan time. A report without
+findings can omit `Results` or have an empty array. Workflows through
+2.4.0 passed raw reports to Cosign. If an older attestation shows
+`scanner.result: null`, the scan result is unknown. The publish job checks the signed
+payload before it reuses an attestation and after it creates one. When the
+payload has no report, the job adds a new attestation.
 
 Set `version` to the exact release you intend to use. This example verifies
 all three signatures and the agent image's two attestations:
@@ -112,6 +140,11 @@ cosign verify-attestation --type spdxjson "ghcr.io/janwelker/agent-mooring:$vers
   --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
 cosign verify-attestation --type vuln "ghcr.io/janwelker/agent-mooring:$version" \
   --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+
+# The Trivy report in each vulnerability attestation (null in older releases)
+cosign verify-attestation --type vuln "ghcr.io/janwelker/agent-mooring:$version" \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" 2>/dev/null |
+  jq '.payload | @base64d | fromjson | .predicate.scanner.result'
 ```
 
 Registry tags are not immutable. The refusal to retag a version is in the

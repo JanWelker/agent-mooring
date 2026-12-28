@@ -15,7 +15,8 @@ Each is bash with `set -euo pipefail` and documents its usage in its header.
 | `check-licenses.sh <image>` | `make image` | Fails on an SBOM license outside `licenses-allowed.txt` and on `/opt/mooring/baked` in the image [check-licenses.sh] |
 | `licenses-allowed.txt` | `check-licenses.sh` | SPDX identifiers or exact `package version license` entries, one per line |
 | `release/next-version.sh push\|schedule` | release workflow | Version to release or `skip`; the last release is the highest tag whose image `cosign verify` accepts [release/next-version.sh] |
-| `release/cve-improved.sh <image> <last>` | release workflow, weekly | Whether a rebuild has fewer fixable HIGH and CRITICAL findings [release/cve-improved.sh] |
+| `release/cve-improved.sh <image> <last>` | release workflow, weekly | Whether a rebuild has fewer fixable HIGH and CRITICAL findings than the published image, both scanned now [release/cve-improved.sh] |
+| `release/vuln-report.sh check\|count\|predicate <report>`, `verify <ref> [<report>]` | release workflow | Checks a Trivy JSON report, wraps it in Cosign's `vuln` predicate, verifies an attested one [release/vuln-report.sh] |
 | `release/package-diff.sh <image> <last>` | release workflow | Package changes between SBOMs, for the notes [release/package-diff.sh] |
 | `release/open-issue.sh <url> <trigger> <jobs>` | release workflow | Opens or updates the "Release failed" issue [release/open-issue.sh] |
 | `release/delete-old-tags.sh [--apply]` | maintainer, once | Deletes the 0.x tags and releases [release/delete-old-tags.sh] |
@@ -37,6 +38,13 @@ Exit status: 0 on success, 1 on a finding or failure, 2 on a usage error.
 - `check-modules.sh` rejects `curl`, `wget`, `git clone`, `gh repo clone`,
   `npm` and `apk` outside comments in any `configure.sh`, because phase 2 is
   offline [check-modules.sh:check_files].
+- A `vuln` attestation counts only when its signed payload's
+  `predicate.scanner.result` is a Trivy JSON report (SchemaVersion 2);
+  `cosign attest --type vuln` gets the predicate from `vuln-report.sh
+  predicate`, never the raw report [release/vuln-report.sh:verify].
+- `cve-improved.sh` compares two scans made with one Trivy database, one
+  platform and the same filters, and never reads the attestation
+  [release/cve-improved.sh:main].
 - `check-licenses.sh` counts packages without a license (`NOASSERTION`) but
   does not fail on them; `X WITH exception` counts as `X`
   [check-licenses.sh:satisfied].
