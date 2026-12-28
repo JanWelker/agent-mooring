@@ -56,31 +56,58 @@ RUN rm -f /opt/mooring/modules/.gitkeep \
  && cp -a /opt/mooring /export/opt/ \
  && if [ -e /usr/local/bin/appa ]; then cp -a /usr/local/bin/appa /export/usr/local/bin/appa; fi
 
+# The fetch code of the init container (rootfs/) on top of the modules, and
+# mooring-bake, the one implementation behind the bake and bake-test stages.
+# Nothing from here is copied into a published image except what a bake
+# stage writes to /out.
+FROM modules AS fetch
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY rootfs/ /
+COPY --chmod=0755 <<'BAKE' /usr/local/libexec/mooring-bake
+#!/bin/bash
+# mooring-bake <dest> [<module>...]: fetches the pinned software of the
+# modules with mooring-fetch and copies each fetched version (the target of
+# `current`, `.complete` included) to <dest>/mooring/baked/<name>/. Without a
+# module it creates only <dest> and downloads nothing. CLAUDE_CODE_VERSION,
+# when set, is the Claude Code version to fetch. MOORING_BAKE_HOME (default
+# /scratch) is the HOME mooring-fetch fetches into; tests set it.
+set -euo pipefail
+dest="$1"
+shift
+mkdir -p "$dest"
+[ "$#" -gt 0 ] || exit 0
+export HOME="${MOORING_BAKE_HOME:-/scratch}" MOORING_MODULES="$*"
+if [ -n "${CLAUDE_CODE_VERSION:-}" ]; then export MOORING_CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION"; fi
+mkdir -p "$HOME"
+mooring-fetch
+for m in "$@"; do
+  dir="$HOME/.local/share/mooring/fetch/$m/current"
+  if [ ! -d "$dir" ]; then
+    echo "mooring-bake: no fetched files for $m" >&2
+    exit 1
+  fi
+  mkdir -p "$dest/mooring/baked/$m"
+  cp -aL "$dir/." "$dest/mooring/baked/$m/"
+  rm -f "$dest/mooring/baked/$m/.archive"
+done
+chmod -R a+rX,a-w "$dest/mooring/baked"
+BAKE
+
 # CI only (--target verify): fetches the pinned software of every module with
 # a `fetch` section with the code of the init container, so the pins are
-# checked and the binaries can be scanned. Nothing from here is copied into a
-# published image. The files land in
+# checked and the binaries can be scanned. The files land in
 # $HOME/.local/share/mooring/fetch/<name>/<version>/, with a `current` link.
-# Claude Code's version comes from the chart; pass it as CLAUDE_CODE_VERSION.
-FROM modules AS verify-fetch
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Claude Code's version is the chart's pin: pass it as CLAUDE_CODE_VERSION
+# (make claude-code-version); without it the build fails.
+FROM fetch AS verify-fetch
 ARG CLAUDE_CODE_VERSION=""
-COPY rootfs/ /
-RUN set -e; \
-    mkdir -p /scratch; \
-    if [ ! -x /usr/local/bin/mooring-fetch ]; then \
-      echo "mooring-fetch is not in this tree; nothing to verify"; exit 0; \
-    fi; \
-    list=""; \
-    for f in /opt/mooring/modules/*/module.yaml; do \
-      if yq -e '.fetch' "$f" >/dev/null 2>&1; then \
-        list="$list $(basename "$(dirname "$f")")"; \
-      fi; \
-    done; \
-    export HOME=/scratch MOORING_MODULES="$list"; \
-    if [ -n "$CLAUDE_CODE_VERSION" ]; then export MOORING_CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION"; fi; \
-    mkdir -p "$HOME"; \
-    mooring-fetch
+RUN [ -n "$CLAUDE_CODE_VERSION" ] || { echo "verify: pass --build-arg CLAUDE_CODE_VERSION (make claude-code-version)" >&2; exit 1; } \
+ && list="" \
+ && for f in /opt/mooring/modules/*/module.yaml; do \
+      if yq -e '.fetch' "$f" >/dev/null 2>&1; then list="$list $(basename "$(dirname "$f")")"; fi; \
+    done \
+ && mkdir -p /scratch \
+ && HOME=/scratch MOORING_MODULES="$list" MOORING_CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION" mooring-fetch
 
 # The fetched files alone, so `--target verify --output type=local` exports
 # them for scanning. Exporting a whole root filesystem fails on its device
@@ -90,61 +117,23 @@ COPY --from=verify-fetch /scratch/ /
 
 # MOORING_BAKE: comma-separated modules whose pinned software is fetched at
 # build time into /opt/mooring/baked/<name>/ of the image, for clusters
-# without access to the vendors. /opt/mooring/baked/<name>/ holds the files of
-# one fetched version (the target of `current`, `.complete` included).
-# Empty, the default, bakes nothing and creates no /opt/mooring/baked. This
-# stage selects the directories with a shell loop, so the final stage needs
-# only one unconditional COPY, and it does not depend on `verify`, so builds
+# without access to the vendors. Empty, the default, bakes nothing and
+# creates no /opt/mooring/baked. The final stage needs only one
+# unconditional COPY, and this stage does not depend on `verify`, so builds
 # without MOORING_BAKE download nothing.
-FROM modules AS bake
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+FROM fetch AS bake
 ARG MOORING_BAKE=""
 ARG CLAUDE_CODE_VERSION=""
-COPY rootfs/ /
-RUN set -e; \
-    mkdir -p /out; \
-    list="$(printf '%s' "$MOORING_BAKE" | tr ',' ' ')"; \
-    case "$list" in *[![:space:]]*) ;; *) exit 0 ;; esac; \
-    if [ ! -x /usr/local/bin/mooring-fetch ]; then \
-      echo "mooring-fetch is not in this tree; nothing baked"; exit 0; \
-    fi; \
-    export HOME=/scratch MOORING_MODULES="$list"; \
-    if [ -n "$CLAUDE_CODE_VERSION" ]; then export MOORING_CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION"; fi; \
-    mkdir -p "$HOME"; \
-    mooring-fetch; \
-    for m in $list; do \
-      dir="$HOME/.local/share/mooring/fetch/$m/current"; \
-      [ -d "$dir" ] || { echo "no fetched files for $m" >&2; exit 1; }; \
-      mkdir -p "/out/mooring/baked/$m"; \
-      cp -aL "$dir/." "/out/mooring/baked/$m/"; \
-      rm -f "/out/mooring/baked/$m/.archive"; \
-    done; \
-    chmod -R a+rX,a-w /out/mooring/baked
+# hadolint ignore=SC2046
+RUN /usr/local/libexec/mooring-bake /out $(printf '%s' "$MOORING_BAKE" | tr ',' ' ')
 
 # The same for the `test` target, which always bakes Claude Code, OpenCode
-# and Rex.
-FROM modules AS bake-test
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# and Rex, into its own /out: the public image never takes from here. Claude
+# Code's version is the chart's pin, as for verify.
+FROM fetch AS bake-test
 ARG CLAUDE_CODE_VERSION=""
-COPY rootfs/ /
-RUN set -e; \
-    mkdir -p /out; \
-    list="claude-code opencode rex"; \
-    if [ ! -x /usr/local/bin/mooring-fetch ]; then \
-      echo "mooring-fetch is not in this tree; nothing baked"; exit 0; \
-    fi; \
-    export HOME=/scratch MOORING_MODULES="$list"; \
-    if [ -n "$CLAUDE_CODE_VERSION" ]; then export MOORING_CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION"; fi; \
-    mkdir -p "$HOME"; \
-    mooring-fetch; \
-    for m in $list; do \
-      dir="$HOME/.local/share/mooring/fetch/$m/current"; \
-      [ -d "$dir" ] || { echo "no fetched files for $m" >&2; exit 1; }; \
-      mkdir -p "/out/mooring/baked/$m"; \
-      cp -aL "$dir/." "/out/mooring/baked/$m/"; \
-      rm -f "/out/mooring/baked/$m/.archive"; \
-    done; \
-    chmod -R a+rX,a-w /out/mooring/baked
+RUN [ -n "$CLAUDE_CODE_VERSION" ] || { echo "test: pass --build-arg CLAUDE_CODE_VERSION (make claude-code-version)" >&2; exit 1; } \
+ && /usr/local/libexec/mooring-bake /out claude-code opencode rex
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS tls-proxy-build
 

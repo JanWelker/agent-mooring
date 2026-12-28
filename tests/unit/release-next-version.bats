@@ -11,6 +11,7 @@
 #   schedule, no semver tag                      version=skip
 #   schedule, tag 1.2.3                          version=1.2.4, last=1.2.3
 #   push, only docs, module tests, chart tests   version=skip
+#   push, only chart ci/, tests/, README.md.gotmpl or *.tgz changed   skip (.helmignore keeps them out of the package)
 #   push, a shipped path changed                 git-cliff's version (a leading v removed)
 #   git-cliff answers with the tag itself, a lower version, garbage or nothing   next patch
 #   a shipped change that a later commit reverts still counts
@@ -92,6 +93,41 @@ commit() {
   commit docs/designs/plan.txt
   run "$nv" push
   [ "$output" = $'version=skip\nlast=1.0.0' ]
+}
+
+@test "push skips when only chart inputs kept out of the package changed" {
+  rgit tag 1.0.0
+  commit chart/agent-mooring/ci/new-values.yaml
+  commit chart/agent-mooring/README.md.gotmpl
+  commit chart/agent-mooring/tests/fixtures/second-harness.yaml
+  commit chart/agent-mooring/old.tgz
+  run "$nv" push
+  [ "$output" = $'version=skip\nlast=1.0.0' ]
+}
+
+@test "every .helmignore pattern of the chart is outside the shipped paths" {
+  # shellcheck source=scripts/release/next-version.sh
+  source "$nv"
+  local pattern path p n=0
+  while IFS= read -r pattern; do
+    case "$pattern" in "" | "#"*) continue ;; esac
+    # A concrete path the pattern matches, at the top and one level down.
+    path="${pattern%/}"
+    [ "$path" = "$pattern" ] || path="$path/file.yaml"
+    path="${path//\*/x}"
+    for p in "chart/agent-mooring/$path" "chart/agent-mooring/modules/$path"; do
+      n=$((n + 1))
+      if is_shipped "$p"; then
+        echo "shipped although .helmignore keeps it out: $p" >&2
+        return 1
+      fi
+    done
+  done <"$REPO_ROOT/chart/agent-mooring/.helmignore"
+  [ "$n" -gt 0 ]
+  # What the package does hold still ships.
+  is_shipped chart/agent-mooring/.helmignore
+  is_shipped chart/agent-mooring/modules/rex.yaml
+  is_shipped chart/agent-mooring/templates/ci.yaml
 }
 
 @test "push releases the version git-cliff computes when a shipped path changed" {

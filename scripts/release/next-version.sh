@@ -124,10 +124,15 @@ first_free() {
 }
 
 # Whether a path ends up in the image or the chart. Documentation, module
-# tests and chart tests do not.
+# tests and what chart/agent-mooring/.helmignore keeps out of the chart
+# package (ci/, tests/, README.md.gotmpl, *.tgz, .DS_Store) do not.
 is_shipped() {
   case "$1" in
-    *.md | test.sh | */test.sh | chart/agent-mooring/tests/*) return 1 ;;
+    *.md | test.sh | */test.sh) return 1 ;;
+    chart/agent-mooring/ci/* | chart/agent-mooring/*/ci/*) return 1 ;;
+    chart/agent-mooring/tests/* | chart/agent-mooring/*/tests/*) return 1 ;;
+    chart/agent-mooring/README.md.gotmpl | chart/agent-mooring/*/README.md.gotmpl) return 1 ;;
+    chart/agent-mooring/*.tgz | chart/agent-mooring/.DS_Store | chart/agent-mooring/*/.DS_Store) return 1 ;;
   esac
   case "$1" in
     Dockerfile | .dockerignore | go.mod | go.sum | LICENSE | NOTICE) return 0 ;;

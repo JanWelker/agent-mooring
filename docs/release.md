@@ -15,26 +15,32 @@ and workflows require a human merge under the [Renovate configuration](../renova
 ```mermaid
 flowchart TB
   accTitle: How a release reaches GitHub
-  accDescr: A push, weekly rebuild or manual run starts planning. If a release is due, the workflow builds both architectures. Tests and scans must both pass before publishing. Dry runs stop before publishing.
+  accDescr: A push, weekly rebuild or manual run starts planning. If a release is due, a dry run builds, tests and scans with the make targets against a registry that lives only for the job. A real release builds both architectures and pushes them by digest. Tests and scans must both pass before publishing.
   push["Push to main"] --> plan
   weekly["Weekly rebuild"] --> plan
   manual["Manual run"] --> plan
   plan{"Release due?"} -->|No| stop["Skip"]
+  plan -->|Dry run| dry["make image and make e2e<br/>job-local registry"]
   plan -->|Yes| build["Build and push<br/>by digest"]
   build --> manifest["Assemble image<br/>indexes"]
   manifest --> test["Image and<br/>kind tests"]
   manifest --> scan["Trivy and<br/>license checks"]
   test --> passed["Both passed"]
   scan --> passed
-  passed -->|Dry run| done["Stop"]
-  passed -->|Publish| sign["Sign images<br/>Attest and verify"]
+  passed --> sign["Sign images<br/>Attest and verify"]
   sign --> chart["Tag images, push<br/>and sign chart"]
   chart --> release["Git tag and<br/>GitHub release"]
 ```
 
 Builds and image tests run on native amd64 and arm64 runners. The kind
 end-to-end test runs on amd64. A failed release opens or updates a
-[`Release failed` issue](#re-running-a-failed-release).
+[`Release failed` issue](#re-running-a-failed-release); a failed
+[dry run](#dry-runs) does not.
+
+A release keeps temporary results in two places until it publishes: the
+images in GHCR by digest, without a tag, and workflow artifacts (the digest
+list for 7 days, the Trivy reports for 30). A release that stops before
+publishing leaves its untagged images in GHCR.
 
 ## What triggers a release
 
@@ -46,9 +52,11 @@ end-to-end test runs on amd64. A failed release opens or updates a
 
 Shipped paths are `Dockerfile`, `.dockerignore`, `go.mod`, `go.sum`,
 `cmd/`, `rootfs/`, `modules/`, `tools/`, `chart/agent-mooring/`, `LICENSE`
-and `NOTICE`, except Markdown files, module `test.sh` files and
-`chart/agent-mooring/tests/`. A merge that only changes documentation, tests
-or CI does not release.
+and `NOTICE`, except Markdown files, module `test.sh` files and what
+`chart/agent-mooring/.helmignore` keeps out of the chart package
+(`ci/`, `tests/`, `README.md.gotmpl`, `*.tgz`, `.DS_Store`). A merge that
+only changes documentation, tests, CI values files or CI does not release.
+A unit test fails when a `.helmignore` pattern names a shipped path.
 
 The last release is the highest semver git tag whose agent image
 (`ghcr.io/janwelker/agent-mooring:<tag>`) `cosign verify` accepts against the
@@ -84,12 +92,28 @@ and the same filters (`--scanners vuln --severity HIGH,CRITICAL
 rebuild releases a patch. The previous attestation may use an older
 database or [lack a report](#verifying-images-and-chart).
 
-The plan job fails, and opens the `Release failed` issue, when a script
+Outside dry runs, the plan job opens the `Release failed` issue when a script
 fails or a decision is missing: no version from `next-version.sh`, or no
 `improved` result on a scheduled run. A scheduled run without a release to
 rebuild and a push without a shipped change are skipped without failing.
 The publication gate in the scan job is separate and still scans
 `linux/amd64` and `linux/arm64`.
+
+## Dry runs
+
+[`scripts/release/dry-run.sh`](../scripts/release/dry-run.sh) decides. A run
+publishes only on `main`, for a push, the weekly schedule, or a manual run
+with `dry-run` unticked. Every other run is a dry run: a manual run with the
+default input, any run on another branch, and any unexpected event or input.
+
+A dry run plans as a release would, then runs the `dry-run` job instead of
+`build`: on native amd64 and arm64 runners, `make image` builds both images
+for the planned ref, pushes them with their SBOMs to a `registry:3` service
+of the job, scans them, builds the test image with the chart's Claude Code
+pin and runs the image tests and the license check. On amd64, `make e2e`
+runs the kind test. The registry, its images and the runner end with the
+job. A dry run pushes nothing to GHCR, signs nothing, creates no tag or
+release and opens no `Release failed` issue, also when planning fails.
 
 ## Reading the release notes
 
@@ -167,7 +191,8 @@ the images it was released with.
 
 A failed run outside dry-run mode opens an issue titled `Release failed`,
 or comments on the one already open, with the run link, the trigger and
-the failed jobs.
+the failed jobs. The `notify` job decides with `dry-run.sh` itself, so a
+dry run whose planning failed opens no issue either.
 
 Re-run the failed jobs from the run page, not the whole workflow: a
 re-run of the failed jobs keeps the planned version and the built digests.

@@ -13,7 +13,7 @@ pinned as `env:` values in [`.github/workflows/ci.yml`](.github/workflows/ci.yml
 | --- | --- |
 | Everything | `bash`, `make`, `git`, `jq`, `yq` (mikefarah, v4) |
 | `make lint` | `shellcheck`, `shfmt`, `hadolint`, `node` and `npm` (for the Mermaid check, which also downloads a headless Chrome) |
-| `make unit` | `bats` |
+| `make unit` | `bats`, `helm` (the `check-modules.sh` tests render fragments) |
 | `make modules` | `helm` (the module fragments are rendered with it) |
 | `make chart` | `helm` with the `unittest` plugin, `helm-docs`, `kubeconform` |
 | `make go` | `go` (the version in `go.mod`) |
@@ -21,6 +21,8 @@ pinned as `env:` values in [`.github/workflows/ci.yml`](.github/workflows/ci.yml
 | `make e2e` | `docker`, `kind`, `kubectl`, `helm` |
 | `make release-dry-run` | `git-cliff` |
 
+Each target checks first that the programs it calls are on `PATH` and fails
+with `<target>: <program> is not on PATH` otherwise.
 ## Make targets
 
 | Target | What it does |
@@ -35,10 +37,15 @@ pinned as `env:` values in [`.github/workflows/ci.yml`](.github/workflows/ci.yml
 | `make e2e` | Builds both images and runs the kind end-to-end test |
 | `make docs` | Regenerates `docs/values.md`, the table in `docs/modules.md` and the table in `tools/README.md` |
 | `make release-dry-run` | Prints the version and the notes a push to `main` would release |
+| `make claude-code-version` | Prints `modules.claude-code.version` of the chart; fails unless it is `X.Y.Z`. `make image` and the release workflow build the `test` and `verify` stages with it |
 
 CI runs one job per target (`lint`, `unit`, `modules`, `chart`, `go`, `image`
-and `e2e`), so `make <job>` locally runs what CI runs. A target whose inputs
-do not exist yet prints `skip:` and passes.
+and `e2e`), so `make <job>` locally runs what CI runs. The inputs of a target
+(the test suites, scripts, values files and Dockerfile stages) are required:
+a missing one fails the target. `scripts/check-modules.sh` renders the chart
+fragments with Helm, so a template error fails `make modules`. Release
+dry runs run `make image` and `make e2e` as well (see
+[Releases](docs/release.md#dry-runs)).
 
 Commit the output of `make docs`. `make modules` and `make chart` fail when a
 generated file differs from what is in git.
@@ -68,8 +75,9 @@ Whether a push to `main` releases at all does not depend on the type. It
 depends on the files. A release happens when a commit since the last release
 changed a shipped path: `Dockerfile`, `.dockerignore`, `go.mod`, `go.sum`,
 `LICENSE`, `NOTICE`, `cmd/`, `rootfs/`, `modules/`, `tools/` or
-`chart/agent-mooring/`, except Markdown files, `modules/*/test.sh` and
-`chart/agent-mooring/tests/`. A documentation, test or CI change alone does
+`chart/agent-mooring/`, except Markdown files, `modules/*/test.sh` and what
+`chart/agent-mooring/.helmignore` keeps out of the chart package (`ci/`,
+`tests/`, `README.md.gotmpl`). A documentation, test or CI change alone does
 not release. The version is computed from all conventional commits since the
 last tag, so a `feat` in a documentation-only change still counts when a later
 shipped change releases. See [Releases](docs/release.md) and
