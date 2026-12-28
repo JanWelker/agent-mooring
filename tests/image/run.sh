@@ -481,24 +481,33 @@ check_phase2_test() {
 # from the same ConfigMap, the other client's state stays, and no run reuses
 # the other's MCP entries or leaks a secret.
 check_client_switch() {
-  local vol all
+  local vol all servers
   vol="$(new_volume switch-home)"
   export PHASE2_VOLUME="$vol"
   all="$(all_with claude-code)"
   phase2 "$TEST" switch-a yes "$all"
   assert_phase2 switch-a "$all" ""
   assert_mcp switch-a claude-code
+  assert_env_isolated switch-a
+  # OpenAPPA registers its own server in addition to the chart's example.
+  # Compare the actual definitions on each restart, including the run when
+  # OpenCode owns the session and should leave Claude Code's file alone.
+  servers="$(config_json switch-a .claude.json | jq -ceS '.mcpServers | select(.appa and .example)')"
   all="$(all_with opencode)"
   phase2 "$TEST" switch-b yes "$all"
   assert_phase2 switch-b "$all" ""
   assert_mcp switch-b opencode
   assert_env_isolated switch-b
+  [ "$(config_json switch-b .claude.json | jq -cS .mcpServers)" = "$servers" ] || {
+    echo "switch-b: OpenCode changed Claude Code's MCP servers"
+    return 1
+  }
   all="$(all_with claude-code)"
   phase2 "$TEST" switch-c yes "$all"
   assert_phase2 switch-c "$all" ""
   assert_mcp switch-c claude-code
-  [ "$(config_json switch-c .claude.json | jq '.mcpServers | length')" = 1 ] || {
-    echo "switch-c: the example server is not exactly once in ~/.claude.json"
+  [ "$(config_json switch-c .claude.json | jq -cS .mcpServers)" = "$servers" ] || {
+    echo "switch-c: Claude Code's MCP servers changed across the switch"
     return 1
   }
   assert_env_isolated switch-c
@@ -761,7 +770,7 @@ https() {
     --resolve "\$HOST:2222:127.0.0.1" "\${@:1:\$#-1}" "https://\$HOST:2222\$path" || true
 }
 ssh_tls() {
-  timeout 60 ssh -F /dev/null -i /tmp/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=no \
+  timeout 60 ssh -n -F /dev/null -i /tmp/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
     -o "ProxyCommand=openssl s_client -quiet -connect 127.0.0.1:2222 -servername \$HOST -verify_hostname \$HOST -CAfile /tmp/ca.crt -verify_return_error" \
     "agent@\$HOST" "\$@"

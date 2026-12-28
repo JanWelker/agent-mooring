@@ -110,7 +110,8 @@ sbom() {
 
 @test "SPDX expressions that do not parse are not allowed" {
   local e
-  for e in '(MIT' 'MIT)' 'MIT AND' 'OR MIT' 'MIT OR OR ISC' 'MIT WITH' '()' 'MIT ISC'; do
+  for e in '(MIT' 'MIT)' 'MIT AND' 'OR MIT' 'MIT OR OR ISC' 'MIT WITH' '()' 'MIT ISC' \
+    'MIT WITH AND' '(MIT OR ISC) WITH Classpath-exception-2.0'; do
     sbom "a=$e"
     run "$chk" img:1
     [ "$status" -eq 1 ]

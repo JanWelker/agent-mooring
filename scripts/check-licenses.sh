@@ -63,6 +63,8 @@ parse_primary() {
       return
     fi
     POS=$((POS + 1))
+    # WITH applies to a simple license, never to a parenthesized choice.
+    return
   elif [ -z "$t" ] || [ "$t" = ")" ] || [[ "${t^^}" =~ ^(AND|OR|WITH)$ ]]; then
     PARSE_ERR=1
     VAL=0
@@ -74,7 +76,7 @@ parse_primary() {
   if [[ "${TOKS[POS]:-}" =~ ^[Ww][Ii][Tt][Hh]$ ]]; then
     POS=$((POS + 1))
     t="${TOKS[POS]:-}"
-    if [ -z "$t" ] || [ "$t" = "(" ] || [ "$t" = ")" ]; then
+    if [ -z "$t" ] || [ "$t" = "(" ] || [ "$t" = ")" ] || [[ "${t^^}" =~ ^(AND|OR|WITH)$ ]]; then
       PARSE_ERR=1
       return
     fi
