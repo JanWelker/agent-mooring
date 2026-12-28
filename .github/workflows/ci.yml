@@ -1,9 +1,12 @@
 ---
 # Pull-request CI. Each job runs one target of the Makefile, so `make <job>`
 # runs the same checks locally; the job names are the required checks of the
-# main ruleset (.github/rulesets/main.json). Targets whose inputs do not
-# exist yet print a `skip:` line and pass. No path filters: every check
-# reports on every pull request.
+# main ruleset (.github/rulesets/main.json). A target fails when a program or
+# an input it needs is missing. No path filters: every check reports on every
+# pull request.
+#
+# Release assets are installed with scripts/fetch-release-asset.sh, which
+# checks each against the SHA-256 digest GitHub records at upload.
 name: CI
 
 "on":
@@ -31,8 +34,6 @@ env:
   # The commit of the bats-core release v1.14.0, installed with its install.sh.
   # renovate: datasource=git-refs depName=https://github.com/bats-core/bats-core currentValue=master
   BATS_REF: eb7f42f8d608ac693d7a4b67474f6714ea68cfc5
-  # renovate: datasource=github-releases depName=orhun/git-cliff
-  GIT_CLIFF_VERSION: v2.14.2
   # renovate: datasource=github-releases depName=helm/helm
   HELM_VERSION: v4.3.3
   # renovate: datasource=github-releases depName=helm-unittest/helm-unittest
@@ -62,23 +63,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install shellcheck, shfmt, hadolint
-        # Checked against the SHA-256 digest GitHub records for each release
-        # asset at upload.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
-          fetch() {
-            gh release download "$2" -R "$1" -p "$3" -D "$RUNNER_TEMP" --clobber
-            want="$(gh api "repos/$1/releases/tags/$2" --jq ".assets[] | select(.name == \"$3\") | .digest")"
-            echo "${want#sha256:}  $RUNNER_TEMP/$3" | sha256sum -c --strict -
-          }
-          fetch koalaman/shellcheck "$SHELLCHECK_VERSION" "shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          tar -xJ -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
-          fetch mvdan/sh "$SHFMT_VERSION" "shfmt_${SHFMT_VERSION}_linux_amd64"
-          install -m 0755 "$RUNNER_TEMP/shfmt_${SHFMT_VERSION}_linux_amd64" "$bin/shfmt"
-          fetch hadolint/hadolint "$HADOLINT_VERSION" hadolint-linux-x86_64
-          install -m 0755 "$RUNNER_TEMP/hadolint-linux-x86_64" "$bin/hadolint"
+          f="$(scripts/fetch-release-asset.sh koalaman/shellcheck "$SHELLCHECK_VERSION" "shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz")"
+          tar -xJ -C "$bin" --strip-components=1 -f "$f" "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
+          f="$(scripts/fetch-release-asset.sh mvdan/sh "$SHFMT_VERSION" "shfmt_${SHFMT_VERSION}_linux_amd64")"
+          install -m 0755 "$f" "$bin/shfmt"
+          f="$(scripts/fetch-release-asset.sh hadolint/hadolint "$HADOLINT_VERSION" hadolint-linux-x86_64)"
+          install -m 0755 "$f" "$bin/hadolint"
       - run: make lint
 
   unit:
@@ -87,30 +81,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Install bats and git-cliff
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # check-modules.bats renders fragments with helm. git-cliff is a stub
+      # in the unit tests, so it is not installed.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install bats
         run: |
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
-          fetch() {
-            gh release download "$2" -R "$1" -p "$3" -D "$RUNNER_TEMP" --clobber
-            want="$(gh api "repos/$1/releases/tags/$2" --jq ".assets[] | select(.name == \"$3\") | .digest")"
-            echo "${want#sha256:}  $RUNNER_TEMP/$3" | sha256sum -c --strict -
-          }
           git init -q "$RUNNER_TEMP/bats-core"
           git -C "$RUNNER_TEMP/bats-core" fetch -q --depth 1 https://github.com/bats-core/bats-core.git "$BATS_REF"
           git -C "$RUNNER_TEMP/bats-core" -c advice.detachedHead=false checkout -q FETCH_HEAD
           "$RUNNER_TEMP/bats-core/install.sh" "$RUNNER_TEMP/bats"
           ln -s "$RUNNER_TEMP/bats/bin/bats" "$bin/bats"
-          v="${GIT_CLIFF_VERSION#v}"
-          fetch orhun/git-cliff "$GIT_CLIFF_VERSION" "git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
-          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz" "git-cliff-${v}/git-cliff"
       - run: make unit
 
   modules:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # check-modules.sh renders the chart fragments with helm.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
       - run: make modules
 
   chart:
@@ -125,22 +118,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
-          fetch() {
-            gh release download "$2" -R "$1" -p "$3" -D "$RUNNER_TEMP" --clobber
-            want="$(gh api "repos/$1/releases/tags/$2" --jq ".assets[] | select(.name == \"$3\") | .digest")"
-            echo "${want#sha256:}  $RUNNER_TEMP/$3" | sha256sum -c --strict -
-          }
           # Unpacked into the plugin directory: helm 4 would otherwise
           # require a provenance file the project does not publish.
           v="${HELM_UNITTEST_VERSION#v}"
-          fetch helm-unittest/helm-unittest "$HELM_UNITTEST_VERSION" "helm-unittest-linux-amd64-${v}.tgz"
+          f="$(scripts/fetch-release-asset.sh helm-unittest/helm-unittest "$HELM_UNITTEST_VERSION" "helm-unittest-linux-amd64-${v}.tgz")"
           plugin="$(helm env HELM_PLUGINS)/unittest"
-          mkdir -p "$plugin" && tar -xz -C "$plugin" -f "$RUNNER_TEMP/helm-unittest-linux-amd64-${v}.tgz"
+          mkdir -p "$plugin" && tar -xz -C "$plugin" -f "$f"
           v="${HELM_DOCS_VERSION#v}"
-          fetch norwoodj/helm-docs "$HELM_DOCS_VERSION" "helm-docs_${v}_Linux_x86_64.tar.gz"
-          tar -xz -C "$bin" -f "$RUNNER_TEMP/helm-docs_${v}_Linux_x86_64.tar.gz" helm-docs
-          fetch yannh/kubeconform "$KUBECONFORM_VERSION" kubeconform-linux-amd64.tar.gz
-          tar -xz -C "$bin" -f "$RUNNER_TEMP/kubeconform-linux-amd64.tar.gz" kubeconform
+          f="$(scripts/fetch-release-asset.sh norwoodj/helm-docs "$HELM_DOCS_VERSION" "helm-docs_${v}_Linux_x86_64.tar.gz")"
+          tar -xz -C "$bin" -f "$f" helm-docs
+          f="$(scripts/fetch-release-asset.sh yannh/kubeconform "$KUBECONFORM_VERSION" kubeconform-linux-amd64.tar.gz)"
+          tar -xz -C "$bin" -f "$f" kubeconform
           helm plugin list
       - run: make chart
 
@@ -172,12 +160,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
-          v="${TRIVY_VERSION#v}"
-          asset="trivy_${v}_Linux-64bit.tar.gz"
-          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
-          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
-          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
-          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
+          f="$(scripts/fetch-release-asset.sh aquasecurity/trivy "$TRIVY_VERSION" "trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz")"
+          tar -xz -C "$bin" -f "$f" trivy
       - run: make image
         env:
           REGISTRY: localhost:5000
@@ -198,10 +182,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
-          gh release download "$KIND_VERSION" -R kubernetes-sigs/kind -p kind-linux-amd64 -D "$RUNNER_TEMP" --clobber
-          want="$(gh api "repos/kubernetes-sigs/kind/releases/tags/$KIND_VERSION" --jq '.assets[] | select(.name == "kind-linux-amd64") | .digest')"
-          echo "${want#sha256:}  $RUNNER_TEMP/kind-linux-amd64" | sha256sum -c --strict -
-          install -m 0755 "$RUNNER_TEMP/kind-linux-amd64" "$bin/kind"
+          f="$(scripts/fetch-release-asset.sh kubernetes-sigs/kind "$KIND_VERSION" kind-linux-amd64)"
+          install -m 0755 "$f" "$bin/kind"
           url="https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubectl" "$url"
           echo "$(curl -fsSL --retry 3 "$url.sha256")  $RUNNER_TEMP/kubectl" | sha256sum -c --strict -

@@ -55,9 +55,10 @@ module has `background.sh`), `env`, `egress`, `ciliumEgress`, `files`
 below `/var/run/secrets/mooring/<name>/`), `settings` (merged into Claude
 Code's managed settings), `http` (`{port}`: in gateway mode the `tls` sidecar
 passes HTTPS for the pod's host on to this loopback port; one module at
-most). `kind`, `requires`, `fetch` and `background` are
-plain YAML at the top level, so `scripts/check-modules.sh` can read them
-without Helm.
+most). `scripts/check-modules.sh` renders every fragment with Helm against
+the chart's values and helpers, as the chart does, and compares `kind`,
+`requires`, `fetch` and `background` with the module; a fragment whose
+template fails is a finding.
 
 Harness fragments expose the top-level `agentsMd` through `files`: `AGENTS.md`
 for `opencode`, `CLAUDE.md` for `claude-code`. A string in the latter's

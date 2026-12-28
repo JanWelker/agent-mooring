@@ -3,7 +3,7 @@
 ## System Overview
 A container image and Helm chart that run a coding agent on Kubernetes; one Helm release is one session. Everything the chart can turn on is a module: a directory under `modules/` plus a fragment under `chart/agent-mooring/modules/`. With no module enabled the pod is an SSH server with the CLIs in `tools/` (the empty pod). The human guide is [README.md](./README.md) and [docs/index.md](./docs/index.md); this file is the EGM contract index.
 
-The [Dockerfile](./Dockerfile) builds two published images, on stages `base tools modules verify-fetch verify bake bake-test tls-proxy-build tls-proxy image test final`:
+The [Dockerfile](./Dockerfile) builds two published images, on stages `base tools modules fetch verify-fetch verify bake bake-test tls-proxy-build tls-proxy image test final` (`fetch` holds `mooring-bake`, the one implementation of both bake stages; `verify` and `test` need `CLAUDE_CODE_VERSION`, the chart's pin from `make claude-code-version`):
 - **Agent image** (target `final`, Wolfi, uid/gid 1000 `agent`): Wolfi packages, `tools/install.sh` output, `/opt/mooring/modules` and `/opt/mooring/plugins` from each module's `install.sh`, then `COPY rootfs/ /`. Entrypoint: `tini -- /usr/local/bin/mooring-entrypoint`. Exposes 2222 and 2223. It holds no Claude Code, OpenCode, Rex or Claude Agent SDK; `/opt/mooring/baked` exists only when built with `MOORING_BAKE`.
 - **TLS sidecar** (`--target tls-proxy`, distroless static): the `cmd/tls-proxy` binary. Exposes 2222. The same image runs the workers' activator (`tls-proxy activator`).
 

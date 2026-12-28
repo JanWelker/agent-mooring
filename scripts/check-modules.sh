@@ -9,15 +9,20 @@
 # requires, fetch, background.timeout, `# renovate:` line above
 # `version:`); every *.sh is executable with a `#!/bin/bash` shebang;
 # harness modules have session.sh; test.sh and README.md present; no network
-# command in configure.sh. When chart/agent-mooring/modules/ exists: one
-# fragment per module and none without a module, fragment kind, requires,
-# fetch and background equal to the module, and modules.<name> in values.yaml
-# and values.schema.json. Fragments are rendered with helm when it is on
-# PATH, else read with a parser for their plain top-level keys.
+# command in configure.sh. In chart/agent-mooring/: one fragment per module
+# and none without a module, fragment kind, requires, fetch and background
+# equal to the module, and modules.<name> in values.yaml and
+# values.schema.json. The fragments are rendered with helm as the chart
+# renders them; a template error is a finding.
+#
+# The inputs are required: no modules, no chart/agent-mooring/modules/, or
+# (with --docs) no tools/README.md or docs/modules.md is a finding.
 #
 # Environment: ROOT, the repository root (default: the parent of this
-# script's directory). Needs bash, yq (mikefarah v4) and jq.
-# Exit 0 when everything passes, 1 on any finding, 2 on a usage error.
+# script's directory). Needs bash, yq (mikefarah v4), jq and, without
+# --docs, helm.
+# Exit 0 when everything passes, 1 on any finding or missing program, 2 on a
+# usage error.
 set -euo pipefail
 
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -155,23 +160,17 @@ check_files() {
   fi
 }
 
-# fragments_json: {"<name>": {kind, requires, fetch, background}} of every
-# chart fragment.
+# fragments_json: {"<name>": {kind, requires, fetch, background, error}} of
+# every chart fragment. Each fragment is rendered with tpl against the chart's
+# values, in a scratch chart, as Helm does. Fails with helm's error when the
+# render fails.
 fragments_json() {
-  if command -v helm >/dev/null 2>&1 && fragments_helm; then
-    return
-  fi
-  fragments_plain
-}
-
-# Renders each fragment with tpl against the chart's values, in a scratch
-# chart, as Helm does. Fails when the render fails.
-fragments_helm() {
   local tmp out
   tmp="$(mktemp -d)"
   # A copy of the chart with only its helpers, so fragments see the same
   # context (.Name, .Module, the mooring.* helpers) as in mooring.modules.
   cp -R "$CHART" "$tmp/c"
+  mkdir -p "$tmp/c/templates"
   find "$tmp/c/templates" -type f ! -name '_helpers.tpl' -delete
   rm -f "$tmp/c/values.schema.json"
   cat >"$tmp/c/templates/fragments.yaml" <<'TPL'
@@ -187,8 +186,9 @@ data:
   {{ $name }}: {{ tpl ($.Files.Get $path) $ctx | fromYaml | toJson | quote }}
 {{- end }}
 TPL
-  if ! out="$(helm template check "$tmp/c" --set session=check 2>&1)"; then
-    echo "check-modules: helm could not render the fragments, reading them as plain YAML: $(grep -m 1 '^Error' <<<"$out" || true)" >&2
+  if ! out="$(helm template check "$tmp/c" --set session=check 2>"$tmp/err")"; then
+    echo "check-modules: helm could not render the chart fragments:" >&2
+    cat "$tmp/err" >&2
     rm -rf "$tmp"
     return 1
   fi
@@ -199,45 +199,16 @@ TPL
       fetch: (.fetch // false), background: (.background // false), error: (.Error // "")})'
 }
 
-# Reads the plain top-level keys kind, fetch, background and requires
-# (flow list or block list) of each fragment, skipping template lines.
-fragments_plain() {
-  local f name
-  {
-    for f in "$CHART"/modules/*.yaml; do
-      [ -e "$f" ] || continue
-      name="${f##*/}"
-      awk -v name="${name%.yaml}" '
-        function trim(s) { gsub(/^[ \t"'"'"']+|[ \t"'"'"']+$/, "", s); return s }
-        /^[ \t]*\{\{/ { next }
-        /^[A-Za-z]/ { inreq = 0 }
-        /^kind:/ { v = $0; sub(/^kind:/, "", v); kind = trim(v) }
-        /^fetch:/ { v = $0; sub(/^fetch:/, "", v); fetch = trim(v) }
-        /^background:/ { v = $0; sub(/^background:/, "", v); bg = trim(v) }
-        /^requires:/ {
-          v = $0; sub(/^requires:/, "", v); v = trim(v)
-          if (v ~ /^\[/) { gsub(/\[|\]/, "", v); n = split(v, a, ","); for (i = 1; i <= n; i++) if (trim(a[i]) != "") req = req (req == "" ? "" : ",") trim(a[i]) }
-          else inreq = 1
-          next
-        }
-        inreq && /^[ \t]+-/ { v = $0; sub(/^[ \t]+-/, "", v); req = req (req == "" ? "" : ",") trim(v) }
-        END { printf "%s\t%s\t%s\t%s\t%s\n", name, kind, req, fetch, bg }
-      ' "$f"
-    done
-  } | jq -R -s -c '
-    split("\n") | map(select(length > 0) | split("\t")
-      | {key: .[0], value: {kind: .[1], requires: (.[2] | if . == "" then [] else split(",") end),
-         fetch: (.[3] == "true"), background: (.[4] == "true"), error: ""}})
-    | from_entries'
-}
-
 check_chart() {
   local names="$1" frag f name want got
   if [ ! -d "$CHART/modules" ]; then
-    echo "check-modules: skip chart checks: chart/agent-mooring/modules/ does not exist"
+    err "chart/agent-mooring/modules/ does not exist"
     return
   fi
-  frag="$(fragments_json)"
+  if ! frag="$(fragments_json)"; then
+    err "the chart fragments do not render"
+    return
+  fi
   for f in "$CHART"/modules/*.yaml; do
     [ -e "$f" ] || continue
     name="${f##*/}"
@@ -303,11 +274,11 @@ docs() {
   if [ -f "$ROOT/tools/README.md" ]; then
     replace_table "$ROOT/tools/README.md" '<!-- tools:begin -->' '<!-- tools:end -->' "$table"
   else
-    echo "check-modules: skip: tools/README.md does not exist"
+    err "tools/README.md does not exist"
   fi
 
   if [ ! -f "$ROOT/docs/modules.md" ]; then
-    echo "check-modules: skip: docs/modules.md does not exist"
+    err "docs/modules.md does not exist"
     return
   fi
   table="| Module | Kind | Requires | Phases | Description |
@@ -322,8 +293,20 @@ docs() {
   replace_table "$ROOT/docs/modules.md" '<!-- modules:begin -->' '<!-- modules:end -->' "$table"
 }
 
+# need <program>...: exits 1 when a program is not on PATH.
+need() {
+  local p
+  for p in "$@"; do
+    command -v "$p" >/dev/null 2>&1 || {
+      echo "check-modules: $p is not on PATH" >&2
+      exit 1
+    }
+  done
+}
+
 case "${1:-}" in
   --docs)
+    need yq
     docs
     [ "$errors" -eq 0 ] || exit 1
     exit 0
@@ -335,10 +318,11 @@ case "${1:-}" in
     ;;
 esac
 
+need yq jq helm
 names="$(module_names)"
 if [ -z "$names" ]; then
-  echo "check-modules: no modules in $MODULES"
-  exit 0
+  echo "check-modules: no modules in $MODULES" >&2
+  exit 1
 fi
 while IFS= read -r name; do
   if [ ! -f "$MODULES/$name/module.yaml" ]; then

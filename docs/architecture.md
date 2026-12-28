@@ -337,6 +337,7 @@ flowchart TB
   base["base<br/>Wolfi"]
   tools["tools"]
   modules["modules"]
+  fetch["fetch<br/>mooring-bake"]
   vfetch["verify-fetch"]
   verify["verify<br/>CI scan"]
   bake["bake<br/>Empty by default"]
@@ -349,9 +350,10 @@ flowchart TB
   base --> tools
   base --> modules
   base --> image
-  modules --> vfetch --> verify
-  modules --> bake
-  modules --> baket
+  modules --> fetch
+  fetch --> vfetch --> verify
+  fetch --> bake
+  fetch --> baket
   tools --> image
   modules --> image
   image --> test
@@ -366,8 +368,9 @@ flowchart TB
 | `base` | Wolfi base image pinned by digest, the apk packages (openssh, openssl, tmux, git, gh, jq, yq, nodejs, python, gnupg, tzdata and others) and the `agent` user |
 | `tools` | Runs `tools/install.sh`, which downloads and verifies every `tools/*.yaml` into `/out`: kubectl, helm, argocd, cilium, bao, hadolint, kubeconform, git-cliff |
 | `modules` | Runs each `modules/<name>/install.sh` in name order: Anthropic's signing key, the OpenCode and Rex pins, EGM, Impeccable, TokenEconomizer and the OpenAPPA bundle |
-| `verify-fetch`, `verify` | CI only. Fetch the pinned software of every fetch module with the same code as the init container, so CI checks the pins and Trivy scans the binaries. Never copied into the image |
-| `bake`, `bake-test` | Fetch software at build time into `/opt/mooring/baked`. `bake` follows `MOORING_BAKE` and is empty by default. `bake-test` always takes `claude-code`, `opencode` and `rex`, for the test image |
+| `fetch` | `modules` plus `rootfs/` (the init container's fetch code) and `mooring-bake`, the one script both bake stages run. Never copied into the image |
+| `verify-fetch`, `verify` | CI only. Fetch the pinned software of every fetch module with the same code as the init container, so CI checks the pins and Trivy scans the binaries. Never copied into the image. Needs `CLAUDE_CODE_VERSION`, the chart's pin |
+| `bake`, `bake-test` | Fetch software at build time with `mooring-bake`, each into its own `/out`, copied to `/opt/mooring/baked`. `bake` follows `MOORING_BAKE`, is empty by default and is the only one `final` takes. `bake-test` always takes `claude-code`, `opencode` and `rex`, for the test image, and needs `CLAUDE_CODE_VERSION` |
 | `tls-proxy-build`, `tls-proxy` | Build the TLS sidecar and put it in a distroless static image |
 | `image` | The agent image without baked files: base, tools, modules and `rootfs/` |
 | `test` | `image` plus the baked files, so module tests can run offline. CI only |

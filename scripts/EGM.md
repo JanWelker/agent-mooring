@@ -14,6 +14,8 @@ Each is bash with `set -euo pipefail` and documents its usage in its header.
 | `check-modules.sh [--docs]` | `make modules` | Checks every `modules/<name>/` against contracts C2 and C4; `--docs` rewrites the tables in `tools/README.md` and `docs/modules.md` [check-modules.sh] |
 | `check-licenses.sh <image>` | `make image` | Fails on an SBOM license outside `licenses-allowed.txt` and on `/opt/mooring/baked` in the image [check-licenses.sh] |
 | `licenses-allowed.txt` | `check-licenses.sh` | SPDX identifiers or exact `package version license` entries, one per line |
+| `fetch-release-asset.sh <repo> <tag> <asset> [<dir>]` | CI and release workflows | Downloads a GitHub release asset to `<dir>` (default `$RUNNER_TEMP`) and checks GitHub's recorded SHA-256 digest; prints the path [fetch-release-asset.sh] |
+| `release/dry-run.sh` | release workflow, `plan` and `notify` | `dry-run=false` only on `refs/heads/main` for push, schedule or a dispatch with input `false`; `dry-run=true` otherwise [release/dry-run.sh] |
 | `release/next-version.sh push\|schedule` | release workflow | Version to release or `skip`; the last release is the highest tag whose image `cosign verify` accepts [release/next-version.sh] |
 | `release/cve-improved.sh <image> <last>` | release workflow, weekly | Whether a rebuild has fewer fixable HIGH and CRITICAL findings than the published image, both scanned now [release/cve-improved.sh] |
 | `release/vuln-report.sh check\|count\|predicate <report>`, `verify <ref> [<report>]` | release workflow | Checks a Trivy JSON report, wraps it in Cosign's `vuln` predicate, verifies an attested one [release/vuln-report.sh] |
@@ -26,11 +28,13 @@ Each is bash with `set -euo pipefail` and documents its usage in its header.
 
 Exit status: 0 on success, 1 on a finding or failure, 2 on a usage error.
 
-`check-modules.sh` reads `ROOT` (default: the repository root). When
-`chart/agent-mooring/modules/` exists it renders each fragment with `helm`
-(falling back to reading the plain top-level keys `kind`, `requires`,
-`fetch`, `background`) and compares them with `module.yaml`. When
-`docs/modules.md` does not exist, `--docs` skips it with a message.
+`check-modules.sh` reads `ROOT` (default: the repository root) and needs
+`helm`, `yq` and `jq` (`--docs`: `yq`). It renders each fragment in
+`chart/agent-mooring/modules/` with `helm` and compares `kind`, `requires`,
+`fetch` and `background` with `module.yaml`. No modules, no
+`chart/agent-mooring/modules/`, a fragment that does not render (helm's
+error is printed) and, with `--docs`, a missing `tools/README.md` or
+`docs/modules.md` are findings.
 
 ## Invariants
 
@@ -56,6 +60,11 @@ Exit status: 0 on success, 1 on a finding or failure, 2 on a usage error.
   timestamps), version, image pins or commit [release/publish.sh].
 - `next-version.sh` prints a version above the last release
   [release/next-version.sh:bumped_version].
+- `release/dry-run.sh` fails closed: an empty or unknown event, ref or input
+  is a dry run [release/dry-run.sh:decide].
+- `release/next-version.sh` counts no path as shipped that
+  `chart/agent-mooring/.helmignore` keeps out of the chart package
+  [release/next-version.sh:is_shipped].
 - `check-licenses.sh` counts packages without a license (`NOASSERTION`) but
   does not fail on them; `X WITH exception` counts as `X`
   [check-licenses.sh:satisfied].

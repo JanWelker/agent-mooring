@@ -6,14 +6,19 @@
 # rebuilds the latest release with current Wolfi packages and releases a
 # patch only when the count of fixable HIGH and CRITICAL findings fell,
 # both images scanned the same day with one Trivy database.
-# Images are pushed by digest, tested and scanned; only then are they signed,
+# Images are pushed to GHCR by digest, tested and scanned; only then are they signed,
 # attested and tagged, the chart pushed, and the git tag and GitHub release
 # created, last. Every publish step (scripts/release/publish.sh) keeps what
 # already exists and matches this run, so re-running the failed jobs
 # finishes the release; a mismatch or a failed registry lookup stops it.
+# Untagged images of a release that stops before publish stay in GHCR, and
+# the digest list and Trivy reports are workflow artifacts (7 and 30 days).
 #
 # Outside main, and with workflow_dispatch unless dry-run is unticked on
-# main, nothing is published.
+# main, the run is a dry run (scripts/release/dry-run.sh): the dry-run job
+# runs `make image` and `make e2e` on native runners against a registry
+# service that lives only as long as the job. A dry run writes to no
+# registry outside the job, publishes nothing and opens no issue.
 name: Release
 
 "on":
@@ -63,7 +68,7 @@ jobs:
       last: ${{ steps.next.outputs.last }}
       ref: ${{ steps.decide.outputs.ref }}
       skip: ${{ steps.decide.outputs.skip }}
-      dry-run: ${{ steps.decide.outputs.dry-run }}
+      dry-run: ${{ steps.mode.outputs.dry-run }}
     # bash with pipefail: a failing script in `... | tee -a "$GITHUB_OUTPUT"`
     # fails its step instead of leaving the output unset.
     defaults:
@@ -75,15 +80,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - id: mode
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry-run }}
+        run: scripts/release/dry-run.sh | tee -a "$GITHUB_OUTPUT"
       - name: Install git-cliff
         run: |
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
           v="${GIT_CLIFF_VERSION#v}"
-          asset="git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
-          gh release download "$GIT_CLIFF_VERSION" -R orhun/git-cliff -p "$asset" -D "$RUNNER_TEMP" --clobber
-          want="$(gh api "repos/orhun/git-cliff/releases/tags/$GIT_CLIFF_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
-          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
-          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/$asset" "git-cliff-${v}/git-cliff"
+          f="$(scripts/fetch-release-asset.sh orhun/git-cliff "$GIT_CLIFF_VERSION" "git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz")"
+          tar -xz -C "$bin" --strip-components=1 -f "$f" "git-cliff-${v}/git-cliff"
       # next-version.sh counts a tag as a release only when cosign verifies
       # the image of that tag, and looks for existing image tags.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -117,12 +123,8 @@ jobs:
           LAST: ${{ steps.next.outputs.last }}
         run: |
           bin="$RUNNER_TEMP/bin"
-          v="${TRIVY_VERSION#v}"
-          asset="trivy_${v}_Linux-64bit.tar.gz"
-          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
-          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
-          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
-          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
+          f="$(scripts/fetch-release-asset.sh aquasecurity/trivy "$TRIVY_VERSION" "trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz")"
+          tar -xz -C "$bin" -f "$f" trivy
           docker buildx build --load --platform linux/amd64 -t agent-mooring:rebuild \
             --build-arg "WOLFI_REFRESH=$(date -u +%F)" --build-arg "VERSION=${LAST}" rebuild
           PLATFORM=linux/amd64 scripts/release/cve-improved.sh agent-mooring:rebuild "$LAST" | tee -a "$GITHUB_OUTPUT"
@@ -133,7 +135,7 @@ jobs:
           VERSION: ${{ steps.next.outputs.version }}
           LAST: ${{ steps.next.outputs.last }}
           IMPROVED: ${{ steps.cve.outputs.improved }}
-          DRY_RUN: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry-run) }}
+          DRY_RUN: ${{ steps.mode.outputs.dry-run }}
         run: |
           # A missing output is a failed step that did not stop the job, not
           # a decision. `skip` is the explicit no-change (and, on the
@@ -166,7 +168,6 @@ jobs:
           {
             echo "ref=${ref}"
             echo "skip=${skip}"
-            echo "dry-run=${DRY_RUN}"
           } | tee -a "$GITHUB_OUTPUT"
           {
             echo "| Trigger | Version | Last release | Ref | Skip | Dry run |"
@@ -174,10 +175,70 @@ jobs:
             echo "| ${EVENT} | ${VERSION} | ${LAST:-none} | ${ref} | ${skip} | ${DRY_RUN} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # A dry run: the CI targets on native runners for the planned ref. `make
+  # image` builds both images, pushes them with their SBOM to the job's
+  # registry service (the license check reads the SBOM from a registry),
+  # scans them, builds the test image with the chart's Claude Code pin and
+  # runs the image and license checks; `make e2e` runs the kind test on
+  # amd64. The registry and the runner go away with the job.
+  dry-run:
+    needs: plan
+    if: needs.plan.outputs.skip == 'false' && needs.plan.outputs.dry-run == 'true'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            trivy: Linux-64bit
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            trivy: Linux-ARM64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    services:
+      registry:
+        image: registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+        ports:
+          - 5000:5000
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLATFORM: linux/${{ matrix.arch }}
+      REGISTRY: localhost:5000
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The builder reaches the registry service on localhost.
+          driver-opts: network=host
+      - name: Install trivy
+        env:
+          TRIVY_PLATFORM: ${{ matrix.trivy }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          f="$(scripts/fetch-release-asset.sh aquasecurity/trivy "$TRIVY_VERSION" "trivy_${TRIVY_VERSION#v}_${TRIVY_PLATFORM}.tar.gz")"
+          tar -xz -C "$bin" -f "$f" trivy
+      - name: make image
+        run: make image WOLFI_REFRESH="$(date -u +%F)"
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        if: matrix.arch == 'amd64'
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: make e2e
+        if: matrix.arch == 'amd64'
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          f="$(scripts/fetch-release-asset.sh kubernetes-sigs/kind "$KIND_VERSION" kind-linux-amd64)"
+          install -m 0755 "$f" "$bin/kind"
+          make e2e WOLFI_REFRESH="$(date -u +%F)"
+
   # Native runners per architecture; each pushes its images by digest only.
   build:
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: needs.plan.outputs.skip == 'false' && needs.plan.outputs.dry-run == 'false'
     strategy:
       matrix:
         include:
@@ -323,15 +384,20 @@ jobs:
         run: |
           docker pull "${IMAGE}@${DIGEST}"
           docker pull "${TLS_IMAGE}@${TLS_DIGEST}"
+      # Use this workflow's helpers even if the weekly build targets a tag
+      # that predates them. Read the pin from the tag's chart.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: release-scripts
+          sparse-checkout: scripts
       - name: Image tests
         run: |
-          if [ ! -f tests/image/run.sh ]; then
-            echo "skip: tests/image/run.sh does not exist"
-            exit 0
-          fi
-          # The test image (Claude Code and Rex baked in) is built from the
-          # same commit and never pushed.
-          docker buildx build --load --target test -t agent-mooring-test:release .
+          # The test image (Claude Code, OpenCode and Rex baked in) is built
+          # from the same commit with the chart's Claude Code pin, as in CI,
+          # and never pushed.
+          cc_version="$(make -s -f release-scripts/Makefile claude-code-version)"
+          docker buildx build --load --target test --build-arg CLAUDE_CODE_VERSION="$cc_version" -t agent-mooring-test:release .
           tests/image/run.sh "${IMAGE}@${DIGEST}" agent-mooring-test:release
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         if: matrix.arch == 'amd64'
@@ -340,15 +406,9 @@ jobs:
       - name: kind end-to-end test
         if: matrix.arch == 'amd64'
         run: |
-          if [ ! -f tests/e2e/kind.sh ]; then
-            echo "skip: tests/e2e/kind.sh does not exist"
-            exit 0
-          fi
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && export PATH="$bin:$PATH"
-          gh release download "$KIND_VERSION" -R kubernetes-sigs/kind -p kind-linux-amd64 -D "$RUNNER_TEMP" --clobber
-          want="$(gh api "repos/kubernetes-sigs/kind/releases/tags/$KIND_VERSION" --jq '.assets[] | select(.name == "kind-linux-amd64") | .digest')"
-          echo "${want#sha256:}  $RUNNER_TEMP/kind-linux-amd64" | sha256sum -c --strict -
-          install -m 0755 "$RUNNER_TEMP/kind-linux-amd64" "$bin/kind"
+          f="$(release-scripts/scripts/fetch-release-asset.sh kubernetes-sigs/kind "$KIND_VERSION" kind-linux-amd64)"
+          install -m 0755 "$f" "$bin/kind"
           tests/e2e/kind.sh "${IMAGE}@${DIGEST}" "${TLS_IMAGE}@${TLS_DIGEST}"
 
   scan:
@@ -364,7 +424,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.ref }}
+          ref: ${{ github.sha }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -374,12 +434,8 @@ jobs:
       - name: Install trivy
         run: |
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
-          v="${TRIVY_VERSION#v}"
-          asset="trivy_${v}_Linux-64bit.tar.gz"
-          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
-          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
-          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
-          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
+          f="$(scripts/fetch-release-asset.sh aquasecurity/trivy "$TRIVY_VERSION" "trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz")"
+          tar -xz -C "$bin" -f "$f" trivy
       # A fixable CRITICAL blocks the release: a rebuild or a pin bump is due.
       # Each published platform is scanned on its own: without --platform the
       # scan of the index covers only the runner's architecture. The tls-proxy
@@ -393,19 +449,12 @@ jobs:
             trivy image --image-src remote --platform "$platform" --scanners vuln \
               --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${TLS_IMAGE}@${TLS_DIGEST}"
           done
-      # The release scripts of this workflow's commit: a weekly run checks
-      # out an older release, which may lack them.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: release-scripts
-          sparse-checkout: scripts/release
       # The amd64 reports become the images' vuln attestations: the raw
       # Trivy JSON (trivy/<name>.json) wrapped in Cosign's vuln predicate
       # (trivy/<name>.vuln.json), checked before upload.
       - name: Trivy report, fixable HIGH and CRITICAL
         run: |
-          vuln=release-scripts/scripts/release/vuln-report.sh
+          vuln=scripts/release/vuln-report.sh
           mkdir -p trivy
           trivy image --quiet --image-src remote --platform linux/amd64 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --format json --output trivy/agent.json "${IMAGE}@${DIGEST}"
@@ -422,16 +471,11 @@ jobs:
           path: trivy
           retention-days: 30
       - name: License check
-        run: |
-          if [ ! -f scripts/check-licenses.sh ]; then
-            echo "skip: scripts/check-licenses.sh does not exist"
-            exit 0
-          fi
-          scripts/check-licenses.sh "${IMAGE}@${DIGEST}"
+        run: scripts/check-licenses.sh "${IMAGE}@${DIGEST}"
 
   publish:
     needs: [plan, manifest, test, scan]
-    if: needs.plan.outputs.dry-run != 'true'
+    if: needs.plan.outputs.dry-run == 'false'
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -454,7 +498,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: release-scripts
-          sparse-checkout: scripts/release
+          sparse-checkout: scripts
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -471,11 +515,8 @@ jobs:
         run: |
           bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
           v="${GIT_CLIFF_VERSION#v}"
-          asset="git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
-          gh release download "$GIT_CLIFF_VERSION" -R orhun/git-cliff -p "$asset" -D "$RUNNER_TEMP" --clobber
-          want="$(gh api "repos/orhun/git-cliff/releases/tags/$GIT_CLIFF_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
-          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
-          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/$asset" "git-cliff-${v}/git-cliff"
+          f="$(release-scripts/scripts/fetch-release-asset.sh orhun/git-cliff "$GIT_CLIFF_VERSION" "git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz")"
+          tar -xz -C "$bin" --strip-components=1 -f "$f" "git-cliff-${v}/git-cliff"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: trivy
@@ -577,9 +618,12 @@ jobs:
           release-scripts/scripts/release/publish.sh git-tag "$VERSION" "$REF"
           release-scripts/scripts/release/publish.sh gh-release "$VERSION" notes.md
 
+  # Decides on its own whether the run is a dry run, with the same script as
+  # plan, so a plan that failed before its decision opens no issue for a dry
+  # run either.
   notify:
     needs: [plan, build, manifest, test, scan, publish]
-    if: failure() && needs.plan.outputs.dry-run != 'true'
+    if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -592,7 +636,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           NEEDS: ${{ toJSON(needs) }}
+          DRY_RUN_INPUT: ${{ inputs.dry-run }}
         run: |
+          if [ "$(scripts/release/dry-run.sh)" != dry-run=false ]; then
+            echo "skip: a dry run opens no issue"
+            exit 0
+          fi
           failed="$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<<"$NEEDS")"
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           scripts/release/open-issue.sh "$run_url" "$EVENT" "${failed:-unknown}"
