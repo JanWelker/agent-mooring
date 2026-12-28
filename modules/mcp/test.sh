@@ -1,7 +1,7 @@
 #!/bin/bash
 # Image test (uid 1000, no network): a server from the chart is merged, a
-# hand-added one is kept, a dropped one is removed, and invalid input leaves
-# ~/.claude.json unchanged.
+# hand-added one is kept, a dropped one is removed, invalid input leaves
+# ~/.claude.json unchanged, and with the module off the chart's servers go.
 set -euo pipefail
 
 work="$(mktemp -d)"
@@ -26,4 +26,8 @@ if bash "$script"; then
   exit 1
 fi
 cmp "$work/before" "$HOME/.claude.json"
+
+bash /opt/mooring/modules/mcp/claude-code.sh
+jq -e '.mcpServers | keys == ["own"]' "$HOME/.claude.json" >/dev/null
+test ! -e "$HOME/.claude/mooring-mcp-servers.json"
 echo "ok    MCP merge"

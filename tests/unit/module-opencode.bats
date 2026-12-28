@@ -124,6 +124,19 @@ SH
   not_logged_re '^opencode serve'
 }
 
+@test "session: a rejected OpenAPPA policy keeps OpenCode and the runtime from starting" {
+  enable opencode openappa
+  mkdir -p "$MOORING_RUN_DIR"
+  jq -n --arg dir "$MOORING_PLUGINS_DIR/openappa/marketplace/plugins/opencode" \
+    '{plugins:[$dir], mcp:{servers:{appa:{url:"http://127.0.0.1:8789/mcp"}}}}' >"$config"
+  echo "OpenCode policy does not load" >"$MOORING_RUN_DIR/openappa.rejected"
+  run "$mod/session.sh" </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"OpenAPPA rejected the policy: OpenCode policy does not load"* ]]
+  not_logged_re '^appa runtime'
+  not_logged_re '^opencode serve'
+}
+
 @test "session: if the policy runtime exits, the managed OpenCode service stops too" {
   enable opencode openappa
   mkdir -p "$MOORING_RUN_DIR" "$BATS_TEST_TMPDIR/bin"

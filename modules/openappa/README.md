@@ -10,7 +10,7 @@ selected harness. Policies name different tools on each harness. Check
 | --- | --- | --- |
 | build | `install.sh` | Installs `appa` (checked against the release's `SHA256SUMS`) to `/usr/local/bin/appa`, runs `appa plugin install claude-code` for the same release in a scratch `HOME`, and exports it with `appa bundle` to `/opt/mooring/plugins/openappa/bundle.tar.gz` (plus `bundle.sha256` and `release`) |
 | 2, configure | `configure.sh` | When the release in `~/.config/appa/.appa/appa.toml/active.json` differs from the image's, or `clappa` is missing: `appa plugin install claude-code --from <bundle> --sha256 <hash>`, offline. Then installs `modules.openappa.policy` if `appa describe` reports it loadable (the old policy is kept as `appa.toml.bak`), and adds `/appa-guide/` to the skills clone's `.git/info/exclude` when `skills` is on |
-| session | `claude-code`'s `session.sh` | Starts `~/.local/bin/clappa` instead of `claude` |
+| session | `claude-code`'s `session.sh` | Starts `~/.local/bin/clappa` instead of `claude`, unless the policy was rejected (see [A rejected policy](#a-rejected-policy)) |
 
 OpenAPPA has no Claude Code plugin directory, so it is not linked into
 `/run/mooring/plugins`. The install runs `claude mcp add-json` and needs the
@@ -21,8 +21,8 @@ fetched Claude Code binary.
 The image extracts the [AppenCode adapter](https://github.com/archestra-ai/OpenAPPA/tree/v0.52.0/integrations/opencode)
 and its batteries from the verified bundle. At startup, Mooring checks the
 policy with `appa describe --adapter opencode --check`. It uses the adapter's
-default on first launch when no policy is supplied. A rejected policy leaves
-the previous file intact and stops the managed session from starting.
+default on first launch when no policy is supplied. A rejected policy is
+handled as described in [A rejected policy](#a-rejected-policy).
 
 The adapter and the `appa` MCP server are registered in the temporary service
 config. The policy runtime listens on `127.0.0.1:8789`. Keep this listener
@@ -59,6 +59,17 @@ for OpenCode.
 | --- | --- |
 | `modules.openappa.enabled` | Turns the module on; needs `claude-code` or `opencode` |
 | `modules.openappa.policy` | Root policy (TOML) for the chosen adapter. Empty keeps its existing policy |
+
+## A rejected policy
+
+If `modules.openappa.policy` fails validation, the last valid policy and
+its `.bak` stay on the volume. Both harnesses keep SSH available and
+leave the managed session stopped. Run `mooring-status` to see why.
+
+Fix the value and restart the pod. Each start writes a fresh
+`/tmp/mooring/openappa.rejected` marker and clears it when configuration
+succeeds. A timeout leaves the marker in place. When OpenCode has no
+chart policy, it checks the policy already on the volume.
 
 ## Egress
 

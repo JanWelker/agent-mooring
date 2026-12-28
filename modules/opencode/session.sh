@@ -79,6 +79,10 @@ start_appa() {
   local market="$plugin_dir/marketplace"
   local deployment="$HOME/.config/appa/opencode"
   local origin
+  # configure.sh of this boot rejected the policy; the last valid one stays.
+  if [ -e "$MOORING_RUN_DIR/openappa.rejected" ]; then
+    fail "OpenAPPA rejected the policy: $(cat "$MOORING_RUN_DIR/openappa.rejected" 2>/dev/null); fix modules.openappa.policy and restart the pod"
+  fi
   if ! jq -e --arg plugin "$market/plugins/opencode" \
     '(.plugins | index($plugin) != null) and .mcp.servers.appa.url == "http://127.0.0.1:8789/mcp"' \
     "$MOORING_RUN_DIR/opencode.json" >/dev/null; then

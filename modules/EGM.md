@@ -111,6 +111,20 @@ scripts never write a token to the PVC or the env file.
 - Only enabled plugins with a `.claude-plugin/plugin.json` are linked into
   `/run/mooring/plugins/`. OpenCode starts from a new `/tmp/mooring/opencode.json`
   each boot. MCP and OpenAPPA add their registrations there in phase 2.
+- `openappa/configure.sh` never installs a policy that does not load. It
+  removes `$MOORING_RUN_DIR/openappa.rejected` first on every run and writes
+  it before each check, removing it only when the policy loads. While the
+  file exists, the harness's `session.sh` (`claude-code`, `opencode`) does
+  not start the managed session. sshd is unaffected.
+- The chart's MCP servers for Claude Code live in `~/.claude.json` and are
+  reconciled by `mcp/claude-code.sh` with the record
+  `~/.claude/mooring-mcp-servers.json` (`{managed: [names], shadowed: {name:
+  definition}}`; a plain list of names from older images is read as
+  `managed`). The chart's definition wins a name. A definition that held it
+  before is kept in `shadowed` and restored when the chart drops the name.
+  With `mcp` off, `claude-code/configure.sh` runs it without servers to
+  release them and delete the record. Names outside the record are never
+  changed.
 - Every `*.sh` in a module directory is executable and starts with
   `#!/bin/bash`; every module has `test.sh` and `README.md`
   [scripts/check-modules.sh].

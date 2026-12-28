@@ -3,6 +3,7 @@
 # $HOME and every MOORING_REPOS directory trusted in ~/.claude.json, writes
 # ~/.claude/CLAUDE.md from the chart, and links each enabled Claude Code
 # plugin into $MOORING_PLUGIN_LINK_DIR, which CLAUDE_CODE_PLUGIN_DIRS names.
+# With the mcp module off, it removes the MCP servers that module registered.
 set -euo pipefail
 
 : "${HOME:=/home/agent}"
@@ -65,3 +66,10 @@ for m in $(enabled_modules); do
 done
 env_set CLAUDE_CODE_PLUGIN_DIRS "$MOORING_PLUGIN_LINK_DIR"
 log "plugins: ${plugins[*]:-none}"
+
+# MCP servers, last, so a failure leaves the rest done. With the mcp module
+# off, the servers it registered on an earlier start are removed and the
+# definitions it set aside come back. While it is on, it does this itself.
+if ! module_enabled mcp && [ -e "$HOME/.claude/mooring-mcp-servers.json" ]; then
+  "$MOORING_MODULES_DIR/mcp/claude-code.sh"
+fi
