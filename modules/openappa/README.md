@@ -53,6 +53,47 @@ will refuse sandboxed commands. There is no unsandboxed fallback. The
 Claude-specific `clappa` launcher and `/appa-guide` skill are not installed
 for OpenCode.
 
+## Sandbox advisories
+
+`sandbox/package-lock.json` pins the sandbox runtime and its dependencies for
+the image. The `Sandbox audit` workflow, or `make sandbox-audit` locally,
+runs `npm audit` on that lockfile and fails on every advisory that
+`sandbox/audit-exceptions.json` does not except. It runs when the sandbox
+changes and every Monday, because advisories appear after a commit. A failure
+reads `FAIL: <GHSA> <package>@<version>`. Fix it in this order:
+
+1. Update within the ranges the runtime allows, in a copy first:
+   `npm update <package> --package-lock-only` in `modules/openappa/sandbox`,
+   then `make sandbox-audit`. Renovate normally proposes this.
+2. If no compatible release is fixed, add an exception to
+   `audit-exceptions.json`: the advisory id, package, exact locked version,
+   a reason that names the affected input paths, and an `expires` date no more
+   than a quarter away.
+3. An exception fails the check once its date passes, its version changes or
+   the advisory no longer applies. Delete the entry then; do not extend the
+   date without a new assessment. Retiring one needs no other change.
+
+`GHSA-mrhx-c7xc-m3w5` (zod, high) is excepted until 2027-03-31:
+
+- **Affected code.** The advisory is for Zod 4's array parser
+  (`handleArrayResult` in `zod/v4/core`), which collects an issue for every
+  failing element. The runtime imports only `zod/v3`, which has a different
+  array implementation, so that code never loads. The advisory database lists
+  every version before 4.6.6, so the lockfile's 3.25.76 is flagged although
+  Zod 3 has no patched release.
+- **Input paths.** The runtime validates two inputs with Zod arrays: its
+  settings file (`loadConfig`, written by Mooring and the adapter) and the
+  messages of the external request decider on a local socket. Both are local
+  inputs from Mooring or the adapter, not a network service's request body.
+- **Update.** `@anthropic-ai/sandbox-runtime` 0.0.84, the latest, still
+  requires `zod ^3.25`, so no compatible update exists. Forcing Zod 4.6.7 with
+  an npm `override` installs, passes `npm audit` and loads, and the runtime
+  names `zod/v3` under Zod 4 as supported. It is a major version nobody has
+  tested with the sandbox, so it is not applied. To adopt it, test shell
+  commands through the AppenCode adapter in the `test` image first.
+- **Retire** when a runtime release depends on `zod >=4.6.6`: Renovate bumps
+  `package.json`, then delete the entry.
+
 ## Values
 
 | Key | Meaning |

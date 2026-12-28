@@ -13,6 +13,7 @@ Each is bash with `set -euo pipefail` and documents its usage in its header.
 | --- | --- | --- |
 | `check-modules.sh [--docs]` | `make modules` | Checks every `modules/<name>/` against contracts C2 and C4; `--docs` rewrites the tables in `tools/README.md` and `docs/modules.md` [check-modules.sh] |
 | `check-licenses.sh <image>` | `make image` | Fails on an SBOM license outside `licenses-allowed.txt` and on `/opt/mooring/baked` in the image [check-licenses.sh] |
+| `check-sandbox-audit.sh [--report <json>] [<dir>]` | `make sandbox-audit`, `Sandbox audit` workflow | Fails on an `npm audit` advisory of `modules/openappa/sandbox/package-lock.json` that has no unexpired exception in `audit-exceptions.json`, on an expired exception and on one that matches nothing [check-sandbox-audit.sh] |
 | `licenses-allowed.txt` | `check-licenses.sh` | SPDX identifiers or exact `package version license` entries, one per line |
 | `release/next-version.sh push\|schedule` | release workflow | Version to release or `skip`; the last release is the highest tag whose image `cosign verify` accepts [release/next-version.sh] |
 | `release/cve-improved.sh <image> <last>` | release workflow, weekly | Whether a rebuild has fewer fixable HIGH and CRITICAL findings [release/cve-improved.sh] |
@@ -37,6 +38,7 @@ Exit status: 0 on success, 1 on a finding or failure, 2 on a usage error.
 - `check-modules.sh` rejects `curl`, `wget`, `git clone`, `gh repo clone`,
   `npm` and `apk` outside comments in any `configure.sh`, because phase 2 is
   offline [check-modules.sh:check_files].
+- `check-sandbox-audit.sh` matches an exception by advisory id, package and exact locked version; a version bump, an expiry date in the past or a fixed advisory makes the entry fail, so exceptions cannot linger [check-sandbox-audit.sh].
 - `check-licenses.sh` counts packages without a license (`NOASSERTION`) but
   does not fail on them; `X WITH exception` counts as `X`
   [check-licenses.sh:satisfied].

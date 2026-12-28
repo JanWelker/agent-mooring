@@ -1,0 +1,38 @@
+---
+# Checks the OpenAPPA sandbox lockfile (modules/openappa/sandbox) against the
+# npm advisory database. It is a separate workflow, not a job of ci.yml: the
+# result depends on advisories published after the commit, so it also runs
+# weekly, and it is not a required check. `make sandbox-audit` runs the same
+# script. See "Sandbox advisories" in modules/openappa/README.md.
+name: Sandbox audit
+
+"on":
+  pull_request:
+    paths:
+      - modules/openappa/sandbox/**
+      - scripts/check-sandbox-audit.sh
+      - .github/workflows/sandbox-audit.yml
+  push:
+    branches: [main]
+    paths:
+      - modules/openappa/sandbox/**
+      - scripts/check-sandbox-audit.sh
+      - .github/workflows/sandbox-audit.yml
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A registry outage fails the run with "did not return a report"; rerun it.
+      - run: make sandbox-audit

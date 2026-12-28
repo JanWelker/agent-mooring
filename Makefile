@@ -28,7 +28,7 @@ GOVULNCHECK_VERSION ?= latest
 MERMAID_CLI_VERSION ?= latest
 CRDS_SCHEMA := https://raw.githubusercontent.com/datreeio/CRDs-catalog/$(CRDS_CATALOG_REF)/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 
-.PHONY: all lint unit modules chart go image e2e docs release-dry-run
+.PHONY: all lint unit modules chart go image e2e docs release-dry-run sandbox-audit
 
 all: lint unit modules chart go
 
@@ -78,6 +78,11 @@ lint:
 	  mkdir -p "$$out"
 	  "$$tmp/node_modules/.bin/mmdc" --quiet -p "$$tmp/puppeteer.json" -i "$$f" -o "$$out/out.md"
 	done
+
+# Needs the npm registry; not part of `all`. The sandbox-audit workflow runs it
+# on pull requests that touch the sandbox and weekly.
+sandbox-audit:
+	scripts/check-sandbox-audit.sh
 
 unit:
 	@if [ ! -d tests/unit ]; then
