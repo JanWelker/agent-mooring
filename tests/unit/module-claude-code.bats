@@ -11,12 +11,15 @@
 #   CLAUDE.md from $MOORING_ETC_DIR/claude-code  installed; unchanged file not rewritten; no source: an existing file stays
 #   plugins                                      links for enabled modules of kind plugin for claude-code that have .claude-plugin/plugin.json;
 #                                                stale links removed; CLAUDE_CODE_PLUGIN_DIRS in the env file
+#   mcp off, record of an earlier start          the chart's MCP servers removed, own definitions back, record removed;
+#                                                mcp on or no record: ~/.claude.json's servers untouched
 # session.sh:
 #   first start                                  claude --remote-control mooring-<session> --name mooring-<session> --continue
 #   --continue fails (no conversation yet)       the same command without --continue
 #   mcp secretEnv files                          exported to claude only, not written to the env file
 #   hold file ~/.mooring-hold                    claude not started, message
 #   openappa enabled                             ~/.local/bin/clappa runs instead of claude; missing clappa: message, claude not started
+#   openappa rejected the policy (marker)        message with the reason, neither clappa nor claude started
 # statusline.sh:
 #   all data                                     `Model: Opus 5.5 | Context: 36% | Session: 17% (resets 00:00) | Week: 9% (resets Thu 00:00) | Cost: $3.22`
 #   missing parts                                left out; model `?`; cost always shown with two decimals
@@ -111,6 +114,44 @@ setup() {
   [ -z "$(ls -A "$MOORING_PLUGIN_LINK_DIR")" ]
 }
 
+@test "configure: with mcp off the MCP servers it registered are released" {
+  echo '{"mcpServers": {"docs": {"url": "old"}, "mine": {"command": "x"}}}' >"$HOME/.claude.json"
+  mkdir -p "$MOORING_ETC_DIR/mcp"
+  echo '{"mcpServers": {"docs": {"url": "new"}, "git": {"command": "g"}}}' >"$MOORING_ETC_DIR/mcp/servers.json"
+  enable claude-code mcp
+  run "$REPO_ROOT/modules/mcp/configure.sh"
+  [ "$status" -eq 0 ]
+  run "$mod/configure.sh"
+  [ "$(jqf "$HOME/.claude.json" '.mcpServers | keys | join(",")')" = docs,git,mine ]
+  enable claude-code
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .mcpServers "$HOME/.claude.json")" = '{"mine":{"command":"x"},"docs":{"url":"old"}}' ]
+  [ ! -e "$HOME/.claude/mooring-mcp-servers.json" ]
+  cp "$HOME/.claude.json" "$BATS_TEST_TMPDIR/before"
+  run "$mod/configure.sh"
+  cmp "$HOME/.claude.json" "$BATS_TEST_TMPDIR/before"
+}
+
+@test "configure: switching to OpenCode and back with mcp off releases the servers" {
+  mkdir -p "$MOORING_ETC_DIR/mcp" "$MOORING_RUN_DIR"
+  echo '{"mcpServers": {"docs": {"url": "new"}}}' >"$MOORING_ETC_DIR/mcp/servers.json"
+  echo '{"mcpServers": {"mine": {"command": "x"}}}' >"$HOME/.claude.json"
+  enable claude-code mcp
+  "$REPO_ROOT/modules/mcp/configure.sh"
+  # OpenCode on the same volume: ~/.claude.json and the record stay.
+  enable opencode mcp
+  "$REPO_ROOT/modules/opencode/configure.sh"
+  "$REPO_ROOT/modules/mcp/configure.sh"
+  jq -e '.mcp.servers.docs.url == "new"' "$MOORING_RUN_DIR/opencode.json"
+  [ "$(jqf "$HOME/.claude.json" '.mcpServers | keys | join(",")')" = docs,mine ]
+  # Back to Claude Code without the mcp module.
+  enable claude-code
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .mcpServers "$HOME/.claude.json")" = '{"mine":{"command":"x"}}' ]
+}
+
 @test "session: starts Claude Code with Remote Control and --continue" {
   export STUB_CLAUDE_TOUCH="$HOME/.mooring-hold"
   MOORING_SESSION=demo run "$mod/session.sh" </dev/null
@@ -165,6 +206,21 @@ setup() {
   chmod +x "$BATS_TEST_TMPDIR/fakebin/sleep"
   MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/fakebin:$MOORING_SYSTEM_PATH" run "$mod/session.sh" </dev/null
   [[ "$output" == *"OpenAPPA is on but $HOME/.local/bin/clappa is missing"* ]]
+  [ "$(call_count claude)" -eq 0 ]
+}
+
+@test "session: a rejected OpenAPPA policy keeps Claude from starting" {
+  enable claude-code openappa
+  mkdir -p "$HOME/.local/bin" "$MOORING_RUN_DIR" "$BATS_TEST_TMPDIR/fakebin"
+  printf '#!/usr/bin/env bash\necho "clappa $*" >>"%s"\n' "$STUB_LOG" >"$HOME/.local/bin/clappa"
+  chmod +x "$HOME/.local/bin/clappa"
+  echo "modules.openappa.policy does not load" >"$MOORING_RUN_DIR/openappa.rejected"
+  printf '#!/bin/sh\ntouch "$HOME/.mooring-hold"\n' >"$BATS_TEST_TMPDIR/fakebin/sleep"
+  chmod +x "$BATS_TEST_TMPDIR/fakebin/sleep"
+  MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/fakebin:$MOORING_SYSTEM_PATH" run "$mod/session.sh" </dev/null
+  [[ "$output" == *"OpenAPPA rejected the policy: modules.openappa.policy does not load"* ]]
+  [[ "$output" == *"Fix modules.openappa.policy and restart the pod"* ]]
+  not_logged_re '^clappa '
   [ "$(call_count claude)" -eq 0 ]
 }
 

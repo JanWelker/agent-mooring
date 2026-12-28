@@ -9,7 +9,10 @@
 #   claude missing                               not tested (the stubs directory always provides claude)
 #   appa install fails                           exit 1, error message of appa's JSON in the output
 #   chart policy loadable                        copied to ~/.config/appa/appa.toml, old one kept as .bak
-#   chart policy not loadable                    exit 1, policy unchanged, candidate removed
+#   chart policy not loadable                    exit 1, policy unchanged, candidate removed, $MOORING_RUN_DIR/openappa.rejected with the reason
+#   rejected, then fixed (recovery)              the marker of the earlier start is removed, the fixed policy installed
+#   check killed by the timeout                  the marker says the check did not finish
+#   OpenCode: same marker on a rejected policy, removed on the next good start
 #   chart policy equal to the installed one      appa describe not called
 #   no policy in the chart, no ~/.config/appa    skipped
 #   skills enabled with a clone                  /appa-guide/ appended once to .git/info/exclude
@@ -73,6 +76,16 @@ opencode_setup() {
   [ "$(cat "$policy")" = original ]
   [ ! -e "$policy.chart" ]
   jq -e '.plugins == ["/other"]' "$config"
+  grep -q "does not load; the last valid policy stays" "$MOORING_RUN_DIR/openappa.rejected"
+  # Recovery: a fixed value on the next start.
+  unset STUB_APPA_EXIT_describe
+  echo fixed >"$MOORING_ETC_DIR/openappa/policy.toml"
+  echo '{"plugins":["/other"],"mcp":{"servers":{}}}' >"$config"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$policy")" = fixed ]
+  [ "$(cat "$policy.bak")" = original ]
+  [ ! -e "$MOORING_RUN_DIR/openappa.rejected" ]
 }
 
 @test "OpenCode: the appa server name cannot be taken by another MCP server" {
@@ -150,9 +163,46 @@ policy_setup() {
   export STUB_APPA_OUT_describe='Config: /x (invalid)'
   run "$mod/configure.sh"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"does not load; the current policy stays"* ]]
+  [[ "$output" == *"does not load; the last valid policy stays"* ]]
   [ "$(cat "$HOME/.config/appa/appa.toml")" = 'old = true' ]
   [ ! -e "$HOME/.config/appa/.appa.toml.chart" ]
+  grep -q "modules.openappa.policy does not load" "$MOORING_RUN_DIR/openappa.rejected"
+}
+
+@test "configure: a fixed chart policy clears the rejection of an earlier start" {
+  policy_setup
+  mkdir -p "$MOORING_RUN_DIR"
+  echo "stale" >"$MOORING_RUN_DIR/openappa.rejected"
+  export STUB_APPA_OUT_describe='Config: /x/.appa.toml.chart (loadable)'
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/.config/appa/appa.toml")" = 'chart = true' ]
+  [ ! -e "$MOORING_RUN_DIR/openappa.rejected" ]
+}
+
+@test "configure: an unchanged policy clears the rejection of an earlier start" {
+  policy_setup
+  cp "$MOORING_ETC_DIR/openappa/policy.toml" "$HOME/.config/appa/appa.toml"
+  mkdir -p "$MOORING_RUN_DIR"
+  echo "stale" >"$MOORING_RUN_DIR/openappa.rejected"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MOORING_RUN_DIR/openappa.rejected" ]
+}
+
+@test "configure: a check killed by the timeout counts as rejected" {
+  policy_setup
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  # The configure step's timeout, as seen by configure.sh: TERM during describe.
+  cat >"$BATS_TEST_TMPDIR/bin/appa" <<'SH'
+#!/bin/bash
+[ "$1" != describe ] || kill -TERM "$PPID"
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/appa"
+  MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/bin:$MOORING_SYSTEM_PATH" run "$mod/configure.sh"
+  [ "$status" -ne 0 ]
+  [ "$(cat "$HOME/.config/appa/appa.toml")" = 'old = true' ]
+  grep -q "did not finish" "$MOORING_RUN_DIR/openappa.rejected"
 }
 
 @test "configure: an unchanged policy is not checked again" {

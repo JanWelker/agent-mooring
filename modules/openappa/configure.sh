@@ -6,6 +6,13 @@
 # skill, the runtime and `clappa` under ~/.local), then installs the chart's
 # policy when it loads, and keeps the skill out of the skills clone's git
 # status.
+#
+# A policy that does not load is never installed: the last valid policy
+# stays on disk, $MOORING_RUN_DIR/openappa.rejected holds the reason, and
+# the harness's session.sh does not start the managed session while it
+# exists. The file is removed first on every run and written before the
+# check, so a check that is killed by the timeout counts as rejected and a
+# file from an earlier container start is never trusted.
 set -euo pipefail
 
 : "${HOME:=/home/agent}"
@@ -18,6 +25,23 @@ user_bin_path
 
 dir="$MOORING_PLUGINS_DIR/openappa"
 src="$MOORING_ETC_DIR/openappa/policy.toml"
+rejected="$MOORING_RUN_DIR/openappa.rejected"
+rm -f "$rejected"
+
+# checking <policy>: marks the check as unfinished until accepted or rejected.
+checking() {
+  mkdir -p "$MOORING_RUN_DIR"
+  printf 'the check of %s did not finish\n' "$1" >"$rejected"
+  chmod 0644 "$rejected"
+}
+accepted() {
+  rm -f "$rejected"
+}
+# reject <message>: records the reason for session.sh, then fails.
+reject() {
+  printf '%s\n' "$1" >"$rejected"
+  fail "$1"
+}
 
 if module_enabled opencode; then
   # AppenCode uses a separate policy, database and MCP endpoint. Keep the
@@ -33,9 +57,11 @@ if module_enabled opencode; then
   candidate="$policy.chart"
   trap 'rm -f "$candidate"' EXIT
   cp "$src" "$candidate"
+  checking "$src"
   appa describe --adapter opencode --config "$candidate" \
     --batteries-dir "$dir/marketplace/batteries" --check >/dev/null ||
-    fail "OpenCode policy does not load; the current policy stays"
+    reject "OpenCode policy does not load; the last valid policy stays and OpenCode does not start"
+  accepted
   if ! cmp -s "$candidate" "$policy"; then
     [ ! -f "$policy" ] || cp -p "$policy" "$policy.bak"
     mv "$candidate" "$policy"
@@ -79,14 +105,16 @@ policy="$HOME/.config/appa/appa.toml"
 if [ -s "$src" ] && [ -d "${policy%/*}" ] && ! cmp -s "$src" "$policy"; then
   candidate="${policy%/*}/.appa.toml.chart"
   cp "$src" "$candidate"
+  checking "$src"
   described="$(appa describe --config "$candidate" 2>/dev/null || true)"
   if grep -q '^Config: .* (loadable)$' <<<"$described"; then
     [ ! -f "$policy" ] || cp -p "$policy" "$policy.bak"
     mv "$candidate" "$policy"
+    accepted
     log "policy installed from modules.openappa.policy"
   else
     rm -f "$candidate"
-    fail "modules.openappa.policy does not load; the current policy stays"
+    reject "modules.openappa.policy does not load; the last valid policy stays and Claude Code does not start"
   fi
 fi
 

@@ -1,15 +1,18 @@
 #!/usr/bin/env bats
-# modules/mcp/configure.sh: merges $MOORING_ETC_DIR/mcp/servers.json into
-# ~/.claude.json and keeps the names it set in ~/.claude/mooring-mcp-servers.json.
+# modules/mcp/configure.sh and claude-code.sh: merges
+# $MOORING_ETC_DIR/mcp/servers.json into ~/.claude.json and records what it
+# manages in ~/.claude/mooring-mcp-servers.json ({managed, shadowed}).
 #
 #   no servers.json                              exit 0, "nothing to merge", ~/.claude.json not created
-#   servers into an empty or missing ~/.claude.json   mcpServers = the chart's; managed list = their names
+#   servers into an empty or missing ~/.claude.json   mcpServers = the chart's; managed = their names
 #   servers added by hand                        stay
 #   a server dropped from the chart              removed on the next run; hand-made ones stay
-#   a changed definition                         the chart's wins
+#   a hand-made definition under a chart name    the chart's is used, the own one is kept aside and comes back when the chart drops it
+#   a record from an older image (list of names) read as managed names
 #   other keys of ~/.claude.json                 kept
-#   servers.json is not JSON                     exit 1, ~/.claude.json and the managed list unchanged
+#   servers.json is not JSON                     exit 1, ~/.claude.json and the record unchanged
 #   empty mcpServers                             exit 0, "none"
+#   claude-code.sh without arguments (mcp off)   the chart's servers removed, own definitions back, record removed
 
 load helpers
 
@@ -82,18 +85,58 @@ JSON
   [ "$status" -eq 0 ]
   [ "$(jqf "$HOME/.claude.json" '.mcpServers.docs.url')" = https://docs.example ]
   [ "$(jqf "$HOME/.claude.json" '.mcpServers.git.command')" = git-mcp ]
-  [ "$(jq -c . "$managed")" = '["docs","git"]' ]
+  [ "$(jq -c . "$managed")" = '{"managed":["docs","git"],"shadowed":{}}' ]
   [[ "$output" == *"MCP servers: docs, git"* ]]
 }
 
-@test "hand-made servers and other keys stay, a changed definition is replaced" {
+@test "hand-made servers and other keys stay, a hand-made one under a chart name is kept aside" {
   echo '{"theme": "dark", "mcpServers": {"mine": {"command": "x"}, "docs": {"url": "old"}}}' >"$HOME/.claude.json"
   echo '{"mcpServers": {"docs": {"url": "new"}}}' >"$servers"
   run "$mod/configure.sh"
   [ "$status" -eq 0 ]
+  [[ "$output" == *"MCP server docs: the chart's definition is used"* ]]
   [ "$(jqf "$HOME/.claude.json" .theme)" = dark ]
   [ "$(jqf "$HOME/.claude.json" '.mcpServers.mine.command')" = x ]
   [ "$(jqf "$HOME/.claude.json" '.mcpServers.docs.url')" = new ]
+  [ "$(jq -c .shadowed "$managed")" = '{"docs":{"url":"old"}}' ]
+  [ "$(stat -c %a "$managed")" = 600 ]
+  # A later start keeps the own definition aside, not the chart's.
+  echo '{"mcpServers": {"docs": {"url": "newer"}}}' >"$servers"
+  run "$mod/configure.sh"
+  [ "$(jqf "$HOME/.claude.json" '.mcpServers.docs.url')" = newer ]
+  [ "$(jq -c .shadowed "$managed")" = '{"docs":{"url":"old"}}' ]
+  # Dropped from the chart: the own definition is back.
+  echo '{"mcpServers": {}}' >"$servers"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .mcpServers "$HOME/.claude.json")" = '{"mine":{"command":"x"},"docs":{"url":"old"}}' ]
+  [ "$(jq -c . "$managed")" = '{"managed":[],"shadowed":{}}' ]
+}
+
+@test "a record from an older image is read as the managed names" {
+  mkdir -p "$HOME/.claude"
+  echo '["docs"]' >"$managed"
+  echo '{"mcpServers": {"docs": {"url": "chart"}, "mine": {"command": "x"}}}' >"$HOME/.claude.json"
+  echo '{"mcpServers": {"git": {"command": "g"}}}' >"$servers"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(jqf "$HOME/.claude.json" '.mcpServers | keys | join(",")')" = git,mine ]
+  [ "$(jq -c . "$managed")" = '{"managed":["git"],"shadowed":{}}' ]
+}
+
+@test "with the module off, the chart's servers are released and own definitions come back" {
+  echo '{"mcpServers": {"docs": {"url": "old"}, "mine": {"command": "x"}}}' >"$HOME/.claude.json"
+  echo '{"mcpServers": {"docs": {"url": "new"}, "git": {"command": "g"}}}' >"$servers"
+  run "$mod/configure.sh"
+  run "$mod/claude-code.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"released"* ]]
+  [ "$(jq -c .mcpServers "$HOME/.claude.json")" = '{"mine":{"command":"x"},"docs":{"url":"old"}}' ]
+  [ ! -e "$managed" ]
+  # Turned on again: the same reconciliation as on the first start.
+  run "$mod/configure.sh"
+  [ "$(jqf "$HOME/.claude.json" '.mcpServers.docs.url')" = new ]
+  [ "$(jq -c .shadowed "$managed")" = '{"docs":{"url":"old"}}' ]
 }
 
 @test "a server dropped from the chart is removed, hand-made ones stay" {
@@ -105,7 +148,7 @@ JSON
   run "$mod/configure.sh"
   [ "$status" -eq 0 ]
   [ "$(jqf "$HOME/.claude.json" '.mcpServers | keys | join(",")')" = docs,mine ]
-  [ "$(jq -c . "$managed")" = '["docs"]' ]
+  [ "$(jq -c .managed "$managed")" = '["docs"]' ]
 }
 
 @test "an empty server list removes the chart's servers" {
@@ -130,4 +173,6 @@ JSON
   cmp "$HOME/.claude.json" "$BATS_TEST_TMPDIR/state"
   cmp "$managed" "$BATS_TEST_TMPDIR/managed"
   [ ! -e "$HOME/.claude.json.tmp" ]
+  [ ! -e "$managed.tmp" ]
+  [ -z "$(find "$HOME/.claude" -name '.mooring-mcp.*')" ]
 }
