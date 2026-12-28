@@ -29,9 +29,24 @@ New OpenCode and SSH-only sessions use `~/.agents/skills`. Claude Code
 uses `~/.claude/skills` for native discovery. With an existing home volume,
 OpenCode and SSH-only sessions reuse a checkout in `~/.claude/skills` if
 there is no checkout in `~/.agents/skills`. OpenCode reads both locations.
-No migration is needed. An explicit path always wins; set it to keep using
+An existing checkout is always reused instead of cloning a second one: if
+Claude Code is enabled and only `~/.agents/skills` holds a checkout, that
+checkout stays the managed one and its skills are linked into
+`~/.claude/skills` (only missing names; your own and the Rex and OpenAPPA
+skills are never replaced). No migration is needed. An explicit path always wins; set it to keep using
 a particular checkout when switching clients. OpenCode registers a custom
 checkout as a skill source and reloads skills after the session update.
+
+## Checkout identity
+
+Before each refresh (the background step and the session start) the module
+checks that `origin` is `modules.skills.repo` and that the checkout is on
+`modules.skills.ref`. A checkout of another repository is not fetched,
+pulled, switched or moved: the step fails and `mooring-status` and the
+session start say so. To keep it, set `modules.skills.repo` to its
+repository; to replace it, `mv` it aside and the next start clones the
+configured one. A clean checkout on another branch is switched to the ref;
+one with local changes stays where it is.
 
 ## Egress
 

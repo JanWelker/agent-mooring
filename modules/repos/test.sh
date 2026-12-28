@@ -12,14 +12,17 @@ export PATH="$work/bin:$PATH"
 export MOORING_SYSTEM_PATH="$PATH"
 mkdir -p "$HOME" "$MOORING_TOKEN_DIR/github" "$work/bin" "$work/origins"
 echo token >"$MOORING_TOKEN_DIR/github/token"
+# Keep GitHub origins on disk, with all transport confined to the fixture.
+export GIT_CONFIG_GLOBAL="$work/gitconfig" GIT_ALLOW_PROTOCOL=file
+git config --global url."$work/origins/".insteadOf https://github.com/octo/
 for r in one two; do
   git init -q "$work/origins/$r"
   git -C "$work/origins/$r" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init
 done
-cat >"$work/bin/gh" <<SH
+cat >"$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 # gh repo clone <owner/name> <dir>
-exec git clone -q "$work/origins/\${3##*/}" "\$4"
+exec git clone -q "https://github.com/$3" "$4"
 SH
 chmod +x "$work/bin/gh"
 bg=/opt/mooring/modules/repos/background.sh
