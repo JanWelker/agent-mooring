@@ -24,7 +24,7 @@ the volume and how to remove that state.
 | `opencode` | harness | - | build, fetch, configure, session | OpenCode server in session main for remote OpenCode clients, fetched at start-up and checked against the release's checksums |
 | `repos` | integration | `github` | background | Work repositories cloned once into the PVC; never pulled or reset |
 | `rex` | runtime | - | build, fetch, configure | Rex session multiplexer; runs the harness session when enabled, with tmux as fallback |
-| `skills` | integration | `github` | background, session-start | A shared skills repository cloned into ~/.claude/skills and kept current by fast-forward |
+| `skills` | integration | `github` | background, session-start | A shared Agent Skills checkout kept current by fast-forward |
 <!-- modules:end -->
 
 | Module | README |

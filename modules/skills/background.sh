@@ -1,6 +1,6 @@
 #!/bin/bash
 # Phase 3. Clones MOORING_SKILLS_REPO at MOORING_SKILLS_REF into
-# MOORING_SKILLS_PATH (default ~/.claude/skills), or, when the clone exists,
+# the directory selected by skills_dir, or, when the clone exists,
 # follows a changed ref (only on a clean checkout) and fast-forwards. It
 # never resets or merges. A first clone goes aside first, so a failed one
 # does not displace what is there; an existing directory that is not a clone
@@ -13,7 +13,7 @@ set -euo pipefail
 
 repo="${MOORING_SKILLS_REPO:-}"
 ref="${MOORING_SKILLS_REF:-main}"
-dir="$(expand_home "${MOORING_SKILLS_PATH:-~/.claude/skills}")"
+dir="$(skills_dir)"
 if [ -z "$repo" ]; then
   log "MOORING_SKILLS_REPO is empty; nothing to clone"
   exit 0

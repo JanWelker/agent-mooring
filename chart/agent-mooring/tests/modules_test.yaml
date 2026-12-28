@@ -114,11 +114,18 @@ tests:
         template: statefulset.yaml
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SKILLS_REF, value: dev}}
         template: statefulset.yaml
-      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SKILLS_PATH, value: "~/.claude/skills"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SKILLS_PATH, value: ""}}
         template: statefulset.yaml
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_MODULES, value: github skills}}
         template: statefulset.yaml
       - equal: {path: "spec.template.spec.initContainers[0].name", value: background}
+        template: statefulset.yaml
+  - it: skills passes an explicit path through unchanged
+    set:
+      modules.github.enabled: true
+      modules.skills: {enabled: true, repo: example/skills, path: "~/custom/skills"}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_SKILLS_PATH, value: "~/custom/skills"}}
         template: statefulset.yaml
   - it: skills requires github
     set:

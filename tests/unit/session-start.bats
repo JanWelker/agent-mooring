@@ -73,11 +73,11 @@ setup() {
 @test "skills: a clone is reported with its commit and updated quietly" {
   enable skills
   export MOORING_SKILLS_REPO=acme/skills STUB_GIT_OUT_rev_parse=abc1234
-  mkdir -p "$HOME/.claude/skills/.git"
+  mkdir -p "$HOME/.agents/skills/.git"
   run "$hook"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Skills: acme/skills at abc1234 in $HOME/.claude/skills"* ]]
-  logged "git -C $HOME/.claude/skills pull --ff-only -q"
+  [[ "$output" == *"Skills: acme/skills at abc1234 in $HOME/.agents/skills"* ]]
+  logged "git -C $HOME/.agents/skills pull --ff-only -q"
 }
 
 @test "skills: a missing clone is reported" {

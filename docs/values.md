@@ -61,7 +61,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.repos.list | list | `[]` | Repositories as `{repo, path}`: `repo` is `owner/name`, `path` defaults to `~/<name>`. |
 | modules.rex.enabled | bool | `false` | Runtime: run the harness session in a Rex server (superlogical.com) instead of tmux, downloaded and verified by the `fetch` init container. |
 | modules.skills.enabled | bool | `false` | Integration: a shared skills repository, cloned and fast-forwarded. Requires `github`. |
-| modules.skills.path | string | `"~/.claude/skills"` | Where the clone lives. |
+| modules.skills.path | string | `""` | Override the checkout path. Empty uses `~/.agents/skills` for new installs, preserving `~/.claude/skills` for Claude Code and existing clones. |
 | modules.skills.ref | string | `"main"` | Branch to check out. |
 | modules.skills.repo | string | `""` | Required when enabled. Skills repository, `owner/name`. |
 | networkPolicy.dns.to | list | the `k8s-app: kube-dns` pods in `kube-system` | With `kubernetes`: where DNS (UDP and TCP 53) may go, as a list of NetworkPolicy peers. The default is the cluster's kube-dns pods. Set other selectors if your resolver has other labels, or `[]` to allow DNS to any address, for example with a node-local DNS cache. |

@@ -361,8 +361,9 @@ modules:
     repo: ""
     # -- Branch to check out.
     ref: main
-    # -- Where the clone lives.
-    path: ~/.claude/skills
+    # -- Override the checkout path. Empty uses `~/.agents/skills` for new
+    # installs, preserving `~/.claude/skills` for Claude Code and existing clones.
+    path: ""
   repos:
     # -- Integration: GitHub repositories cloned once into the home volume;
     # never pulled or reset. Requires `github`.

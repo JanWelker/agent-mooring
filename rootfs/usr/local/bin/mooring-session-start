@@ -45,7 +45,7 @@ if module_enabled repos; then
 fi
 
 if module_enabled skills && [ -n "${MOORING_SKILLS_REPO:-}" ]; then
-  sdir="$(expand_home "${MOORING_SKILLS_PATH:-~/.claude/skills}")"
+  sdir="$(skills_dir)"
   if [ -e "$sdir/.git" ]; then
     head="$(git -C "$sdir" rev-parse --short HEAD 2>/dev/null || echo unknown)"
     echo "- Skills: $MOORING_SKILLS_REPO at $head in $sdir"

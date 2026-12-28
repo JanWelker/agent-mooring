@@ -7,8 +7,7 @@ set -euo pipefail
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" MOORING_RUN_DIR="$work/run" MOORING_TOKEN_DIR="$work/tokens"
-# shellcheck disable=SC2088 # the literal tilde is what the chart passes
-export MOORING_SKILLS_REPO=octo/skills MOORING_SKILLS_REF=main MOORING_SKILLS_PATH="~/.claude/skills"
+export MOORING_SKILLS_REPO=octo/skills MOORING_SKILLS_REF=main MOORING_SKILLS_PATH="" MOORING_MODULES="github skills"
 export GIT_CONFIG_GLOBAL="$work/gitconfig" PATH="$work/bin:$PATH"
 # lib.sh resets PATH to the system directories; the gh stand-in stays first.
 export MOORING_SYSTEM_PATH="$PATH"
@@ -27,7 +26,7 @@ shift 3
 exec git clone -q "\$@" "$work/origin" "\$dst"
 SH
 chmod +x "$work/bin/gh"
-dir="$HOME/.claude/skills"
+dir="$HOME/.agents/skills"
 bg=/opt/mooring/modules/skills/background.sh
 
 bash "$bg"

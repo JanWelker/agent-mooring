@@ -1,5 +1,5 @@
 name: skills
-description: A shared skills repository cloned into ~/.claude/skills and kept current by fast-forward
+description: A shared Agent Skills checkout kept current by fast-forward
 kind: integration
 requires: [github]
 background:

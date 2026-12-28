@@ -73,6 +73,10 @@ only by tests: `MOORING_RUN_DIR` (`/tmp/mooring`), `MOORING_STATUS_DIR`
 `MOORING_PLUGINS_DIR` (`/opt/mooring/plugins`), `MOORING_PLUGIN_LINK_DIR`
 (`/run/mooring/plugins`), `MOORING_LIB` (`/usr/local/lib/mooring/lib.sh`).
 
+`skills_dir` in `lib.sh` resolves `MOORING_SKILLS_PATH` for configuration,
+clone, refresh and status. An empty value selects the client default or the
+existing checkout as described in [skills](skills/README.md#values).
+
 `PATH`: sourcing `lib.sh` sets it to the system directories
 (`MOORING_SYSTEM_PATH`, overridden only by tests), so nothing on the
 agent-writable home volume is looked up; `user_bin_path` appends
