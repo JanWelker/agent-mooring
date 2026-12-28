@@ -20,13 +20,13 @@
 #   9. mooring-session in the background when a harness is enabled, and on
 #      a worker mooring-keepalive
 #  10. exec sshd
-# A state version newer than the image's skips steps 7 and 9: sshd starts,
-# nothing on the PVC is touched by the modules.
+# A state version that is newer than the image's, not a number or unreadable
+# skips steps 7 and 9: sshd starts, nothing on the PVC is touched by the
+# modules, and the status file mooring.json says why.
 set -euo pipefail
 
 : "${HOME:=/home/agent}"
 : "${MOORING_ETC_DIR:=/etc/mooring}"
-: "${MOORING_STATE_VERSION:=1}"
 export MOORING_PHASE=configure MOORING_MODULE=""
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
@@ -40,27 +40,40 @@ esac
 umask 077
 mkdir -p "$MOORING_RUN_DIR" "$MOORING_STATUS_DIR"
 chmod 0755 "$MOORING_RUN_DIR" "$MOORING_STATUS_DIR" 2>/dev/null || true
-rm -f "$MOORING_RUN_DIR/ready" "$MOORING_STATUS_DIR/mooring.json"
+rm -f "$MOORING_RUN_DIR/ready"
+# A restart of this container keeps the emptyDir: the records of this phase
+# are written again below, those of fetch and background stay.
+status_clear mooring configure || true
 
-# 1. State version. Missing: a new PVC, or one from before 1.0. Older: run
-# the upgrade steps (version 1 has none). Newer: a downgrade, which is not
-# done silently: no module touches the PVC, the status says why.
-state_file="$HOME/.mooring/state-version"
+# 1. State version (lib.sh state_check, which fetch, background and the
+# session use too). Missing: a new PVC, or one from before 1.0. Older: run
+# the upgrade steps (version 1 has none). Newer, not a number or unreadable:
+# a downgrade, which is not done silently: no module touches the PVC, the
+# status says why, sshd starts for recovery. The file is never lowered.
 state_ok=true
-have="$(tr -d '[:space:]' 2>/dev/null <"$state_file" || true)"
-if [ -z "$have" ]; then
-  mkdir -p "${state_file%/*}"
-  echo "$MOORING_STATE_VERSION" >"$state_file"
-  log "state version $MOORING_STATE_VERSION written"
-elif ! [[ "$have" =~ ^[0-9]+$ ]] || [ "$have" -gt "$MOORING_STATE_VERSION" ]; then
+if ! state_check; then
   state_ok=false
-  msg="PVC state version $have is not supported by this image (state version $MOORING_STATE_VERSION); modules not configured, sshd only"
+  msg="$MOORING_STATE_MESSAGE; modules not configured, sshd only"
   warn "$msg"
-  status_end mooring failed 1 "$msg"
-elif [ "$have" -lt "$MOORING_STATE_VERSION" ]; then
-  # Upgrade steps from $have to $MOORING_STATE_VERSION go here; 1 has none.
-  echo "$MOORING_STATE_VERSION" >"$state_file"
-  log "state version upgraded from $have to $MOORING_STATE_VERSION"
+  status_end mooring failed 1 "$msg" || true
+  # Results of an earlier start of this container no longer hold.
+  for m in $(enabled_modules); do
+    status_clear "$m" configure || true
+  done
+elif [ -z "$MOORING_STATE_HAVE" ]; then
+  if state_write; then
+    log "state version $MOORING_STATE_VERSION written"
+  else
+    warn "cannot write $HOME/.mooring/state-version"
+  fi
+elif [ "$((10#$MOORING_STATE_HAVE))" -lt "$MOORING_STATE_VERSION" ]; then
+  # Upgrade steps from $MOORING_STATE_HAVE to $MOORING_STATE_VERSION go
+  # here; 1 has none.
+  if state_write; then
+    log "state version upgraded from $MOORING_STATE_HAVE to $MOORING_STATE_VERSION"
+  else
+    warn "cannot write $HOME/.mooring/state-version"
+  fi
 fi
 
 # 2. fsGroup leaves /tmp and $HOME shared-writable without the sticky bit,

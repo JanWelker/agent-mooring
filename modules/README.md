@@ -51,8 +51,8 @@ Every script is bash with `set -euo pipefail` and sources
 `/usr/local/lib/mooring/lib.sh` (`log`, `warn`, `fail`, `module_enabled`,
 `module_field`, `env_set`, `expand_home`, `repo_entries`). Output is
 prefixed with phase and module and goes to the container log; the exit code
-and the last output line go to `/tmp/mooring/status/<name>.json`, which
-`mooring-status` prints.
+and the last output line go to the phase's record in
+`/tmp/mooring/status/<name>.json`, which `mooring-status` prints.
 
 ## Write a module
 

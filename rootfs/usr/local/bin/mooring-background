@@ -5,8 +5,10 @@
 # parallel, each under its background.timeout (default 180 s), with output
 # prefixed `[background] [<module>]` and status in
 # $MOORING_STATUS_DIR/<module>.json. A failed step is not retried until the
-# next pod start. Then it idles until the pod stops, because Kubernetes
-# restarts a native sidecar that exits.
+# next pod start. A home volume whose state version this image does not
+# support (lib.sh state_check) runs no step, and the `mooring` status says
+# why. Then it idles until the pod stops, because Kubernetes restarts a
+# native sidecar that exits.
 #
 #   mooring-background         as above
 #   mooring-background --once  no idling: exit 0 when every step passed,
@@ -57,6 +59,21 @@ while [ ! -e "$MOORING_RUN_DIR/ready" ]; do
   sleep 1
   waited=$((waited + 1))
 done
+
+# Checked after phase 2, which writes or upgrades the version. A volume this
+# image does not support is left alone: no step runs and the status file
+# mooring.json says why.
+status_clear mooring background || true
+if ! state_check; then
+  msg="$MOORING_STATE_MESSAGE; no background step runs"
+  warn "$msg"
+  status_end mooring failed 1 "$msg" || true
+  for m in "${steps[@]}"; do
+    status_clear "$m" background || true
+  done
+  idle 1
+  exit 1
+fi
 
 if [ -r "$MOORING_ENV_FILE" ]; then
   # shellcheck source=/dev/null

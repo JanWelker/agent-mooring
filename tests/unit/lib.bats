@@ -6,6 +6,12 @@
 #   log, warn, fail                              prefix `[phase] [module] `, stdout / stderr; fail exits 1; no prefix when MOORING_PREFIXED=1
 #   status_start, status_end                     JSON with state, phase, started, finished, exit, message; end keeps phase and started
 #   status_end without start                     started now, phase from MOORING_PHASE
+#   two phases of one module                     both kept under `phases`; the summary is the failed one; a retry that passes replaces it
+#   status_clear                                 drops one phase, the file when none is left; a file without `phases` too
+#   status_failed                                any failed phase, or an unreadable file
+#   state_check                                  missing, empty, older, equal: 0; newer, not a number, too long, a directory,
+#                                                an image version that is not a number: 1 with a message; nothing written
+#   state_write                                  writes the image's version when missing or older; never lowers a newer one
 #   enabled_modules, module_enabled              order of MOORING_MODULES; whole-word match
 #   harness_module                               first enabled module of kind harness; status 1 without one
 #   module_field                                 value of a yaml path, nothing when absent
@@ -29,6 +35,11 @@ setup() {
 # L <function> [args]: runs a library function in a fresh shell.
 L() {
   bash -c 'set -euo pipefail; . "$MOORING_LIB"; "$@"' _ "$@"
+}
+
+# S <code>: runs code in a fresh shell that sourced the library.
+S() {
+  bash -c 'set -euo pipefail; . "$MOORING_LIB"; eval "$1"' _ "$1"
 }
 
 fixture() {
@@ -92,6 +103,133 @@ fixture() {
   [ "$(jqf "$MOORING_STATUS_DIR/n.json" .phase)" = background ]
   [ "$(jqf "$MOORING_STATUS_DIR/n.json" .exit)" = 0 ]
   [ "$(jqf "$MOORING_STATUS_DIR/n.json" .started)" != null ]
+}
+
+@test "a later phase keeps the failure of an earlier one; a retry that passes replaces it" {
+  f="$MOORING_STATUS_DIR/m.json"
+  L status_start m configure
+  MOORING_PHASE=configure L status_end m failed 3 "no token"
+  L status_start m background
+  [ "$(jqf "$f" .state)" = running ]
+  [ "$(jqf "$f" .phase)" = background ]
+  MOORING_PHASE=background L status_end m ok 0 ""
+  [ "$(jqf "$f" .state)" = failed ]
+  [ "$(jqf "$f" .phase)" = configure ]
+  [ "$(jqf "$f" .message)" = "no token" ]
+  [ "$(jqf "$f" .phases.configure.state)" = failed ]
+  [ "$(jqf "$f" .phases.configure.exit)" = 3 ]
+  [ "$(jqf "$f" .phases.background.state)" = ok ]
+  run L status_failed "$f"
+  [ "$status" -eq 0 ]
+  L status_start m configure
+  MOORING_PHASE=configure L status_end m ok 0 ""
+  [ "$(jqf "$f" .state)" = ok ]
+  [ "$(jqf "$f" .phases.configure.message)" = "" ]
+  run L status_failed "$f"
+  [ "$status" -eq 1 ]
+}
+
+@test "status_end of another phase does not take over the earlier phase's name" {
+  L status_start m fetch
+  MOORING_PHASE=fetch L status_end m ok 0 ""
+  MOORING_PHASE=configure L status_end m failed 1 "boom"
+  [ "$(jqf "$MOORING_STATUS_DIR/m.json" .phases.fetch.state)" = ok ]
+  [ "$(jqf "$MOORING_STATUS_DIR/m.json" .phases.configure.state)" = failed ]
+  [ "$(jqf "$MOORING_STATUS_DIR/m.json" .phase)" = configure ]
+}
+
+@test "status_clear drops one phase, then the file" {
+  f="$MOORING_STATUS_DIR/m.json"
+  MOORING_PHASE=fetch L status_end m failed 1 "x"
+  MOORING_PHASE=configure L status_end m failed 1 "y"
+  L status_clear m configure
+  [ "$(jqf "$f" '.phases | keys | join(",")')" = fetch ]
+  [ "$(jqf "$f" .message)" = x ]
+  L status_clear m fetch
+  [ ! -e "$f" ]
+  L status_clear m fetch
+  write_status old failed configure "legacy"
+  L status_clear old background
+  [ "$(jqf "$MOORING_STATUS_DIR/old.json" .phases.configure.message)" = legacy ]
+  L status_clear old configure
+  [ ! -e "$MOORING_STATUS_DIR/old.json" ]
+}
+
+@test "status_failed: failed phases and unreadable files" {
+  write_status a ok configure
+  write_status b failed background
+  echo 'not json' >"$MOORING_STATUS_DIR/c.json"
+  run L status_failed "$MOORING_STATUS_DIR/a.json"
+  [ "$status" -eq 1 ]
+  run L status_failed "$MOORING_STATUS_DIR/b.json"
+  [ "$status" -eq 0 ]
+  run L status_failed "$MOORING_STATUS_DIR/c.json"
+  [ "$status" -eq 0 ]
+  run L status_failed "$MOORING_STATUS_DIR/missing.json"
+  [ "$status" -eq 1 ]
+}
+
+# state <content>: writes ~/.mooring/state-version.
+state() {
+  mkdir -p "$HOME/.mooring"
+  printf '%s' "$1" >"$HOME/.mooring/state-version"
+}
+
+# check: state_check, then HAVE=<MOORING_STATE_HAVE> and MSG=<message>.
+check() {
+  bash -c 'set -euo pipefail; . "$MOORING_LIB"; rc=0; state_check || rc=$?
+    printf "HAVE=%s\nMSG=%s\n" "$MOORING_STATE_HAVE" "$MOORING_STATE_MESSAGE"; exit "$rc"'
+}
+
+@test "state_check: supported versions" {
+  run check
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.mooring" ]
+  state ""
+  run check
+  [ "$status" -eq 0 ]
+  state $'0\n'
+  MOORING_STATE_VERSION=2 run check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"HAVE=0"* ]]
+  state $' 1 \r\n'
+  run check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"HAVE=1"* ]]
+  [ "$(cat "$HOME/.mooring/state-version")" = $' 1 \r' ]
+}
+
+@test "state_check: unsupported and malformed versions" {
+  for v in 2 garbage "1 2" -1 99999999999999999999; do
+    state "$v"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not supported by this image (state version 1)"* ]]
+    [ "$(cat "$HOME/.mooring/state-version")" = "$v" ]
+  done
+  state 1
+  MOORING_STATE_VERSION=x run check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"state version 'x' is not a number"* ]]
+  rm "$HOME/.mooring/state-version"
+  mkdir "$HOME/.mooring/state-version"
+  run check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot be read"* ]]
+}
+
+@test "state_write writes a missing or older version and never lowers one" {
+  S 'state_check && state_write'
+  [ "$(cat "$HOME/.mooring/state-version")" = 1 ]
+  state 1
+  MOORING_STATE_VERSION=3 S 'state_check && state_write'
+  [ "$(cat "$HOME/.mooring/state-version")" = 3 ]
+  # After a failed check (3 is newer than 2) a write changes nothing.
+  MOORING_STATE_VERSION=2 S 'state_check || state_write'
+  [ "$(cat "$HOME/.mooring/state-version")" = 3 ]
+  MOORING_STATE_HAVE=3 MOORING_STATE_VERSION=2 L state_write
+  [ "$(cat "$HOME/.mooring/state-version")" = 3 ]
+  [ -z "$(find "$HOME/.mooring" -name '.state-version.*')" ]
 }
 
 @test "enabled_modules and module_enabled" {

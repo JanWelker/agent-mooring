@@ -158,7 +158,9 @@ The agent can write to the home volume. On every start, `fetch` rechecks
 the saved archive or signed manifest offline and compares the cached binary
 with it. A valid cache saves the download. An invalid cache is deleted and
 fetched again. If the new download or verification fails, the pod stays in
-`Init`. For restricted networks, see [mirrors and baking](operations.md#offline-mirror-and-baking).
+`Init`. A home volume whose state version the image does not support is
+left alone: nothing is fetched, linked or deleted, and the pod starts so
+sshd is reachable. For restricted networks, see [mirrors and baking](operations.md#offline-mirror-and-baking).
 
 ### Phase 2: configure
 
@@ -167,7 +169,8 @@ offline: it only writes files. In order:
 
 1. Prepare the status directory and check `~/.mooring/state-version`.
    An unsupported version skips module configuration and automatic harness
-   startup. sshd still starts. See [Upgrades](operations.md#upgrades-and-the-state-version).
+   startup. sshd still starts. A missing or older version is raised to the
+   image's; a stored version is never lowered. See [Upgrades](operations.md#upgrades-and-the-state-version).
 2. Create `XDG_RUNTIME_DIR` (`/dev/shm/mooring`).
 3. Create the SSH host keys once, under `~/.ssh/host`, or, with `ssh.hostKeys.existingSecret`, copy the Secret's keys to a 0600 tmpfs path.
 4. Remove a `~/.ssh/authorized_keys` left by an older image. sshd reads
@@ -197,6 +200,9 @@ Otherwise it runs the enabled modules' `background.sh` scripts in parallel,
 each with its own `background.timeout` (default 180 seconds). These steps
 clone repositories, update the skills checkout and set the Git identity.
 
+It checks the state version again after the ready file appears. With an
+unsupported version no step runs.
+
 The sidecar records the result of each step and then sleeps. Failed steps
 retry on the next pod start. Kubernetes would restart a native sidecar that
 exits, even after success.
@@ -209,7 +215,8 @@ session runs in a Rex server; if Rex fails, it runs in tmux for this start.
 Before it starts, it waits while the `repos` module's clone is running, for
 at most `MOORING_SESSION_WAIT` seconds (default 120). The working directory
 is the single cloned repository, otherwise `$HOME`. With no harness module,
-nothing starts and a login gets a plain shell.
+or on a home volume whose state version the image does not support, nothing
+starts and a login gets a plain shell.
 
 With workers and the entrypoint's ssh config, `mooring-session` also adds each
 worker as a Rex host when Rex runs the session.
@@ -230,7 +237,9 @@ A user inside the pod usually cannot read the pod's logs, because
 `rbac.access` is `none` by default. So each step also writes a status file
 `/tmp/mooring/status/<module>.json` with `state` (`running`, `ok`, `failed`
 or `skipped`), `phase`, `started`, `finished`, `exit` and `message` (the
-last output line). `mooring-status` prints them. See
+last output line). `phases` keeps one such record per phase, so a later
+phase does not hide an earlier failure; the top-level fields summarise them.
+`mooring-status` prints one row per phase. See
 [Operations](operations.md#status-and-logs).
 
 ## Modules and the chart

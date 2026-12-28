@@ -43,13 +43,15 @@ kubectl exec mooring-demo-0 -c agent -- mooring-status
 ### In the pod
 
 `mooring-status` prints the start-up status of every module that has run a
-step. A module with several steps shows the latest one. For example, here
-SSH works and the GitHub identity is set, but the checkout failed:
+step, one row per phase. A failed phase stays listed when a later phase of
+the same module passes. For example, here SSH works and the GitHub identity
+is set, but the checkout failed:
 
 ```console
 $ mooring-status
 MODULE       PHASE       STATE   TIME  MESSAGE
 claude-code  configure   ok      0s
+github       configure   ok      0s
 github       background  ok      1s
 repos        background  failed  12s   error: clone failed: example/project
 
@@ -69,9 +71,13 @@ interactive login runs it automatically. Either form exits 1 for a failed
 or unreadable entry, 2 on a usage error and 0 otherwise. A `running` step
 can still fail later.
 
-The files behind it are `/tmp/mooring/status/<module>.json`. They are on
-the `/tmp` emptyDir, so replacing the pod clears them. An unsupported volume
-version shows as a failed `mooring` entry; see
+The files behind it are `/tmp/mooring/status/<module>.json`, with one
+record per phase under `phases`. The top-level fields summarise them: a
+running phase, else the latest failed one, else the latest one. They are on
+the `/tmp` emptyDir, so replacing the pod clears them. A restart of a
+single container keeps them, and a phase that passes on that retry replaces
+its own earlier failure. An unsupported volume version shows as a failed
+`mooring` entry for each phase that found it; see
 [Upgrades](#upgrades-and-the-state-version).
 
 ### From the cluster
@@ -114,6 +120,7 @@ while the pod exists.
 | OpenCode won't connect | Run `opencode service status` in the pod. If stopped, inspect `main`. If it prints a URL, check the [tunnel or HTTPS route](../modules/opencode/README.md#connect). A `401` means the server rejected the credentials. |
 | `repos`, `skills` or `github` failed | Check the `background` log, GitHub access and the [token's scope](security.md#tokens). Background steps retry on the next pod start. |
 | The `mooring` row reports a state version error | Check [which image can read the volume](#upgrades-and-the-state-version). |
+| `rollout status` hangs after a rollback | The pod from the faulty revision is not replaced; see [Rolling back](#rolling-back). |
 
 ### Resume a stopped harness
 
@@ -157,17 +164,54 @@ knows the highest version it supports (`MOORING_STATE_VERSION`, currently 1).
 | --- | --- |
 | Missing | A new volume, or one from before 1.0. It writes the current version |
 | Older than the image | Runs the image's upgrade steps, then writes the current version. Version 1 has none |
-| Newer than the image or invalid | The entrypoint skips module configuration and automatic harness startup. sshd starts so you can inspect the failed `mooring` entry |
+| Newer than the image, not a number or unreadable | Nothing touches the volume. sshd starts so you can inspect the failed `mooring` entries |
 
-The version check runs **after** `fetch` and does not prevent background
-steps from running. To inspect an unexpected version, use
-`kubectl exec mooring-demo-0 -c agent -- mooring-status` before opening an
-interactive login, which can start the harness. Upgrade to an image that
-supports the volume or restore a snapshot made before the newer image ran.
-Do not edit the state file to force a start.
+Every phase runs the same check before it uses the volume. With an
+unsupported version, `fetch` downloads, links and deletes nothing and lets
+the pod start; the entrypoint configures no module; the `background`
+sidecar runs no step; and `mooring-session` starts no harness, also not from
+a login, which prints the failed `mooring` rows and opens a plain shell.
+Only the entrypoint writes the file, and only to raise it to the image's
+version. Upgrade to an image that supports the volume or restore a snapshot
+made before the newer image ran. Do not edit the state file to force a
+start.
 
-`helm rollback` restores the previous release configuration. It leaves the
-volume as it is, so check that the older image supports its state version.
+### Rolling back
+
+`helm rollback <release> <revision>`, or reverting the values in Git for
+Argo CD, restores the previous pod template. It leaves the volume as it is.
+If the older image does not support the volume's state version, the pod
+starts with sshd only, as described above. Restore the snapshot taken before
+the upgrade, or upgrade again.
+
+The StatefulSet uses the default `OrderedReady` pod management and rolling
+updates. If the faulty revision left `mooring-demo-0` not Ready, for
+example in `Init` or `CrashLoopBackOff`, the controller waits for that pod
+and does not replace it, even after you revert the template. Kubernetes
+calls this a [forced rollback](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback).
+After reverting:
+
+1. Compare the revisions. When the pod's hash differs from the update
+   revision, the pod still runs the faulty template:
+
+   ```bash
+   kubectl get statefulset mooring-demo -o jsonpath='{.status.updateRevision}{"\n"}'
+   kubectl get pod mooring-demo-0 -o jsonpath='{.metadata.labels.controller-revision-hash}{"\n"}'
+   ```
+
+2. Delete only that pod. The controller recreates it from the reverted
+   template. The volume, and everything on it, stays:
+
+   ```bash
+   kubectl delete pod mooring-demo-0
+   kubectl rollout status statefulset/mooring-demo
+   ```
+
+3. Log in or run `kubectl exec mooring-demo-0 -c agent -- mooring-status`.
+
+An awake worker is recovered the same way, with `mooring-<session>-<name>`
+and its pod `mooring-<session>-<name>-0`. A sleeping worker has no pod and
+starts from the reverted template when it wakes. Do not delete the claim.
 
 ## Workers
 

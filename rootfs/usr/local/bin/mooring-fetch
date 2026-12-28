@@ -42,7 +42,10 @@
 # the module.yaml `version` otherwise. MOORING_FETCH_MIRROR replaces scheme
 # and host of every URL.
 #
-# Exit 0 when every module ended with a `current` link, else 1.
+# Exit 0 when every module ended with a `current` link, else 1. A home
+# volume whose state version this image does not support (lib.sh
+# state_check) is not touched: exit 0 with a failed `mooring` status, so
+# sshd still starts.
 set -euo pipefail
 
 : "${HOME:=/home/agent}"
@@ -404,6 +407,18 @@ if [ "${1:-}" = --module ]; then
   exit 0
 fi
 [ "$#" -eq 0 ] || fail "usage: mooring-fetch [--module <name>]"
+
+# The state version is checked first (lib.sh state_check, read only). A
+# volume this image does not support is left alone: nothing is fetched,
+# linked or pruned, the status file mooring.json says why, and the exit is 0
+# so the agent container starts sshd for recovery.
+status_clear mooring fetch || true
+if ! state_check; then
+  msg="$MOORING_STATE_MESSAGE; nothing fetched"
+  warn "$msg"
+  status_end mooring failed 1 "$msg" || true
+  exit 0
+fi
 
 self="$(readlink -f "${BASH_SOURCE[0]}")"
 umask 022

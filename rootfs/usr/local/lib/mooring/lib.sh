@@ -25,11 +25,19 @@
 # command there; `user_bin_path` adds ~/.local/bin after the system
 # directories for the scripts that start fetched software (claude, rex).
 #
+#   MOORING_STATE_VERSION  1, the highest home volume state version this
+#                        image supports (the Dockerfile sets it)
+#
 # Status files: $MOORING_STATUS_DIR/<module>.json with the keys state
 # (running, ok, failed, skipped), phase, started, finished, exit, message.
 # Times are ISO 8601 UTC. finished and exit are null while running.
+# `phases` holds one such record per phase (fetch, configure, background),
+# so a later phase does not hide an earlier failure. The top-level keys
+# summarise them: a running phase, else the latest failed phase, else the
+# latest phase that started.
 
 : "${MOORING_RUN_DIR:=/tmp/mooring}"
+: "${MOORING_STATE_VERSION:=1}"
 : "${MOORING_STATUS_DIR:=$MOORING_RUN_DIR/status}"
 : "${MOORING_MODULES_DIR:=/opt/mooring/modules}"
 : "${MOORING_SYSTEM_PATH:=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
@@ -89,32 +97,156 @@ _status_write() {
   mv -f "$tmp" "$MOORING_STATUS_DIR/${module}.json"
 }
 
-# status_start <module> <phase>: state running, started now.
-status_start() {
-  local module="$1" phase="$2" json
-  json="$(jq -n --arg state running --arg phase "$phase" --arg started "$(_now)" \
-    '{state: $state, phase: $phase, started: $started, finished: null, exit: null, message: ""}')"
+# jq definitions for the status files. phases: the per-phase records of a
+# file, also of one written without `phases` (a single record). summary: the
+# top-level record of a phases object, see the header.
+# shellcheck disable=SC2016 # jq code, not shell
+_STATUS_JQ='
+def phases:
+  if type != "object" then {}
+  elif (.phases | type) == "object" then .phases
+  elif (.phase | type) == "string" and .phase != "" then {(.phase): del(.phases)}
+  else {} end;
+def rank: {fetch: 0, configure: 1, background: 2}[.phase] // 3;
+def summary:
+  [to_entries[] | .value + {phase: .key}] as $r
+  | ([$r[] | select(.state == "running")] | sort_by([.started // "", rank]) | last)
+    // ([$r[] | select(.state == "failed")] | sort_by([.finished // .started // "", rank]) | last)
+    // ($r | sort_by([.started // "", rank]) | last);
+def record: . as $ph | ($ph | summary) + {phases: $ph};
+'
+
+# _status_old <module>: the status file as one JSON value; null when it is
+# missing or not a single JSON object.
+_status_old() {
+  local file="$MOORING_STATUS_DIR/$1.json" out=""
+  if [ -f "$file" ] &&
+    out="$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' "$file" 2>/dev/null)" &&
+    [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  else
+    echo null
+  fi
+}
+
+# _status_put <module> <phase> <record>: sets the record of one phase and
+# rewrites the summary; the other phases are kept.
+_status_put() {
+  local module="$1" phase="$2" rec="$3" json
+  json="$(jq -n --argjson old "$(_status_old "$module")" --arg p "$phase" \
+    --argjson rec "$rec" "$_STATUS_JQ"'
+    ($old | phases) + {($p): ($rec + {phase: $p})} | record')" || return 1
   _status_write "$module" "$json"
 }
 
-# status_end <module> <state> <exit> <message>: keeps phase and started of
-# the status_start record; without one, started is now and phase is
-# $MOORING_PHASE.
+# status_start <module> <phase>: state running, started now. Replaces the
+# record of that phase only.
+status_start() {
+  local module="$1" phase="$2" rec
+  rec="$(jq -n --arg started "$(_now)" \
+    '{state: "running", started: $started, finished: null, exit: null, message: ""}')"
+  _status_put "$module" "$phase" "$rec"
+}
+
+# status_end <module> <state> <exit> <message>: ends the record of the phase
+# $MOORING_PHASE (without it, the phase of the file's summary). started is
+# kept from a running record of that phase, else it is now.
 status_end() {
-  local module="$1" state="$2" code="$3" message="${4:-}" file json now
-  file="$MOORING_STATUS_DIR/${module}.json"
+  local module="$1" state="$2" code="$3" message="${4:-}" old phase rec now
+  old="$(_status_old "$module")"
+  phase="${MOORING_PHASE:-}"
+  if [ -z "$phase" ]; then
+    phase="$(jq -r '.phase // empty' <<<"$old")"
+  fi
+  phase="${phase:-unknown}"
   now="$(_now)"
-  json="$(jq -n \
-    --argjson old "$(jq -c . "$file" 2>/dev/null || echo '{}')" \
+  rec="$(jq -n --argjson old "$old" --arg p "$phase" \
     --arg state "$state" --arg code "$code" --arg message "$message" \
-    --arg now "$now" --arg phase "${MOORING_PHASE:-}" \
-    '{state: $state,
-      phase: ($old.phase // $phase),
-      started: ($old.started // $now),
-      finished: $now,
-      exit: (try ($code | tonumber) catch null),
-      message: $message}')"
-  _status_write "$module" "$json"
+    --arg now "$now" "$_STATUS_JQ"'
+    ($old | phases | .[$p] // {}) as $was
+    | {state: $state,
+       started: (if $was.state == "running" then ($was.started // $now) else $now end),
+       finished: $now,
+       exit: (try ($code | tonumber) catch null),
+       message: $message}')"
+  _status_put "$module" "$phase" "$rec"
+}
+
+# status_clear <module> <phase>: removes the record of one phase, and the
+# file when no phase is left. A missing file is fine.
+status_clear() {
+  local module="$1" phase="$2" file old json
+  file="$MOORING_STATUS_DIR/${module}.json"
+  [ -e "$file" ] || return 0
+  old="$(_status_old "$module")"
+  json="$(jq -c --arg p "$phase" "$_STATUS_JQ"'phases | del(.[$p]) | if length == 0 then empty else record end' <<<"$old")"
+  if [ -z "$json" ]; then
+    rm -f "$file"
+  else
+    _status_write "$module" "$json"
+  fi
+}
+
+# status_failed <file>: true when any phase recorded in a status file
+# failed, or the file is not a single JSON object.
+status_failed() {
+  local rc=0
+  [ -e "$1" ] || return 1
+  jq -es "$_STATUS_JQ"'if length == 1 and (.[0] | type) == "object"
+    then ([.[0].state] + [.[0] | phases[] | .state] | index("failed")) != null
+    else true end' "$1" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 1 ]
+}
+
+# state_check: compares the home volume's ~/.mooring/state-version with
+# MOORING_STATE_VERSION, read only. Sets MOORING_STATE_HAVE (the stored
+# version, empty when the file is missing or empty) and, when the volume is
+# not supported, MOORING_STATE_MESSAGE. Returns 0 when supported (missing,
+# empty, or a number up to the image's), 1 otherwise: a newer version, one
+# that is not a number, a file that cannot be read, or an image version that
+# is not a number. Every phase calls it before it touches the volume.
+# shellcheck disable=SC2034 # MOORING_STATE_HAVE and _MESSAGE are for the caller
+state_check() {
+  local file="$HOME/.mooring/state-version" have=""
+  MOORING_STATE_HAVE=""
+  MOORING_STATE_MESSAGE=""
+  if ! [[ "$MOORING_STATE_VERSION" =~ ^[0-9]{1,9}$ ]]; then
+    MOORING_STATE_MESSAGE="the image's state version '$MOORING_STATE_VERSION' is not a number"
+    return 1
+  fi
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    if ! [ -f "$file" ] || ! have="$(cat "$file" 2>/dev/null)"; then
+      MOORING_STATE_HAVE="?"
+      MOORING_STATE_MESSAGE="PVC state version file $file cannot be read; this image supports state version $MOORING_STATE_VERSION"
+      return 1
+    fi
+  fi
+  have="${have#"${have%%[![:space:]]*}"}"
+  have="${have%"${have##*[![:space:]]}"}"
+  MOORING_STATE_HAVE="$have"
+  [ -n "$have" ] || return 0
+  if ! [[ "$have" =~ ^[0-9]{1,9}$ ]] || [ "$((10#$have))" -gt "$MOORING_STATE_VERSION" ]; then
+    MOORING_STATE_MESSAGE="PVC state version ${have:0:40} is not supported by this image (state version $MOORING_STATE_VERSION)"
+    return 1
+  fi
+  return 0
+}
+
+# state_write: records MOORING_STATE_VERSION when the stored version is
+# missing or older (after state_check returned 0); never lowers it. Atomic.
+# Returns 1 when the file cannot be written.
+state_write() {
+  local file="$HOME/.mooring/state-version" tmp
+  if [ -n "${MOORING_STATE_HAVE:-}" ] && [ "$((10#$MOORING_STATE_HAVE))" -ge "$MOORING_STATE_VERSION" ]; then
+    return 0
+  fi
+  mkdir -p "${file%/*}" 2>/dev/null || return 1
+  tmp="$(mktemp "${file%/*}/.state-version.XXXXXX" 2>/dev/null)" || return 1
+  if printf '%s\n' "$MOORING_STATE_VERSION" >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 # enabled_modules: one name per line, in the order of MOORING_MODULES.

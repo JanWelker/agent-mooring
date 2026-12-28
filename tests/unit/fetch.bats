@@ -36,6 +36,10 @@
 #   one module fails, the other succeeds            exit 1, the good one has current
 #   bad arguments                                   exit 1
 #   commands planted in ~/.local/bin, first on PATH none runs
+# State version (lib.sh state_check):
+#   newer, not a number or a directory              exit 0 (sshd can start), nothing downloaded, linked or pruned,
+#                                                   mooring.json failed in phase fetch; the file untouched
+#   older or missing                                fetched as usual, the file not written (phase 2 does that)
 
 load helpers
 
@@ -486,4 +490,39 @@ MAP
   [ "$status" -eq 1 ]
   run "$fetch" --module
   [ "$status" -eq 1 ]
+}
+
+@test "state version: an unsupported volume is left alone and sshd can start" {
+  rex_fixture
+  enable rex
+  mkdir -p "$HOME/.mooring" "$fetchroot/rex/old"
+  for v in 7 garbage dir; do
+    rm -rf "$HOME/.mooring/state-version"
+    if [ "$v" = dir ]; then mkdir "$HOME/.mooring/state-version"; else echo "$v" >"$HOME/.mooring/state-version"; fi
+    run "$fetch"
+    [ "$status" -eq 0 ]
+    [ "$(call_count curl)" -eq 0 ]
+    [ ! -e "$fetchroot/rex/current" ]
+    [ -d "$fetchroot/rex/old" ]
+    [ ! -e "$MOORING_STATUS_DIR/rex.json" ]
+    [ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .phase)" = fetch ]
+    [ "$(status_of mooring)" = failed ]
+    [[ "$(jqf "$MOORING_STATUS_DIR/mooring.json" .message)" == *"nothing fetched"* ]]
+  done
+  [ "$(cat "$HOME/.mooring/state-version" 2>/dev/null || echo dir)" = dir ]
+}
+
+@test "state version: an older or missing version is fetched and not written" {
+  rex_fixture
+  enable rex
+  run "$fetch"
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.mooring/state-version" ]
+  mkdir -p "$HOME/.mooring"
+  echo 1 >"$HOME/.mooring/state-version"
+  MOORING_STATE_VERSION=2 run "$fetch"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/.mooring/state-version")" = 1 ]
+  [ -L "$fetchroot/rex/current" ]
+  [ ! -e "$MOORING_STATUS_DIR/mooring.json" ]
 }
