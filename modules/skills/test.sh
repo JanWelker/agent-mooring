@@ -15,15 +15,16 @@ mkdir -p "$HOME" "$MOORING_TOKEN_DIR/github" "$work/bin"
 echo token >"$MOORING_TOKEN_DIR/github/token"
 git config --global user.email t@example.com
 git config --global user.name test
+export GIT_ALLOW_PROTOCOL=file
+git config --global url."$work/origin".insteadOf https://github.com/octo/skills
 git init -q -b main "$work/origin"
 git -C "$work/origin" commit -q --allow-empty -m one
-cat >"$work/bin/gh" <<SH
+cat >"$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 # gh repo clone <repo> <dir> -- <git args>
-shift 2
-dst="\$2"
-shift 3
-exec git clone -q "\$@" "$work/origin" "\$dst"
+repo=$3 dst=$4
+shift 5
+exec git clone -q "$@" "https://github.com/$repo" "$dst"
 SH
 chmod +x "$work/bin/gh"
 dir="$HOME/.agents/skills"
