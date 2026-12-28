@@ -24,8 +24,23 @@ modules:
       enabled: true
     config:
       model: anthropic/claude-sonnet-5-5
-      permission:
-        bash: ask
+      permissions:
+        - {action: shell, resource: "*", effect: ask}
+  egm:
+    enabled: true
+  impeccable:
+    enabled: true
+  tokeneconomizer:
+    enabled: true
+  openappa:
+    enabled: true
+  mcp:
+    enabled: true
+    servers:
+      example: {command: example-mcp, args: ["--stdio"]}
+  skills:
+    enabled: true
+    repo: example/skills
   github:
     enabled: true
   repos:

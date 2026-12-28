@@ -19,8 +19,7 @@ implementation).
 | `name` | The directory name |
 | `description` | One line, for the generated table in `docs/modules.md` |
 | `kind` | `harness`, `plugin`, `integration` or `runtime` |
-| `plugin.for` | Plugins: the harness module (`claude-code`) |
-| `requires` | List of modules that must be enabled |
+| `requires` | Dependencies enabled before this module. A plugin must require `harness` (resolved to the selected harness by Helm) or a specific harness module |
 | `version`, `digest` | Pinned upstream version (and commit), `# renovate: datasource=... depName=...` on the line above `version:` (C5 regex) |
 | `fetch.method` | `sha256` or `gpg-manifest` |
 | `fetch.bin` | Files of the fetched directory linked into `~/.local/bin/` |
@@ -40,8 +39,9 @@ implementation).
 | --- | --- | --- |
 | `/opt/mooring/modules/<name>/fetch.env` (`VERSION`, `URL_AMD64`, `SHA256_AMD64`, `URL_ARM64`, `SHA256_ARM64`) | `sha256` fetch modules (`opencode`, `rex`) | `mooring-fetch` |
 | `/opt/mooring/modules/<name>/key.asc`, `fingerprint`, `default-version` | `gpg-manifest` modules (`claude-code`) | `mooring-fetch` |
-| `/opt/mooring/plugins/<name>/.claude-plugin/plugin.json` | plugins with a plugin directory (`egm`) | `claude-code/configure.sh` links it into `/run/mooring/plugins/` |
-| `/opt/mooring/plugins/openappa/bundle.tar.gz`, `bundle.sha256`, `release` | `openappa` | `openappa/configure.sh` |
+| `/opt/mooring/plugins/<name>/.claude-plugin/plugin.json` | `egm`, `impeccable`, `tokeneconomizer` | `claude-code/configure.sh` links the directory into `/run/mooring/plugins/` |
+| `/opt/mooring/plugins/<name>/opencode.json` | `egm`, `impeccable`, `tokeneconomizer` | `opencode/configure.sh` loads these defaults before the chart settings. The `plugins` and `skills` arrays are concatenated |
+| `/opt/mooring/plugins/openappa/bundle.tar.gz`, `bundle.sha256`, `release`, `marketplace/` | `openappa` | `openappa/configure.sh` and `opencode/session.sh` |
 | `/usr/local/bin/appa` | `openappa` | `openappa/configure.sh`, users |
 
 ### Chart fragment (`chart/agent-mooring/modules/<name>.yaml`, C2)
@@ -101,8 +101,9 @@ scripts never write a token to the PVC or the env file.
 - `install.sh` writes only below `$DESTDIR/opt/mooring/` and, for
   `openappa`, `$DESTDIR/usr/local/bin/appa`; `/opt/mooring` is read-only at
   run time.
-- Only plugin modules with `plugin.for: claude-code` and a
-  `.claude-plugin/plugin.json` are linked into `/run/mooring/plugins/`.
+- Only enabled plugins with a `.claude-plugin/plugin.json` are linked into
+  `/run/mooring/plugins/`. OpenCode starts from a new `/tmp/mooring/opencode.json`
+  each boot. MCP and OpenAPPA add their registrations there in phase 2.
 - Every `*.sh` in a module directory is executable and starts with
   `#!/bin/bash`; every module has `test.sh` and `README.md`
   [scripts/check-modules.sh].

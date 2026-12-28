@@ -1,6 +1,9 @@
 {{- /* Plugin: OpenAPPA, installed in the image; no egress at run time. */ -}}
 kind: plugin
-requires: [claude-code]
+requires: [harness]
+{{- if and .Values.modules.opencode.enabled (eq (int .Values.modules.opencode.port) 8789) }}
+{{- fail "OpenAPPA uses loopback port 8789; choose another modules.opencode.port" }}
+{{- end }}
 {{- with .Module.policy }}
 files:
   - path: policy.toml

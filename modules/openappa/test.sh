@@ -11,6 +11,8 @@ export MOORING_MODULES="claude-code openappa" PATH="$work/home/.local/bin:$PATH"
 mkdir -p "$HOME"
 
 appa --version
+for dep in bwrap socat rg; do command -v "$dep" >/dev/null; done
+/opt/mooring/plugins/openappa/sandbox/node_modules/.bin/srt --version
 test -s /opt/mooring/plugins/openappa/bundle.tar.gz
 mooring-fetch >/dev/null
 bash /opt/mooring/modules/openappa/configure.sh

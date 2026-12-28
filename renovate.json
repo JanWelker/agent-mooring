@@ -5,6 +5,11 @@
   ],
   "packageRules": [
     {
+      "description": "Track Impeccable's skill tags separately from its engine and CLI.",
+      "matchDepNames": ["pbakaus/impeccable"],
+      "versioning": "regex:^skill-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
       "description": "The CRDs catalog moves daily; one digest bump a week is enough for CI schemas.",
       "matchDepNames": [
         "https://github.com/datreeio/CRDs-catalog"

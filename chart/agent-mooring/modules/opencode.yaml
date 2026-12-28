@@ -17,7 +17,7 @@ env:
   MOORING_OPENCODE_PORT: {{ .Module.port | quote }}
   MOORING_OPENCODE_HTTPS: {{ ternary "true" "false" (eq $https true) | quote }}
   # Read by the server and by every `opencode` in a shell of the pod.
-  OPENCODE_CONFIG: /etc/mooring/opencode/opencode.json
+  OPENCODE_CONFIG: /tmp/mooring/opencode.json
 # The release the fetch init container downloads (github.com redirects to
 # *.githubusercontent.com), OpenCode's own gateway and sign-in, the model
 # catalog, and the npm registry for plugins. A model provider's API host is
@@ -28,7 +28,10 @@ egress:
     ports: [443]
   {{- end }}
 {{- /* The version is the image's pin, checked again on every start: no self-update. */ -}}
-{{- $defaults := dict "$schema" "https://opencode.ai/config.json" "autoupdate" false }}
+{{- $defaults := dict "$schema" "https://opencode.ai/config.json" }}
+{{- if not (hasKey .Module.config "autoupdate") }}
+{{- $_ := set $defaults "update" "disable" }}
+{{- end }}
 files:
   - path: opencode.json
     mode: 0644

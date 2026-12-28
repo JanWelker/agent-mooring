@@ -5,8 +5,8 @@
 #
 #   valid tree                                   exit 0, "modules ok"
 #   no modules                                   exit 0
-#   manifest: name differs from the directory; kind not allowed; multi-line description; plugin without plugin.for, with an
-#     unknown plugin.for, plugin key on a non-plugin; requires unknown, itself, not a list; unknown key; `version:` without the
+#   manifest: name differs from the directory; kind not allowed; multi-line description; plugin without a harness;
+#     requires unknown, itself, not a list; unknown key; `version:` without the
 #     `# renovate:` line; fetch.method bad; fetch.bin empty; chartVersion with version; fetch without version or chartVersion;
 #     sha256 without install.sh; fetch.timeout / background.timeout not an integer; background without background.sh;
 #     harness without session.sh                exit 1, finding named
@@ -28,7 +28,7 @@ setup() {
   mkdir -p "$ROOT/modules"
   mkmod base integration
   mkmod plug plugin
-  printf 'plugin:\n  for: base\n' >>"$ROOT/modules/plug/module.yaml"
+  printf 'requires: [harness]\n' >>"$ROOT/modules/plug/module.yaml"
 }
 
 # mkmod <name> <kind>: a valid module with a configure.sh.
@@ -94,18 +94,17 @@ finding() {
   finding "description must be one non-empty line"
 }
 
-@test "manifest: a plugin needs a known plugin.for, other kinds none" {
-  sed -i '/^plugin:/,$d' "$ROOT/modules/plug/module.yaml"
+@test "manifest: a plugin needs a harness dependency, generic or named" {
+  sed -i '/^requires:/d' "$ROOT/modules/plug/module.yaml"
   run "$chk"
-  finding "a plugin needs plugin.for"
-  printf 'plugin:\n  for: ghost\n' >>"$ROOT/modules/plug/module.yaml"
+  finding "a plugin must require harness"
+  printf 'requires: [base]\n' >>"$ROOT/modules/plug/module.yaml"
   run "$chk"
-  finding "unknown module 'ghost'"
-  printf 'plugin:\n  for: base\n' >>"$ROOT/modules/base/module.yaml"
-  sed -i '/^plugin:/,$d' "$ROOT/modules/plug/module.yaml"
-  printf 'plugin:\n  for: base\n' >>"$ROOT/modules/plug/module.yaml"
+  finding "a plugin must require harness"
+  mkmod base harness
+  cp "$ROOT/modules/base/test.sh" "$ROOT/modules/base/session.sh"
   run "$chk"
-  finding "base: plugin is set but kind is integration"
+  [ "$status" -eq 0 ]
 }
 
 @test "manifest: requires must name other existing modules in a list" {
@@ -276,7 +275,6 @@ finding() {
   printf 'version: 1.2.3\nverify:\n  method: sha256-file\n' >"$ROOT/tools/foo.yaml"
   printf 'intro\n<!-- tools:begin -->\nstale\n<!-- tools:end -->\noutro\n' >"$ROOT/tools/README.md"
   printf 'intro\n<!-- modules:begin -->\nstale\n<!-- modules:end -->\noutro\n' >"$ROOT/docs/modules.md"
-  printf 'requires: [base]\n' >>"$ROOT/modules/plug/module.yaml"
   run "$chk" --docs
   [ "$status" -eq 0 ]
   grep -qxF '| `foo` | [`foo.yaml`](foo.yaml) | sha256-file | `/usr/local/bin/foo` |' "$ROOT/tools/README.md"
@@ -284,7 +282,7 @@ finding() {
   grep -qx 'outro' "$ROOT/docs/modules.md"
   ! grep -q stale "$ROOT/tools/README.md" "$ROOT/docs/modules.md" || false
   grep -qF '| `base` | integration | - | configure | A test module |' "$ROOT/docs/modules.md"
-  grep -qF '| `plug` | plugin (base) | `base` | configure | A test module |' "$ROOT/docs/modules.md"
+  grep -qF '| `plug` | plugin | `harness` | configure | A test module |' "$ROOT/docs/modules.md"
   cp "$ROOT/docs/modules.md" "$BATS_TEST_TMPDIR/first"
   run "$chk" --docs
   cmp "$ROOT/docs/modules.md" "$BATS_TEST_TMPDIR/first"

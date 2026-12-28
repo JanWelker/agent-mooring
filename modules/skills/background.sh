@@ -49,6 +49,23 @@ rm -rf "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 log "cloning $repo ($ref) into $dir"
 timeout 300 gh repo clone "$repo" "$tmp" -- --branch "$ref" -q || fail "clone of $repo failed"
+# Phase 2 may already have installed harness skills at this path. Keep
+# those available on the first boot too, without replacing tracked skills
+# or moving anything out of the user's backup.
+keep_skill() {
+  local name="$1"
+  if [ -f "$dir/$name/SKILL.md" ] && [ ! -e "$tmp/$name" ] && [ ! -L "$tmp/$name" ]; then
+    cp -a "$dir/$name" "$tmp/"
+    mkdir -p "$tmp/.git/info"
+    echo "/$name/" >>"$tmp/.git/info/exclude"
+  fi
+}
+if [ "$dir" = "$HOME/.claude/skills" ] && module_enabled claude-code; then
+  if module_enabled rex; then keep_skill rex; fi
+  if module_enabled openappa; then keep_skill appa-guide; fi
+elif [ "$dir" = "$HOME/.agents/skills" ] && module_enabled opencode && module_enabled rex; then
+  keep_skill rex
+fi
 if [ -e "$dir" ] || [ -L "$dir" ]; then
   aside="$dir.local-$(date +%Y%m%d-%H%M%S)"
   log "moving the existing $dir to $aside"

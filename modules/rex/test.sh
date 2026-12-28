@@ -22,6 +22,8 @@ bash /opt/mooring/modules/rex/configure.sh
 rex --autostart=false skill status --json >"$work/status.json"
 jq -e '.harnesses[] | select(.id == "claude") | .session_naming == true and all(.items[]; .state == "current")' \
   "$work/status.json" >/dev/null
+MOORING_MODULES="opencode rex" bash /opt/mooring/modules/rex/configure.sh
+test -s "$HOME/.agents/skills/rex/SKILL.md"
 
 mooring-session
 rex --autostart=false session inspect main >/dev/null

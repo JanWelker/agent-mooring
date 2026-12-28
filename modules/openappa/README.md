@@ -1,11 +1,10 @@
 # openappa
 
-[OpenAPPA](https://openappa.com) enforces a tool-use policy on Claude Code
-through hooks. With the module on, the session runs under `clappa`, which
-turns the hooks on; without `clappa` the session does not start
-unprotected.
+[OpenAPPA](https://openappa.com) checks tool calls against a policy for the
+selected harness. Policies name different tools on each harness. Check
+`modules.openappa.policy` before changing harnesses.
 
-## What it does
+## Claude Code
 
 | Phase | Script | Effect |
 | --- | --- | --- |
@@ -17,12 +16,49 @@ OpenAPPA has no Claude Code plugin directory, so it is not linked into
 `/run/mooring/plugins`. The install runs `claude mcp add-json` and needs the
 fetched Claude Code binary.
 
+## OpenCode
+
+The image extracts the [AppenCode adapter](https://github.com/archestra-ai/OpenAPPA/tree/v0.52.0/integrations/opencode)
+and its batteries from the verified bundle. At startup, Mooring checks the
+policy with `appa describe --adapter opencode --check`. It uses the adapter's
+default on first launch when no policy is supplied. A rejected policy leaves
+the previous file intact and stops the managed session from starting.
+
+The adapter and the `appa` MCP server are registered in the temporary service
+config. The policy runtime listens on `127.0.0.1:8789`. Keep this listener
+private. Its hooks trust local callers. The managed session waits for the
+runtime and stops the server if that runtime exits. MCP tools in the generated
+configuration are exposed directly (`codemode: false`) for policy checks.
+The default policy refuses the `skill` tool and undeclared MCP tools. To
+allow specific skills, take the full contents of
+`/opt/mooring/plugins/openappa/marketplace/plugins/opencode/default.appa.toml`
+as `modules.openappa.policy` and append rules like these:
+
+```toml
+[[policy.tool]]
+name = "host/opencode/skill(id:egm-review)"
+
+[[policy.tool]]
+name = "host/opencode/skill(id:impeccable)"
+```
+
+These rules authorize loading the skills. Their tool calls are still subject
+to the policy. Only authorize skill IDs you trust in the project, since a
+project can provide its own definition under the same ID.
+
+AppenCode replaces native shell commands with `appa_safebash`. The image
+includes the pinned sandbox runtime, bubblewrap, socat and ripgrep. **Shell
+commands require unprivileged user namespaces.** Clusters that block these
+will refuse sandboxed commands. There is no unsandboxed fallback. The
+Claude-specific `clappa` launcher and `/appa-guide` skill are not installed
+for OpenCode.
+
 ## Values
 
 | Key | Meaning |
 | --- | --- |
-| `modules.openappa.enabled` | Turns the module on; needs `claude-code` |
-| `modules.openappa.policy` | Policy file (TOML) that replaces `~/.config/appa/appa.toml`; empty keeps the current one |
+| `modules.openappa.enabled` | Turns the module on; needs `claude-code` or `opencode` |
+| `modules.openappa.policy` | Root policy (TOML) for the chosen adapter. Empty keeps its existing policy |
 
 ## Egress
 
@@ -33,10 +69,12 @@ None at run time.
 | Path | Content |
 | --- | --- |
 | `~/.config/appa/` | Policy, batteries and install record |
+| `~/.config/appa/opencode/` | OpenCode policy (`appa.toml`), backup and runtime database (`appa.db`) |
 | `~/.local/share/appa/` | Runtime and its database |
 | `~/.local/bin/clappa` | Launcher |
 | `~/.claude/settings.json`, `~/.claude.json`, `~/.claude/skills/appa-guide/` | Hooks, the `appa` MCP server and the skill |
 
-Turning the module off does not remove these. To remove the registration:
-`~/.local/share/appa/bin/appa plugin remove claude-code`; then delete
-`~/.config/appa` and `~/.local/share/appa` to drop policy and data.
+Turning the module off removes the OpenCode registration at the next boot
+and leaves the data in place. Remove the Claude Code registration with
+`~/.local/share/appa/bin/appa plugin remove claude-code`. Keep the other
+harness's policy and data when cleaning up a shared volume.

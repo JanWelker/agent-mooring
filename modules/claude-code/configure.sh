@@ -59,7 +59,6 @@ plugins=()
 for m in $(enabled_modules); do
   [ -f "$MOORING_MODULES_DIR/$m/module.yaml" ] || continue
   [ "$(module_field "$m" kind)" = plugin ] || continue
-  [ "$(module_field "$m" plugin.for)" = claude-code ] || continue
   [ -f "$MOORING_PLUGINS_DIR/$m/.claude-plugin/plugin.json" ] || continue
   ln -sfn "$MOORING_PLUGINS_DIR/$m" "$MOORING_PLUGIN_LINK_DIR/$m"
   plugins+=("$m")

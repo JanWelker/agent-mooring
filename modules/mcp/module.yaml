@@ -1,4 +1,4 @@
 name: mcp
-description: User-scope MCP servers for Claude Code from the chart, merged into ~/.claude.json
+description: Local and remote MCP servers from the chart for either harness
 kind: integration
-requires: [claude-code]
+requires: [harness]

@@ -28,6 +28,54 @@ setup() {
   [ ! -e "$HOME/.claude.json" ]
 }
 
+@test "OpenCode: local and HTTP servers retain placeholders, no secret written to disk" {
+  enable opencode mcp
+  mkdir -p "$MOORING_RUN_DIR" "$MOORING_TOKEN_DIR/mcp"
+  export DOCS_KEY=secret-value
+  echo "$DOCS_KEY" >"$MOORING_TOKEN_DIR/mcp/DOCS_KEY"
+  config="$MOORING_RUN_DIR/opencode.json"
+  echo '{"mcp":{"servers":{"other":{"type":"local","command":["other"]}}},"skills":["/team"]}' >"$config"
+  cat >"$servers" <<'JSON'
+{"mcpServers":{
+  "local":{"type":"stdio","command":"my-cli","args":["--key=${DOCS_KEY}"],"env":{"FOO":"${DOCS_KEY}"}},
+  "docs":{"type":"http","url":"https://docs.example/mcp","headers":{"Authorization":"Bearer ${DOCS_KEY}"}},
+  "events":{"url":"https://events.example/${DOCS_KEY}","headers":{"Accept":"application/json"}}
+}}
+JSON
+  "$mod/configure.sh"
+  jq -e '.skills == ["/team"] and (.mcp.servers |
+    .local == {type:"local",command:["my-cli","--key={env:DOCS_KEY}"],environment:{FOO:"{env:DOCS_KEY}"}}
+    and .docs.type == "remote" and .docs.headers.Authorization == "Bearer {env:DOCS_KEY}"
+    and .docs.oauth == false and .events.oauth == null and .events.url == "https://events.example/{env:DOCS_KEY}"
+    and .other.command == ["other"])' "$config"
+  run grep -q secret-value "$config"
+  [ "$status" -eq 1 ]
+  [ ! -e "$HOME/.claude.json" ]
+  [ ! -e "$managed" ]
+}
+
+@test "OpenCode: a legacy SSE endpoint produces a diagnostic instead of an unusable remote" {
+  enable opencode mcp
+  mkdir -p "$MOORING_RUN_DIR"
+  echo '{}' >"$MOORING_RUN_DIR/opencode.json"
+  echo '{"mcpServers":{"events":{"type":"sse","url":"https://events.example/sse"}}}' >"$servers"
+  run "$mod/configure.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Streamable HTTP"* ]]
+  [ "$(cat "$MOORING_RUN_DIR/opencode.json")" = '{}' ]
+}
+
+@test "OpenCode: a malformed server fails without replacing the config" {
+  enable opencode mcp
+  mkdir -p "$MOORING_RUN_DIR"
+  echo '{}' >"$MOORING_RUN_DIR/opencode.json"
+  echo '{"mcpServers":{"invalid":{"args":[]}}}' >"$servers"
+  run "$mod/configure.sh"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$MOORING_RUN_DIR/opencode.json")" = '{}' ]
+  [ ! -e "$MOORING_RUN_DIR/opencode.json.tmp" ]
+}
+
 @test "the chart's servers are merged into an empty state" {
   echo '{"mcpServers": {"docs": {"type": "http", "url": "https://docs.example"}, "git": {"command": "git-mcp"}}}' >"$servers"
   run "$mod/configure.sh"

@@ -1,0 +1,8 @@
+{
+  "name": "appa-sandbox-runtime",
+  "private": true,
+  "description": "Sandbox for OpenAPPA's file tracker, pinned as in OpenAPPA's appa-file-tracker/sandbox-runtime.",
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.83"
+  }
+}

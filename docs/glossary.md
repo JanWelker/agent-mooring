@@ -32,9 +32,8 @@ the harness works, so the worker is not stopped as idle. See
 port forward (`none`), a dedicated Service address (`loadBalancer`) or TLS
 passthrough (`gateway`). See [Connect to a session](connect.md).
 
-**Integration.** A module that connects the session to something else and
-needs no harness code of its own: `github`, `repos`, `skills`, `argocd` and
-`mcp`.
+**Integration.** A module that connects the session to a service or a
+repository: `github`, `repos`, `skills`, `argocd` and `mcp`.
 
 **Module.** A directory under `modules/` plus its fragment, for anything the
 chart can turn on. Its manifest is `module.yaml`. The image carries every
@@ -48,7 +47,8 @@ network-bound, best-effort work. See [Architecture](architecture.md#start-up-pha
 
 **Plugin.** A module that extends a harness. For example, `egm` adds skills
 and `openappa` enforces a policy. The [module table](modules.md#the-modules)
-lists the dependencies for each plugin.
+lists the dependencies for each plugin. `harness` means either Claude Code
+or OpenCode.
 
 **PVC.** A Kubernetes PersistentVolumeClaim. Each session pod and each worker
 mounts its own claim at `/home/agent`. See [Where state lives](architecture.md#where-state-lives).

@@ -4,6 +4,11 @@
   "additionalProperties": false,
   "required": ["session", "ssh"],
   "definitions": {
+    "switch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean" } }
+    },
     "image": {
       "type": "object",
       "additionalProperties": false,
@@ -384,13 +389,9 @@
             "config": { "type": "object" }
           }
         },
-        "egm": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": { "type": "boolean" }
-          }
-        },
+        "egm": { "$ref": "#/definitions/switch" },
+        "impeccable": { "$ref": "#/definitions/switch" },
+        "tokeneconomizer": { "$ref": "#/definitions/switch" },
         "openappa": {
           "type": "object",
           "additionalProperties": false,

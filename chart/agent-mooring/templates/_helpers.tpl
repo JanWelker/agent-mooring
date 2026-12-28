@@ -234,11 +234,6 @@ which neither a module fragment nor extraEnv may set.
 {{- if eq $f.kind "harness" -}}
 {{- $harnesses = append $harnesses $name -}}
 {{- end -}}
-{{- range $r := $f.requires | default list -}}
-{{- if not (hasKey $frags $r) -}}
-{{- fail (printf "modules.%s requires modules.%s; set modules.%s.enabled: true" $name $r $r) -}}
-{{- end -}}
-{{- end -}}
 {{- if $f.fetch -}}{{- $_ := set $out "fetch" true -}}{{- end -}}
 {{- if $f.background -}}{{- $_ := set $out "background" true -}}{{- end -}}
 {{- range $k, $v := $f.env | default dict -}}
@@ -278,6 +273,21 @@ which neither a module fragment nor extraEnv may set.
 {{- end -}}
 {{- if gt (len $harnesses) 1 -}}
 {{- fail (printf "at most one harness module may be enabled; enabled: %s" (join ", " $harnesses)) -}}
+{{- end -}}
+{{- /* Resolve the virtual dependency before sorting, just like a named one. */ -}}
+{{- range $name := $names -}}
+{{- $f := index $frags $name -}}
+{{- $deps := list -}}
+{{- range $r := $f.requires | default list -}}
+{{- if eq $r "harness" -}}
+{{- if not $harnesses -}}{{- fail (printf "modules.%s requires a harness; enable one harness module" $name) -}}{{- end -}}
+{{- $r = first $harnesses -}}
+{{- else if not (hasKey $frags $r) -}}
+{{- fail (printf "modules.%s requires modules.%s; set modules.%s.enabled: true" $name $r $r) -}}
+{{- end -}}
+{{- $deps = append $deps $r -}}
+{{- end -}}
+{{- $_ := set $f "requires" $deps -}}
 {{- end -}}
 {{- $order := list -}}
 {{- range $i := until (len $names) -}}

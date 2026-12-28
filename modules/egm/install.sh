@@ -1,34 +1,30 @@
 #!/bin/bash
-# Build time: downloads the source archive of the pinned tag, checks that the
-# archive was made from the pinned commit (`digest`), and unpacks the plugin
-# into $DESTDIR/opt/mooring/plugins/egm/, which must hold
-# .claude-plugin/plugin.json.
+# Keep the upstream Claude plugin intact. The bundled OpenCode installer
+# targets V1, so generate V2 commands and agents from the canonical sources.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${DESTDIR:-}/opt/mooring/plugins/egm"
-version="$(yq -r '.version' "$here/module.yaml")"
-digest="$(yq -r '.digest' "$here/module.yaml")"
-url="$(yq -r '.source' "$here/module.yaml")"
-url="${url//\{version\}/$version}"
-
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-curl -fsSL --retry 3 -o "$work/src.tar.gz" "$url"
-# GitHub's archives carry the commit in the pax header, as `git archive` does.
-commit="$(gzip -dc "$work/src.tar.gz" | git get-tar-commit-id || true)"
-if [ "$commit" != "$digest" ]; then
-  echo "egm install.sh: $url is commit '${commit:-unknown}', not $digest" >&2
-  exit 1
-fi
-mkdir -p "$work/src"
-tar -xzf "$work/src.tar.gz" -C "$work/src" --strip-components=1
+bash "$here/../plugin-source.sh" "$here/module.yaml" "$work"
 if [ ! -f "$work/src/.claude-plugin/plugin.json" ]; then
-  echo "egm install.sh: no .claude-plugin/plugin.json in $url" >&2
+  echo "egm install.sh: no .claude-plugin/plugin.json" >&2
   exit 1
 fi
+
+# EGM marks its skills user-invocable only. Give each an explicit command;
+# a skills search path alone would leave them hidden from the model.
+for f in "$work"/src/skills/*/SKILL.md; do
+  yq --front-matter=extract -o=json '.' "$f"
+done >"$work/skills"
+for f in "$work"/src/agents/*.md; do
+  yq --front-matter=extract -o=json '.' "$f" |
+    jq --rawfile body "$f" '. + {body: ($body | split("\n---\n") | .[1:] | join("\n---\n"))}'
+done >"$work/agents"
+jq -n --arg root "$out" --slurpfile skills "$work/skills" --slurpfile agents "$work/agents" \
+  -f "$here/opencode.jq" >"$work/src/opencode.json"
 rm -rf "$out"
 mkdir -p "${out%/*}"
-cp -a "$work/src" "$out"
+mv "$work/src" "$out"
 chmod -R a+rX "$out"
-echo "egm install.sh: EGM $version ($digest) in $out"

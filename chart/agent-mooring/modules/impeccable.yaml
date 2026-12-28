@@ -1,0 +1,6 @@
+kind: plugin
+requires: [harness]
+# The engine is in the image. New designs can use its direction catalog.
+egress:
+  - host: impeccable.style
+    ports: [443]

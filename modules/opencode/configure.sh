@@ -9,8 +9,13 @@ set -euo pipefail
 
 : "${HOME:=/home/agent}"
 : "${MOORING_ETC_DIR:=/etc/mooring}"
+: "${MOORING_PLUGINS_DIR:=/opt/mooring/plugins}"
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
+
+# On a container restart the pod's emptyDir can still have the last config.
+config="$MOORING_RUN_DIR/opencode.json"
+rm -f "$config"
 
 # The binary. mooring-fetch links it too; this keeps the link right when the
 # fetch ran with another HOME layout. Without it, the rest still applies.
@@ -54,3 +59,35 @@ if [ -s "$src" ]; then
 elif [ -L "$dest" ] && [ "$(readlink "$dest")" = "$src" ]; then
   rm "$dest"
 fi
+
+# Start from the mounted config on each boot. Keep the composed file in
+# emptyDir, so disabling a module removes its contributions without editing
+# any of the user's JSON or JSONC files on the home volume.
+mkdir -p "$MOORING_RUN_DIR"
+base="$MOORING_ETC_DIR/opencode/opencode.json"
+fragments=()
+for m in $(enabled_modules); do
+  fragment="$MOORING_PLUGINS_DIR/$m/opencode.json"
+  [ ! -f "$fragment" ] || fragments+=("$fragment")
+done
+# The operator's settings take precedence over plugin defaults.
+[ ! -f "$base" ] || fragments+=("$base")
+skills=""
+if module_enabled skills; then
+  skills="$(skills_dir)"
+  # OpenCode discovers both the new default and a pre-upgrade checkout.
+  case "$skills" in
+    "$HOME/.agents/skills" | "$HOME/.claude/skills") skills="" ;;
+  esac
+fi
+if ! jq -es --arg hook "$MOORING_MODULES_DIR/opencode/session-start" --arg skills "$skills" '
+    reduce .[] as $f ({plugins: [$hook], skills: []};
+      (.plugins + ($f.plugins // [])) as $plugins |
+      (.skills + ($f.skills // [])) as $sources |
+      . * $f | .plugins = $plugins | .skills = $sources)
+    | if $skills != "" then .skills += [$skills] else . end
+  ' "${fragments[@]}" </dev/null >"$config.tmp"; then
+  rm -f "$config.tmp"
+  fail "could not assemble OpenCode config"
+fi
+mv "$config.tmp" "$config"
