@@ -22,10 +22,20 @@
 #   tls sidecar on 2222 and gets sshd's banner, ssh runs over it; the GitHub
 #   token Secret is rotated and the token wrappers follow without a restart.
 #
-# Not tested here: network policies (kindnet does not enforce them; the
-# chart renders the default `kubernetes` type and it is applied), a Gateway
-# routing the TLSRoute (a schema-less TLSRoute CRD stands in; no Gateway
-# controller), cert-manager and ExternalSecrets.
+# Install 3 also has one worker: created awake (its StatefulSet has no
+#   `replicas`, so Kubernetes starts it with one), put to sleep when idle,
+#   woken by a TLS connection for its host through the activator, kept awake
+#   by an open connection, held by POST /hold, and neither woken nor stopped
+#   by `helm upgrade`; its home volume keeps a marker. A Helm post-renderer
+#   shortens the idle timeout to 20 s for the worker checks only.
+#
+# Needs an enforcing CNI or a real Gateway, so not tested here: network
+# policies (kindnet does not enforce them; the chart renders the default
+# `kubernetes` type and it is applied), a Gateway routing the TLSRoute (a
+# schema-less TLSRoute CRD stands in and the activator is reached by
+# port-forward), cert-manager, ExternalSecrets and OpenCode over HTTPS (the
+# public image fetches OpenCode; tests/image/run.sh runs it behind the
+# tls-proxy image, see CONTRIBUTING.md).
 #
 # Each install is one check; every check runs even after a failure, prints
 # its steps, and on failure the pods' describe, logs (all containers,
@@ -55,6 +65,8 @@ V1=1.0.0-e2e
 V2=1.0.1-e2e
 MIRROR="http://fake-downloads.$NS.svc.cluster.local:8080"
 GW_HOST=gw.e2e.test
+WORKER=w1
+WORKER_HOST=$WORKER.e2e.test
 
 work="$(mktemp -d)"
 export KUBECONFIG="$work/kubeconfig"
@@ -144,12 +156,12 @@ wait_ready() {
   k wait --for=condition=Ready "pod/$pod" --timeout="${left}s"
 }
 
-# port_forward <pod> <port>: forwards a free local port to the pod's port;
-# sets PF_PORT.
+# port_forward <pod> <port> [target]: forwards a free local port to the pod's
+# port, or to the target (svc/<name>); sets PF_PORT.
 port_forward() {
-  local pod="$1" port="$2" log="$work/pf-$1-$2.log" i
+  local pod="$1" port="$2" target="${3:-pod/$1}" log="$work/pf-${1//\//-}-$2.log" i
   PF_PORT=""
-  k port-forward "pod/$pod" ":$port" >"$log" 2>&1 &
+  k port-forward "$target" ":$port" >"$log" 2>&1 &
   echo "$!" >>"$work/pids"
   for ((i = 0; i < 30; i++)); do
     PF_PORT="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log" | sed -n 1p)"
@@ -178,14 +190,22 @@ ssh_pf() {
   timeout 60 ssh "${SSH_OPTS[@]}" -p "$port" agent@127.0.0.1 "$@"
 }
 
-# ssh_tls <port> <command>: ssh through a port-forward to the tls sidecar,
-# with openssl s_client as the transport.
+# ssh_tls_to <host> <port> <command>: ssh through a port-forward to a TLS
+# listener, with openssl s_client as the transport and <host> as the server
+# name (the session's host, or a worker's: the activator routes by it).
+ssh_tls_to() {
+  local host="$1" port="$2"
+  shift 2
+  timeout 60 ssh "${SSH_OPTS[@]}" \
+    -o "ProxyCommand=openssl s_client -quiet -connect 127.0.0.1:$port -servername $host -verify_hostname $host -CAfile $work/ca.crt -verify_return_error" \
+    "agent@$host" "$@"
+}
+
+# ssh_tls <port> <command>: the same to the session's host.
 ssh_tls() {
   local port="$1"
   shift
-  timeout 60 ssh "${SSH_OPTS[@]}" \
-    -o "ProxyCommand=openssl s_client -quiet -connect 127.0.0.1:$port -servername $GW_HOST -verify_hostname $GW_HOST -CAfile $work/ca.crt -verify_return_error" \
-    "agent@$GW_HOST" "$@"
+  ssh_tls_to "$GW_HOST" "$port" "$@"
 }
 
 # install <session> <values file> [helm flags...]: helm upgrade --install,
@@ -411,6 +431,34 @@ YAML
   k describe pod "$pod" | sed -n '/^Init Containers:/,/^Containers:/p'
 }
 
+# gateway_values <session>: values of the gateway install, with one worker.
+gateway_values() {
+  values_common "$1"
+  values_small
+  cat <<YAML
+ingress:
+  mode: gateway
+  domain: e2e.test
+  gateway:
+    name: e2e-gateway
+tls:
+  source: existingSecret
+  existingSecret: mooring-e2e-tls
+  image:
+    repository: $TLS_REPO
+    tag: $LOCAL_TAG
+    digest: ""
+    pullPolicy: Never
+workers:
+  names: [$WORKER]
+  idleTimeout: 300
+  wakeTimeout: 240
+modules:
+  github:
+    enabled: true
+YAML
+}
+
 # --- install 3: gateway mode with an existing TLS Secret ----------------------
 
 check_gateway() {
@@ -419,7 +467,7 @@ check_gateway() {
   tok_a="e2e-token-a-$RANDOM$RANDOM"
   tok_b="e2e-token-b-$RANDOM$RANDOM"
 
-  step "throwaway CA and a certificate for $GW_HOST"
+  step "throwaway CA and a certificate for $GW_HOST and the worker $WORKER_HOST"
   cat >"$work/ca.cnf" <<'CNF'
 [req]
 distinguished_name = dn
@@ -431,7 +479,7 @@ basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 CNF
-  printf 'subjectAltName = DNS:%s\nextendedKeyUsage = serverAuth\nbasicConstraints = CA:FALSE\n' "$GW_HOST" >"$work/tls.ext"
+  printf 'subjectAltName = DNS:%s,DNS:%s\nextendedKeyUsage = serverAuth\nbasicConstraints = CA:FALSE\n' "$GW_HOST" "$WORKER_HOST" >"$work/tls.ext"
   openssl req -x509 -config "$work/ca.cnf" -extensions ca -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -nodes -days 2 -keyout "$work/ca.key" -out "$work/ca.crt" 2>&1
   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$GW_HOST" \
@@ -471,28 +519,7 @@ YAML
   step "GitHub token Secret mooring-gw-github with token A"
   k create secret generic mooring-gw-github --from-literal=token="$tok_a" --dry-run=client -o yaml | k apply -f -
 
-  {
-    values_common "$s"
-    values_small
-    cat <<YAML
-ingress:
-  mode: gateway
-  domain: e2e.test
-  gateway:
-    name: e2e-gateway
-tls:
-  source: existingSecret
-  existingSecret: mooring-e2e-tls
-  image:
-    repository: $TLS_REPO
-    tag: $LOCAL_TAG
-    digest: ""
-    pullPolicy: Never
-modules:
-  github:
-    enabled: true
-YAML
-  } >"$work/values-$s.yaml"
+  gateway_values "$s" >"$work/values-$s.yaml"
   install "$s" "$work/values-$s.yaml"
   wait_ready "$pod" 300
   names="$(k get pod "$pod" -o json | jq -c '[(.spec.initContainers // [])[].name, .spec.containers[].name]')"
@@ -558,6 +585,126 @@ YAML
     return 1
   }
   [ "$(k get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="agent")].restartCount}')" = 0 ]
+  gateway_workers "$s"
+}
+
+# --- install 3, continued: a worker woken, held, idle and upgraded --------------
+
+# worker_replicas: the replicas of the worker's StatefulSet.
+worker_replicas() {
+  k get sts "mooring-gw-$WORKER" -o jsonpath='{.spec.replicas}'
+}
+
+# wait_replicas <n> <seconds>
+wait_replicas() {
+  local deadline=$((SECONDS + $2))
+  until [ "$(worker_replicas)" = "$1" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || {
+      echo "the worker still has $(worker_replicas) replica(s), wanted $1, after ${2}s"
+      return 1
+    }
+    sleep 3
+  done
+}
+
+# open_worker_connection <port>: a TLS connection to the activator for the
+# worker's host, kept open in the background until close_worker_connection;
+# returns when sshd's banner has arrived, that is, after the wake. Output in
+# $work/worker-conn.out.
+open_worker_connection() {
+  local port="$1" i
+  : >"$work/worker-conn.out"
+  timeout 600 openssl s_client -quiet -ign_eof -connect "127.0.0.1:$port" -servername "$WORKER_HOST" \
+    -verify_hostname "$WORKER_HOST" -CAfile "$work/ca.crt" -verify_return_error </dev/null >"$work/worker-conn.out" 2>&1 &
+  echo "$!" >>"$work/pids"
+  for ((i = 0; i < 100; i++)); do
+    grep -q '^SSH-2\.0-' "$work/worker-conn.out" && return 0
+    sleep 3
+  done
+  cat "$work/worker-conn.out"
+  echo "no SSH banner from the worker within 300 s"
+  return 1
+}
+
+close_worker_connection() {
+  kill_port_forwards
+}
+
+# Keep the timeout under Helm's ownership across upgrades. A separate
+# kubectl set env would conflict with Helm's server-side apply.
+install_short_idle() {
+  HELM_PLUGINS="$here" install "$1" "$work/values-$1.yaml" --post-renderer e2e-short-idle
+  k rollout status "deploy/mooring-$1-activator" --timeout=180s
+}
+
+# gateway_workers <session>: the worker starts awake and is put to sleep
+# when idle, is woken by a connection for its host (through the activator,
+# as the Gateway would pass it on), is not stopped while a connection is
+# open, can be held, and a helm upgrade neither wakes it nor puts it to
+# sleep nor loses its home.
+gateway_workers() {
+  local s="$1" code
+  step "worker $WORKER is created with one replica (no replicas in the chart; Kubernetes defaults to 1)"
+  [ "$(worker_replicas)" = 1 ]
+
+  step "the activator puts it to sleep when idle (20 s, checked every 30 s; at most 150 s)"
+  install_short_idle "$s"
+  wait_replicas 0 150
+  # A pod that is gone already may make `kubectl wait` complain.
+  k wait --for=delete "pod/mooring-$s-$WORKER-0" --timeout=120s || ! k get pod "mooring-$s-$WORKER-0"
+  # The activator logs the hold name, the host's first label.
+  k logs "deploy/mooring-$s-activator" | grep -F "$WORKER: idle for 20s, scaled to zero"
+
+  step "a TLS connection for $WORKER_HOST wakes it (at most 300 s)"
+  port_forward "mooring-$s-activator" 2222 "svc/mooring-$s-activator"
+  open_worker_connection "$PF_PORT"
+  [ "$(worker_replicas)" = 1 ]
+  k wait --for=condition=Ready "pod/mooring-$s-$WORKER-0" --timeout=120s
+  # With -verify_return_error, a bad certificate fails before the SSH banner.
+  k logs "deploy/mooring-$s-activator" | grep -F "$WORKER: woken"
+
+  step "ssh to the worker through the activator: its own session name, a marker in its home"
+  [ "$(ssh_tls_to "$WORKER_HOST" "$PF_PORT" 'bash -lc "printf %s \"\$MOORING_WORKER\""')" = "$WORKER" ]
+  ssh_tls_to "$WORKER_HOST" "$PF_PORT" 'touch ~/e2e-marker'
+
+  step "the hold port: a known worker answers 204, an unknown one 404"
+  port_forward "mooring-$s-activator" 8080 "svc/mooring-$s-activator"
+  code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PF_PORT/hold/$WORKER")"
+  [ "$code" = 204 ] || {
+    echo "POST /hold/$WORKER answered $code"
+    return 1
+  }
+  code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PF_PORT/hold/nobody")"
+  [ "$code" = 404 ] || {
+    echo "POST /hold/nobody answered $code"
+    return 1
+  }
+
+  step "an open connection keeps the worker awake past the idle timeout (70 s, two checks)"
+  sleep 70
+  [ "$(worker_replicas)" = 1 ]
+  grep -q '^SSH-2\.0-' "$work/worker-conn.out"
+
+  step "helm upgrade while awake keeps the worker at one replica"
+  install_short_idle "$s"
+  [ "$(worker_replicas)" = 1 ]
+
+  step "no connection and no hold: the activator puts the worker to sleep (at most 150 s)"
+  close_worker_connection
+  wait_replicas 0 150
+
+  step "helm upgrade while asleep does not wake it"
+  install "$s" "$work/values-$s.yaml"
+  k rollout status "deploy/mooring-$s-activator" --timeout=180s
+  sleep 10
+  [ "$(worker_replicas)" = 0 ]
+
+  step "a new connection wakes it again with its home intact"
+  port_forward "mooring-$s-activator" 2222 "svc/mooring-$s-activator"
+  open_worker_connection "$PF_PORT"
+  k wait --for=condition=Ready "pod/mooring-$s-$WORKER-0" --timeout=120s
+  ssh_tls_to "$WORKER_HOST" "$PF_PORT" 'test -e ~/e2e-marker'
+  close_worker_connection
 }
 
 # --- driver -----------------------------------------------------------------

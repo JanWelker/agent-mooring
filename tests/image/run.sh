@@ -2,14 +2,18 @@
 # shellcheck disable=SC2016 # scripts run inside the containers are single-quoted
 # Image tests, run by `make image` after the build:
 #
-#   tests/image/run.sh <public-image> <test-image>
+#   TLS_PROXY_IMAGE=<tls-proxy-image> tests/image/run.sh <public-image> <test-image>
 #
-# Public image: the empty pod (no module: sshd answers, no harness runs,
+# Every phase 2 run also asserts that the runtime env file holds no credential
+# and that the chart's MCP server reaches the selected client without its
+# secret. Public image: the empty pod (no module: sshd answers, no harness runs,
 # mooring-status is clean), phase 2 with every module enabled and no
 # network, every tool's version, /opt/mooring read-only, and no Claude Code,
-# Rex or Agent SDK files. Test image (Claude Code, OpenCode and Rex baked in): phase 2
+# OpenCode, Rex or Agent SDK files. Test image (Claude Code, OpenCode and Rex baked in): phase 2
 # with every module enabled after phase 1 from the baked copies, and each
-# module's test.sh with only that module and its `requires` enabled.
+# module's test.sh with only that module and its `requires` enabled; and
+# OpenCode at https://<host> beside ssh through the tls-proxy image as the
+# sidecar, with the MCP Secret rotated (check_opencode_https).
 #
 # Containers run as the chart runs them: uid 1000, read-only root, no
 # capabilities, tmpfs at /tmp and /run/mooring, a volume at /home/agent and
@@ -22,14 +26,17 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tests/image/run.sh <public-image> <test-image>" >&2
+  echo "usage: TLS_PROXY_IMAGE=<tls-proxy-image> tests/image/run.sh <public-image> <test-image>" >&2
   exit 2
 }
-[ "$#" -eq 2 ] && [ -n "$1" ] && [ -n "$2" ] || usage
+[ "$#" -eq 2 ] && [ -n "$1" ] && [ -n "$2" ] && [ -n "${TLS_PROXY_IMAGE:-}" ] || usage
 PUBLIC="$1"
 TEST="$2"
+TLS="$TLS_PROXY_IMAGE"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tests/image/checks.sh
+. "$here/checks.sh"
 root="$(cd "$here/../.." && pwd)"
 KEEP="${KEEP:-0}"
 # Unique per run, so parallel runs and leftovers do not collide.
@@ -106,7 +113,7 @@ make_etc() {
   cp "$work/id_ed25519.pub" "$d/ssh/authorized_keys"
   echo "# image test" >"$d/claude-code/CLAUDE.md"
   echo '{"update":"disable"}' >"$d/opencode/opencode.json"
-  echo '{"mcpServers": {"example": {"type": "http", "url": "https://mcp.example.com/mcp"}}}' >"$d/mcp/servers.json"
+  echo '{"mcpServers": {"example": {"type": "http", "url": "https://mcp.example.com/mcp", "headers": {"Authorization": "${DOCS_AUTH}"}}}}' >"$d/mcp/servers.json"
   chmod -R a+rX "$d"
 }
 
@@ -118,6 +125,8 @@ make_secrets() {
     mkdir -p "$d/$m"
     echo "image-test-$m-token" >"$d/$m/token"
   done
+  mkdir -p "$d/mcp"
+  echo "image-test-mcp-secret" >"$d/mcp/DOCS_AUTH"
   chmod -R a+rX "$d"
 }
 
@@ -306,7 +315,8 @@ check_empty_pod() {
 phase2() {
   local image="$1" label="$2" fetch="$3" modules="$4" c="$RUN_ID-phase2-$2" vol etc sec out
   out="$work/phase2-$label.out"
-  vol="$(new_volume "phase2-$label-home")"
+  # PHASE2_VOLUME reuses a home, as a pod does that switches clients.
+  vol="${PHASE2_VOLUME:-$(new_volume "phase2-$label-home")}"
   etc="$work/etc-$label"
   sec="$work/secrets-$label"
   make_etc "$etc"
@@ -333,6 +343,12 @@ phase2() {
       rc=0
       mooring-status || rc=$?
       echo "STATUS_EXIT=$rc"
+      # The runtime env file and the MCP configs of both clients, to assert
+      # on: the secrets mounted above must be in none of them.
+      [ ! -e /tmp/mooring/env ] || sed "s/^/ENV_FILE /" /tmp/mooring/env
+      for f in "$HOME/.claude.json" /tmp/mooring/opencode.json; do
+        if [ -s "$f" ]; then printf "CONFIG_JSON %s %s\n" "${f##*/}" "$(jq -c . "$f")"; fi
+      done
       for f in /tmp/mooring/status/*.json; do
         [ -e "$f" ] || continue
         n="${f##*/}"
@@ -409,10 +425,41 @@ check_phase2_public() {
   # openappa registers with Claude Code, which the public image does not
   # have and which phase 1 cannot fetch without network.
   assert_phase2 public "$all" "openappa"
+  assert_env_isolated public
   if ! grep -q 'claude is not installed' "$work/phase2-public.out"; then
     echo "openappa failed for another reason than the missing claude"
     return 1
   fi
+}
+
+# config_json <label> <file name>: the JSON phase2 printed for the file.
+config_json() {
+  sed -n "s/^CONFIG_JSON $2 //p" "$work/phase2-$1.out" | tail -n 1
+}
+
+# assert_mcp <label> <harness>: the chart's example server is in the harness's
+# config with the header as a variable reference, and no secret value is in any
+# printed config or env file.
+assert_mcp() {
+  local label="$1" harness="$2" json out="$work/phase2-$1.out"
+  if [ "$harness" = claude-code ]; then
+    json="$(config_json "$label" .claude.json)"
+    jq -e '.mcpServers.example | .url == "https://mcp.example.com/mcp" and .headers.Authorization == "${DOCS_AUTH}"' <<<"${json:-null}" >/dev/null || {
+      echo "$label: ~/.claude.json lacks the example MCP server: ${json:-missing}"
+      return 1
+    }
+  else
+    json="$(config_json "$label" opencode.json)"
+    jq -e '.mcp.servers.example | .type == "remote" and .headers.Authorization == "{env:DOCS_AUTH}" and .oauth == false' <<<"${json:-null}" >/dev/null || {
+      echo "$label: the OpenCode config lacks the example MCP server: ${json:-missing}"
+      return 1
+    }
+  fi
+  if grep -q 'image-test-mcp-secret' "$out"; then
+    echo "$label: the MCP secret value appears in the run output"
+    return 1
+  fi
+  echo "$label: the example MCP server is configured for $harness without its secret"
 }
 
 check_phase2_test() {
@@ -420,9 +467,50 @@ check_phase2_test() {
   all="$(all_with claude-code)"
   phase2 "$TEST" test yes "$all"
   assert_phase2 test "$all" ""
+  assert_mcp test claude-code
+  assert_env_isolated test
   all="$(all_with opencode)"
   phase2 "$TEST" opencode yes "$all"
   assert_phase2 opencode "$all" ""
+  assert_mcp opencode opencode
+  assert_env_isolated opencode
+}
+
+# One home volume switches from Claude Code to OpenCode and back, as a
+# release does after `harness` changes: each run configures its own client
+# from the same ConfigMap, the other client's state stays, and no run reuses
+# the other's MCP entries or leaks a secret.
+check_client_switch() {
+  local vol all servers
+  vol="$(new_volume switch-home)"
+  export PHASE2_VOLUME="$vol"
+  all="$(all_with claude-code)"
+  phase2 "$TEST" switch-a yes "$all"
+  assert_phase2 switch-a "$all" ""
+  assert_mcp switch-a claude-code
+  assert_env_isolated switch-a
+  # OpenAPPA registers its own server in addition to the chart's example.
+  # Compare the actual definitions on each restart, including the run when
+  # OpenCode owns the session and should leave Claude Code's file alone.
+  servers="$(config_json switch-a .claude.json | jq -ceS '.mcpServers | select(.appa and .example)')"
+  all="$(all_with opencode)"
+  phase2 "$TEST" switch-b yes "$all"
+  assert_phase2 switch-b "$all" ""
+  assert_mcp switch-b opencode
+  assert_env_isolated switch-b
+  [ "$(config_json switch-b .claude.json | jq -cS .mcpServers)" = "$servers" ] || {
+    echo "switch-b: OpenCode changed Claude Code's MCP servers"
+    return 1
+  }
+  all="$(all_with claude-code)"
+  phase2 "$TEST" switch-c yes "$all"
+  assert_phase2 switch-c "$all" ""
+  assert_mcp switch-c claude-code
+  [ "$(config_json switch-c .claude.json | jq -cS .mcpServers)" = "$servers" ] || {
+    echo "switch-c: Claude Code's MCP servers changed across the switch"
+    return 1
+  }
+  assert_env_isolated switch-c
 }
 
 # Every tools/*.yaml tool reports its pinned version; appa (openappa module)
@@ -499,41 +587,81 @@ check_opt_readonly() {
   '
 }
 
-# No Claude Code, Rex or Agent SDK files in the public image. The patterns
-# cover what 0.x shipped (git show 32f6d35:Dockerfile): /usr/local/bin/claude,
-# claude-agent-acp and claude-code-acp with node_modules/@anthropic-ai/
-# (claude-agent-sdk), and the Rex binary and pin; plus a baked copy
-# (/opt/mooring/baked) and the Python Agent SDK. Paths come from the
-# exported file system, so permissions hide nothing.
+# No Claude Code, OpenCode, Rex, Agent SDK or baked files in the public
+# image. Each product is its own assertion (tests/image/checks.sh), and every
+# one runs even after another failed. Paths come from the exported file
+# system, so permissions hide nothing. A failed export or an empty listing is
+# a failure, never an absence.
 check_no_proprietary() {
-  local c="$RUN_ID-export" hits
+  local c="$RUN_ID-export" class hits failed=0 n rc
   docker create --name "$c" "$PUBLIC" >/dev/null
-  docker export "$c" | tar -tf - >"$work/public-files.txt"
+  if ! docker export "$c" >"$work/public-image.tar"; then
+    docker rm -f "$c" >/dev/null 2>&1 || true
+    echo "docker export of the public image failed; absence is not verified"
+    return 1
+  fi
   docker rm -f "$c" >/dev/null
-  echo "$(wc -l <"$work/public-files.txt") paths in the public image"
-  # Strip only the allowed namespace prefix of the Apache-2.0 sandbox.
-  # The rest of each path still gets checked for nested packages or binaries.
-  hits="$(sed -E 's#^opt/mooring/plugins/openappa/sandbox/node_modules/@anthropic-ai/($|sandbox-runtime/)#sandbox-runtime/#' \
-    "$work/public-files.txt" | grep -E \
-      -e '(^|/)claude$' \
-      -e '(^|/)rex$' \
-      -e '(^|/)rex-linux-[^/]*$' \
-      -e '(^|/)rex\.env$' \
-      -e '@anthropic-ai(/|$)' \
-      -e 'claude-agent-(sdk|acp)' \
-      -e 'claude-code-acp' \
-      -e 'claude_agent_sdk' \
-      -e '(^|/)opt/mooring/baked(/|$)' || true)"
+  tar -tf "$work/public-image.tar" >"$work/public-files.txt" || {
+    echo "the exported file system could not be listed; absence is not verified"
+    return 1
+  }
+  rm -f "$work/public-image.tar"
+  n="$(wc -l <"$work/public-files.txt")"
+  echo "$n paths in the public image"
+  # The image has a shell, /usr/bin and /etc at least.
+  [ "$n" -gt 100 ] || {
+    echo "the listing is too short to verify an absence"
+    return 1
+  }
+  for class in "${PROPRIETARY_CLASSES[@]}"; do
+    if ! hits="$(proprietary_hits "$class" "$work/public-files.txt")"; then
+      echo "FAIL  $class: the listing could not be checked"
+      failed=1
+    elif [ -n "$hits" ]; then
+      echo "FAIL  $class files found:"
+      printf '%s\n' "$hits"
+      failed=1
+    else
+      echo "ok    no $class files"
+    fi
+  done
+  # The login shell's PATH, one product per command.
+  # `command -v` exits 1 for an absent command; any other status means the
+  # container did not run and proves nothing.
+  for class in claude opencode rex; do
+    rc=0
+    docker run --rm --network none --entrypoint bash "$PUBLIC" -lc "command -v $class" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0)
+        echo "FAIL  $class is on the PATH of a login shell"
+        failed=1
+        ;;
+      1) echo "ok    $class is not on the PATH of a login shell" ;;
+      *)
+        echo "FAIL  $class: the login shell check could not run (exit $rc)"
+        failed=1
+        ;;
+    esac
+  done
+  [ "$failed" -eq 0 ]
+}
+
+# The runtime environment file of a phase 2 run holds no credential: no
+# token variable, none of the secrets the run mounted. phase2 prints the file
+# as "ENV_FILE <line>" lines.
+assert_env_isolated() {
+  local label="$1" out="$work/phase2-$1.out" env="$work/env-$1" hits
+  sed -n 's/^ENV_FILE //p' "$out" >"$env"
+  hits="$(env_credential_hits "$env" image-test-github-token image-test-argocd-token image-test-mcp-secret)" || {
+    echo "$label: the runtime env file is missing or empty; isolation is not verified"
+    return 1
+  }
   if [ -n "$hits" ]; then
-    echo "proprietary files found:"
+    echo "$label: credentials in the runtime env file:"
     printf '%s\n' "$hits"
     return 1
   fi
-  echo "ok    no claude, rex, Agent SDK or baked files"
-  if docker run --rm --network none --entrypoint bash "$PUBLIC" -lc 'command -v claude || command -v rex'; then
-    echo "claude or rex is on the PATH of a login shell"
-    return 1
-  fi
+  echo "$label: the runtime env file holds no credential ($(wc -l <"$env") lines)"
 }
 
 # Each module's test.sh in the test image, with MOORING_MODULES set to the
@@ -565,6 +693,180 @@ check_module_tests() {
   fi
 }
 
+# OpenCode over HTTPS beside SSH, wired as a gateway-mode pod with
+# modules.opencode.https.enabled: one loopback-only network namespace
+# (--network none) shared by a holder container, the agent container of the
+# test image (sshd on 127.0.0.1:2223, the real OpenCode server on 4096) and
+# the tls-proxy image as the sidecar on 2222 with HTTP_ADDRESS. The holder
+# answers as the chart's MCP server on 127.0.0.1:8790, recording the
+# Authorization header it gets, and runs the clients: curl with and without
+# ALPN, ssh through openssl s_client. Then the MCP Secret is rotated and the
+# server restarted over SSH; the new value must reach the MCP server.
+check_opencode_https() {
+  local ns="$RUN_ID-oc-ns" c="$RUN_ID-oc-agent" tls="$RUN_ID-oc-tls" host=oc.image.test
+  local vol etc sec certs mods code i hits
+  local old="Bearer image-test-mcp-old" new="Bearer image-test-mcp-new"
+  trap 'rc=$?; [ "$rc" -eq 0 ] || { dump_container "'"$c"'"; section "docker logs '"$tls"'"; docker logs "'"$tls"'" 2>&1 | tail -n 50; }' EXIT
+  mods="$(order opencode mcp)"
+  vol="$(new_volume oc-home)"
+  etc="$work/etc-oc"
+  sec="$work/secrets-oc"
+  certs="$work/oc-tls"
+  make_etc "$etc"
+  echo '{"mcpServers": {"recorder": {"type": "http", "url": "http://127.0.0.1:8790/mcp", "headers": {"Authorization": "${DOCS_AUTH}"}}}}' >"$etc/mcp/servers.json"
+  make_secrets "$sec"
+  printf '%s\n' "$old" >"$sec/mcp/DOCS_AUTH"
+  mkdir -p "$certs"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj "/CN=$host" \
+    -addext "subjectAltName=DNS:$host" -keyout "$certs/tls.key" -out "$certs/tls.crt" 2>/dev/null
+  # Throwaway key; the distroless sidecar runs as another uid.
+  chmod 0755 "$certs"
+  chmod 0644 "$certs/tls.key" "$certs/tls.crt"
+
+  echo "phase 1 from the baked copies (MOORING_MODULES=$mods)"
+  docker run --rm --network none "${POD_ARGS[@]}" "${CHART_ENV[@]}" -e MOORING_MODULES="$mods" \
+    -v "$vol:/home/agent" --entrypoint mooring-fetch "$TEST"
+
+  echo "the pod: holder with the MCP recorder, agent container, tls sidecar"
+  docker run -d --name "$ns" --network none "${POD_ARGS[@]}" --entrypoint python3 "$TEST" -c '
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            self.rfile.read(n)
+        with open("/tmp/mcp-auth.log", "a") as f:
+            f.write((self.headers.get("Authorization") or "-") + "\n")
+        self.send_response(401)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    do_GET = do_POST = do_DELETE = answer
+    def log_message(self, *args):
+        pass
+http.server.ThreadingHTTPServer(("127.0.0.1", 8790), H).serve_forever()
+' >/dev/null
+  # CHART_ENV as gateway mode sets it, and the opencode module's env; the model
+  # catalog is the one built into the binary, as in modules/opencode/test.sh.
+  docker run -d --name "$c" --network "container:$ns" "${POD_ARGS[@]}" \
+    -e MOORING_SESSION=image-test -e MOORING_SSHD_LISTEN=127.0.0.1:2223 -e MOORING_SSH_DOMAIN="$host" \
+    -e MOORING_FETCH_MIRROR= -e MOORING_KUBERNETES_ACCESS=none -e MOORING_MODULES="$mods" \
+    -e MOORING_OPENCODE_PORT=4096 -e MOORING_OPENCODE_HTTPS=true -e OPENCODE_CONFIG=/tmp/mooring/opencode.json \
+    -e OPENCODE_DISABLE_MODELS_FETCH=1 \
+    -v "$vol:/home/agent" -v "$etc:/etc/mooring:ro" -v "$sec:/var/run/secrets/mooring:ro" "$TEST" >/dev/null
+  docker run -d --name "$tls" --network "container:$ns" --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -e HTTP_ADDRESS=127.0.0.1:4096 -v "$certs:/tls:ro" "$TLS" >/dev/null
+
+  # The clients in the holder: its own copy of the key, mode 0600.
+  docker exec -i "$ns" sh -c 'umask 077; cat >/tmp/id_ed25519' <"$work/id_ed25519"
+  docker exec -i "$ns" sh -c 'cat >/tmp/ca.crt' <"$certs/tls.crt"
+  # oc <script>: bash in the holder with https <curl options> <path> (the
+  # status code) and ssh_tls <command> defined. The password stays inside.
+  oc() {
+    docker exec -i -e HOST="$host" "$ns" bash -s <<SH
+set -euo pipefail
+https() {
+  local path="\${@: -1}"
+  curl -s -m 10 -o /dev/null -w '%{http_code} %{http_version}' --cacert /tmp/ca.crt \
+    --resolve "\$HOST:2222:127.0.0.1" "\${@:1:\$#-1}" "https://\$HOST:2222\$path" || true
+}
+ssh_tls() {
+  timeout 60 ssh -n -F /dev/null -i /tmp/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    -o "ProxyCommand=openssl s_client -quiet -connect 127.0.0.1:2222 -servername \$HOST -verify_hostname \$HOST -CAfile /tmp/ca.crt -verify_return_error" \
+    "agent@\$HOST" "\$@"
+}
+$1
+SH
+  }
+
+  echo "the server answers at https://$host through the sidecar (at most 120 s)"
+  for ((i = 0; ; i++)); do
+    code="$(oc 'https /api/info' || true)"
+    [ "$code" = "401 1.1" ] && break
+    [ "$(docker inspect -f '{{.State.Running}}' "$c")" = true ] || {
+      echo "the agent container exited"
+      return 1
+    }
+    [ "$i" -lt 60 ] || {
+      echo "no 401 over HTTP/1.1 from the OpenCode server within 120 s (last: $code)"
+      return 1
+    }
+    sleep 2
+  done
+  echo "ok    HTTPS with ALPN http/1.1 reaches the server, which wants a password"
+  code="$(oc 'https --no-alpn /api/info' || true)"
+  [ "$code" = "401 1.1" ] || {
+    echo "a client without ALPN got $code"
+    return 1
+  }
+  echo "ok    HTTPS without ALPN reaches the server too"
+
+  echo "ssh over the same port: no ALPN, sshd answers, and the server is the managed service"
+  code="$(oc 'ssh_tls "opencode service status"' || true)"
+  grep -qxF "http://127.0.0.1:4096" <<<"$code" || {
+    echo "opencode service status over ssh: $code"
+    return 1
+  }
+  code="$(oc 'pw="$(ssh_tls "opencode service get password")"; [ "${#pw}" -ge 32 ]; https -u "opencode:$pw" /api/info' || true)"
+  [ "$code" = "200 1.1" ] || {
+    echo "the password read over ssh did not open the API over HTTPS: $code"
+    return 1
+  }
+  code="$(oc 'https -u opencode:wrong /api/info' || true)"
+  [ "$code" = "401 1.1" ] || {
+    echo "a wrong password got $code"
+    return 1
+  }
+  echo "ok    the password read over ssh opens the API over HTTPS; a wrong one does not"
+
+  # The server connects to its MCP servers at start; asking for their state
+  # also does. mcp_seen <value>: the recorder got it after the last MARK
+  # line (the whole log before the first).
+  mcp_seen() {
+    docker exec -i "$ns" sh -c 'v="$(cat)"; tac /tmp/mcp-auth.log 2>/dev/null | sed "/^MARK\$/q" | grep -qxF -- "$v"' <<<"$1"
+  }
+  wait_mcp() {
+    for ((i = 0; i < 45; i++)); do
+      oc 'pw="$(ssh_tls "opencode service get password")"; https -u "opencode:$pw" /api/mcp >/dev/null' || true
+      mcp_seen "$1" && return 0
+      sleep 2
+    done
+    return 1
+  }
+  wait_mcp "$old" || {
+    echo "the MCP server never got the mounted secret as its Authorization header"
+    return 1
+  }
+  echo "ok    the MCP server got the mounted secret from OpenCode"
+
+  echo "rotate the MCP Secret, stop the service over ssh; session main starts it again"
+  printf '%s\n' "$new" >"$sec/mcp/DOCS_AUTH"
+  oc 'ssh_tls "opencode service stop"' || true
+  # The old server has stopped; session.sh waits 10 s before the new one.
+  docker exec "$ns" sh -c 'echo MARK >>/tmp/mcp-auth.log'
+  wait_mcp "$new" || {
+    echo "the restarted server did not send the rotated secret"
+    return 1
+  }
+  if mcp_seen "$old"; then
+    echo "the old secret was still sent after the restart"
+    return 1
+  fi
+  echo "ok    the restarted server sends the rotated secret and not the old one"
+
+  docker exec "$c" cat /tmp/mooring/env >"$work/env-oc"
+  hits="$(env_credential_hits "$work/env-oc" "$old" "$new" image-test-github-token image-test-argocd-token)" || {
+    echo "the runtime env file is missing or empty; isolation is not verified"
+    return 1
+  }
+  [ -z "$hits" ] || {
+    echo "credentials in the runtime env file:"
+    printf '%s\n' "$hits"
+    return 1
+  }
+  echo "ok    the runtime env file holds neither MCP secret"
+}
+
 # --- driver -----------------------------------------------------------------
 
 PASSED=()
@@ -589,7 +891,7 @@ run_check() {
 
 main() {
   local img
-  for img in "$PUBLIC" "$TEST"; do
+  for img in "$PUBLIC" "$TEST" "$TLS"; do
     docker image inspect "$img" >/dev/null 2>&1 || {
       echo "image $img is not in the local Docker daemon; pull or build it first" >&2
       exit 1
@@ -606,8 +908,10 @@ main() {
   run_check "public: phase 2 with every module, --network none" check_phase2_public
   run_check "public: tool versions" check_tools
   run_check "public: /opt/mooring read-only" check_opt_readonly
-  run_check "public: no claude, Rex or Agent SDK files" check_no_proprietary
+  run_check "public: no claude, OpenCode, Rex or Agent SDK files" check_no_proprietary
   run_check "test: phase 1 from the baked copies and phase 2 with every module, --network none" check_phase2_test
+  run_check "test: Claude Code, OpenCode and Claude Code again on one home, shared MCP" check_client_switch
+  run_check "test: OpenCode over HTTPS beside SSH through the tls sidecar, MCP secret rotation" check_opencode_https
   run_check "test: each module's test.sh" check_module_tests
 
   printf '\n=== SUMMARY: %s passed, %s failed\n' "${#PASSED[@]}" "${#FAILED[@]}"

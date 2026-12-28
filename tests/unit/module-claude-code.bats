@@ -15,6 +15,7 @@
 #   first start                                  claude --remote-control mooring-<session> --name mooring-<session> --continue
 #   --continue fails (no conversation yet)       the same command without --continue
 #   mcp secretEnv files                          exported to claude only, not written to the env file
+#   mcp secret rotated while claude runs         the restarted claude gets the new value
 #   hold file ~/.mooring-hold                    claude not started, message
 #   openappa enabled                             ~/.local/bin/clappa runs instead of claude; missing clappa: message, claude not started
 # statusline.sh:
@@ -136,6 +137,29 @@ setup() {
   [ "$status" -eq 0 ]
   logged 'env DOCS_AUTH=Bearer s3cret'
   [ ! -e "$MOORING_ENV_FILE" ] || ! grep -q s3cret "$MOORING_ENV_FILE"
+}
+
+@test "session: a rotated MCP secret reaches the next Claude start, not the env file" {
+  mkdir -p "$MOORING_TOKEN_DIR/mcp" "$BATS_TEST_TMPDIR/bin"
+  printf 'Bearer old\n' >"$MOORING_TOKEN_DIR/mcp/DOCS_AUTH"
+  # The first claude sees the old value and the Secret is rotated while it
+  # runs; the second sees the new one and sets the hold file. The restart
+  # pause (10 s after a quick exit) is skipped.
+  cat >"$BATS_TEST_TMPDIR/bin/claude" <<'SH'
+#!/bin/bash
+echo "DOCS_AUTH=$DOCS_AUTH" >>"$HOME/seen"
+if [ "$(wc -l <"$HOME/seen")" -eq 1 ]; then
+  printf 'Bearer new\n' >"$MOORING_TOKEN_DIR/mcp/DOCS_AUTH"
+else
+  touch "$HOME/.mooring-hold"
+fi
+SH
+  printf '#!/bin/sh\n[ "$1" = 10 ] || exec %s "$@"\n' "$(command -v sleep)" >"$BATS_TEST_TMPDIR/bin/sleep"
+  chmod +x "$BATS_TEST_TMPDIR/bin/"*
+  MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/bin:$MOORING_SYSTEM_PATH" run "$mod/session.sh" </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/seen")" = $'DOCS_AUTH=Bearer old\nDOCS_AUTH=Bearer new' ]
+  [ ! -e "$MOORING_ENV_FILE" ] || ! grep -q Bearer "$MOORING_ENV_FILE"
 }
 
 @test "session: the hold file keeps Claude from starting" {

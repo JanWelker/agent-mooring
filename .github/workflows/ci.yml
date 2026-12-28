@@ -50,6 +50,12 @@ env:
   # client stays within one minor version of it.
   # renovate: datasource=github-releases depName=kubernetes/kubernetes
   KUBECTL_VERSION: v1.29.15
+  # A current supported Kubernetes for the second pass of the e2e job: the
+  # node image is the one the kind release above lists (digest from its
+  # release notes), and kubectl is the same minor version. Update both
+  # together with KIND_VERSION; keep the 1.29 minimum above.
+  KIND_CURRENT_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  KUBECTL_CURRENT_VERSION: v1.37.0
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
   # Run by `make go` through `go run`, so the job needs only the Go that
@@ -188,6 +194,23 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubectl" "$url"
           echo "$(curl -fsSL --retry 3 "$url.sha256")  $RUNNER_TEMP/kubectl" | sha256sum -c --strict -
           install -m 0755 "$RUNNER_TEMP/kubectl" "$bin/kubectl"
+          # kubectl may differ by one minor version from the cluster; the
+          # current-version pass needs its own.
+          mkdir -p "$RUNNER_TEMP/bin-current"
+          url="https://dl.k8s.io/release/${KUBECTL_CURRENT_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubectl-current" "$url"
+          echo "$(curl -fsSL --retry 3 "$url.sha256")  $RUNNER_TEMP/kubectl-current" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/kubectl-current" "$RUNNER_TEMP/bin-current/kubectl"
           kind version
           kubectl version --client
-      - run: make e2e
+      - name: End-to-end on the minimum Kubernetes (1.29)
+        run: make e2e
+      - name: End-to-end on a current Kubernetes
+        # The images of the first pass are reused. The local kind cluster
+        # does not enforce NetworkPolicies and has no Gateway controller
+        # (see tests/e2e/kind.sh for what the suite covers).
+        env:
+          KIND_NODE_IMAGE: ${{ env.KIND_CURRENT_NODE_IMAGE }}
+        run: |
+          PATH="$RUNNER_TEMP/bin-current:$PATH" kubectl version --client
+          PATH="$RUNNER_TEMP/bin-current:$PATH" tests/e2e/kind.sh agent-mooring:e2e agent-mooring-tls-proxy:e2e
