@@ -203,12 +203,15 @@ returns JSON with
   egress      list of {host, ports}
   files       list of {module, path, mode, content}
   secrets     list of {module, name, key, path}
+  backgroundSecrets  sorted names of the modules whose secrets the background
+              sidecar mounts, from each fragment's backgroundSecrets
   settings    deep-merged Claude Code managed settings (name order, later wins)
   http        {module, port} of the one module with an http key, else absent
   ciliumEgress  raw Cilium egress rules
 It fails on an unknown kind, a missing required module, two harnesses, two
-modules with an http key, and an env name set by two modules or by a module
-and the chart.
+modules with an http key, an env name set by two modules or by a module
+and the chart, and a backgroundSecrets entry in a fragment without
+background: true or naming a module that is not enabled.
 */}}
 {{/*
 mooring.reservedEnv: JSON list of the env names the chart or the image sets,
@@ -225,7 +228,7 @@ which neither a module fragment nor extraEnv may set.
 {{- $reserved := include "mooring.reservedEnv" . | fromJsonArray -}}
 {{- $harnesses := list -}}
 {{- $envOwner := dict -}}
-{{- $out := dict "fetch" false "background" false "env" dict "egress" list "files" list "secrets" list "settings" dict "ciliumEgress" list -}}
+{{- $out := dict "fetch" false "background" false "env" dict "egress" list "files" list "secrets" list "backgroundSecrets" list "settings" dict "ciliumEgress" list -}}
 {{- range $name := $names -}}
 {{- $f := index $frags $name -}}
 {{- if not (has ($f.kind | default "") $kinds) -}}
@@ -258,6 +261,12 @@ which neither a module fragment nor extraEnv may set.
 {{- range $s := $f.secrets | default list -}}
 {{- $_ := set $out "secrets" (append $out.secrets (dict "module" $name "name" $s.name "key" $s.key "path" ($s.path | default "token"))) -}}
 {{- end -}}
+{{- range $b := $f.backgroundSecrets | default list -}}
+{{- if not $f.background -}}
+{{- fail (printf "modules.%s: backgroundSecrets needs background: true in the fragment" $name) -}}
+{{- end -}}
+{{- $_ := set $out "backgroundSecrets" (append $out.backgroundSecrets $b | uniq | sortAlpha) -}}
+{{- end -}}
 {{- with $f.settings -}}
 {{- $_ := mergeOverwrite $out.settings (deepCopy .) -}}
 {{- end -}}
@@ -288,6 +297,11 @@ which neither a module fragment nor extraEnv may set.
 {{- $deps = append $deps $r -}}
 {{- end -}}
 {{- $_ := set $f "requires" $deps -}}
+{{- range $b := $f.backgroundSecrets | default list -}}
+{{- if not (hasKey $frags $b) -}}
+{{- fail (printf "modules.%s: backgroundSecrets names modules.%s, which is not enabled" $name $b) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- $order := list -}}
 {{- range $i := until (len $names) -}}
@@ -549,7 +563,11 @@ work unchanged. The pod itself sets automountServiceAccountToken: false.
   readOnly: true
 {{- end -}}
 
-{{/* Volume mounts shared by background and agent. Takes the merged modules. */}}
+{{/*
+Volume mounts of the agent container, and through
+mooring.backgroundVolumeMounts of the background sidecar. Takes the merged
+modules.
+*/}}
 {{- define "mooring.agentVolumeMounts" -}}
 - name: home
   mountPath: /home/agent
@@ -566,4 +584,22 @@ work unchanged. The pod itself sets automountServiceAccountToken: false.
   readOnly: true
 {{- end }}
 {{- include "mooring.secretMounts" . }}
+{{- end -}}
+
+{{/*
+Volume mounts of the background sidecar: the agent's, but only the module
+secrets named by a fragment's backgroundSecrets. Phase 3 clones and calls
+the GitHub API; it needs no Argo CD, MCP or other token. Takes the merged
+modules.
+*/}}
+{{- define "mooring.backgroundVolumeMounts" -}}
+{{- $keep := list -}}
+{{- range $s := .secrets -}}
+{{- if has $s.module $.backgroundSecrets -}}
+{{- $keep = append $keep $s -}}
+{{- end -}}
+{{- end -}}
+{{- $m := deepCopy . -}}
+{{- $_ := set $m "secrets" $keep -}}
+{{- include "mooring.agentVolumeMounts" $m -}}
 {{- end -}}

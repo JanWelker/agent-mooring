@@ -52,7 +52,10 @@ with `fromYaml`. Keys: `kind` (required, equal to `module.yaml`),
 `module.yaml` has a `fetch` section), `background` (`true` exactly when the
 module has `background.sh`), `env`, `egress`, `ciliumEgress`, `files`
 (below `/etc/mooring/<name>/`), `secrets` (`{name, key, path?}`, mounted
-below `/var/run/secrets/mooring/<name>/`), `settings` (merged into Claude
+below `/var/run/secrets/mooring/<name>/` in the `agent` container),
+`backgroundSecrets` (names of enabled modules whose `secrets` the
+`background` sidecar also mounts; only with `background: true`, so phase 3
+gets the credentials it uses and no other), `settings` (merged into Claude
 Code's managed settings), `http` (`{port}`: in gateway mode the `tls` sidecar
 passes HTTPS for the pod's host on to this loopback port; one module at
 most). `kind`, `requires`, `fetch` and `background` are

@@ -9,10 +9,13 @@
 #   removed token                                exit 1 after being 0 (the file is read per call)
 #   rotated token                                the new value on the next call
 #   no argument, empty argument, two arguments   exit 2, usage
-# gh wrapper (rootfs/usr/local/bin/gh), real gh replaced by a script that prints GH_TOKEN:
-#   token mounted                                GH_TOKEN is the token, arguments passed on
-#   token removed                                an inherited GH_TOKEN is dropped
-#   no token, nothing inherited                  GH_TOKEN unset
+# gh wrapper (rootfs/usr/local/bin/gh), real gh replaced by a script that prints
+# the token variables gh reads:
+#   token mounted                                GH_TOKEN and GITHUB_TOKEN are the token, arguments passed on
+#   inherited aliases, token mounted             replaced by the token; enterprise ones dropped
+#   token rotated                                the new value on the next call
+#   token missing, blank or removed              every inherited alias dropped
+#   no token, nothing inherited                  all unset
 # argocd wrapper: the same with ARGOCD_AUTH_TOKEN.
 
 bats_require_minimum_version 1.5.0
@@ -23,7 +26,7 @@ setup() {
   tok="$REPO_ROOT/rootfs/usr/local/bin/mooring-token"
   cat >"$BATS_TEST_TMPDIR/real" <<'SH'
 #!/usr/bin/env bash
-echo "args=$* GH_TOKEN=${GH_TOKEN-unset} ARGOCD_AUTH_TOKEN=${ARGOCD_AUTH_TOKEN-unset}"
+echo "args=$* GH_TOKEN=${GH_TOKEN-unset} GITHUB_TOKEN=${GITHUB_TOKEN-unset} GH_ENTERPRISE_TOKEN=${GH_ENTERPRISE_TOKEN-unset} GITHUB_ENTERPRISE_TOKEN=${GITHUB_ENTERPRISE_TOKEN-unset} ARGOCD_AUTH_TOKEN=${ARGOCD_AUTH_TOKEN-unset}"
 SH
   chmod +x "$BATS_TEST_TMPDIR/real"
   export MOORING_REAL_GH="$BATS_TEST_TMPDIR/real" MOORING_REAL_ARGOCD="$BATS_TEST_TMPDIR/real"
@@ -90,20 +93,50 @@ SH
   [ "$status" -eq 2 ]
 }
 
+gh_none="GH_TOKEN=unset GITHUB_TOKEN=unset GH_ENTERPRISE_TOKEN=unset GITHUB_ENTERPRISE_TOKEN=unset"
+
+# Runs the gh wrapper with every token alias inherited as `old`.
+gh_inherited() {
+  GH_TOKEN=old GITHUB_TOKEN=old GH_ENTERPRISE_TOKEN=old GITHUB_ENTERPRISE_TOKEN=old \
+    run "$REPO_ROOT/rootfs/usr/local/bin/gh" "$@"
+}
+
 @test "gh wrapper: exports the current token and passes the arguments" {
   token github tok1
   run "$REPO_ROOT/rootfs/usr/local/bin/gh" pr list
   [ "$status" -eq 0 ]
-  [[ "$output" == "args=pr list GH_TOKEN=tok1 "* ]]
-  token github tok2
-  run "$REPO_ROOT/rootfs/usr/local/bin/gh" x
-  [[ "$output" == "args=x GH_TOKEN=tok2 "* ]]
+  [[ "$output" == "args=pr list GH_TOKEN=tok1 GITHUB_TOKEN=tok1 GH_ENTERPRISE_TOKEN=unset GITHUB_ENTERPRISE_TOKEN=unset "* ]]
 }
 
-@test "gh wrapper: without a token an inherited GH_TOKEN is dropped" {
-  GH_TOKEN=old run "$REPO_ROOT/rootfs/usr/local/bin/gh" x
+@test "gh wrapper: inherited aliases follow the mounted token, also after rotation" {
+  token github tok1
+  gh_inherited x
   [ "$status" -eq 0 ]
-  [[ "$output" == "args=x GH_TOKEN=unset "* ]]
+  [[ "$output" == "args=x GH_TOKEN=tok1 GITHUB_TOKEN=tok1 GH_ENTERPRISE_TOKEN=unset GITHUB_ENTERPRISE_TOKEN=unset "* ]]
+  token github tok2
+  gh_inherited x
+  [[ "$output" == "args=x GH_TOKEN=tok2 GITHUB_TOKEN=tok2 GH_ENTERPRISE_TOKEN=unset GITHUB_ENTERPRISE_TOKEN=unset "* ]]
+}
+
+@test "gh wrapper: a missing, blank or removed token drops every inherited alias" {
+  gh_inherited x
+  [ "$status" -eq 0 ]
+  [[ "$output" == "args=x $gh_none "* ]]
+  token github $' \n\t'
+  gh_inherited x
+  [[ "$output" == "args=x $gh_none "* ]]
+  token github tok1
+  gh_inherited x
+  [[ "$output" == "args=x GH_TOKEN=tok1 "* ]]
+  rm "$MOORING_TOKEN_DIR/github/token"
+  gh_inherited x
+  [[ "$output" == "args=x $gh_none "* ]]
+}
+
+@test "gh wrapper: without a token and nothing inherited nothing is set" {
+  run "$REPO_ROOT/rootfs/usr/local/bin/gh" x
+  [ "$status" -eq 0 ]
+  [[ "$output" == "args=x $gh_none "* ]]
 }
 
 @test "argocd wrapper: exports the token, drops an inherited one without it" {

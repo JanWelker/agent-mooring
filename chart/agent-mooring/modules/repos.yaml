@@ -2,6 +2,8 @@
 kind: integration
 requires: [github]
 background: true
+# The Secrets the background sidecar mounts: only the GitHub token.
+backgroundSecrets: [github]
 {{- $lines := list }}
 {{- range .Module.list }}
 {{- $lines = append $lines (ternary (printf "%s@%s" .repo .path) .repo (not (empty .path))) }}

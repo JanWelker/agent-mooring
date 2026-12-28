@@ -102,7 +102,8 @@ wait_for_log() {
 }
 
 @test "the env file quotes values and leaves out HOME, tokens and phase variables" {
-  export GH_TOKEN=secret-token ARGOCD_AUTH_TOKEN=argo-secret FOO="a'b c" MOORING_MODULES=""
+  export GH_TOKEN=secret-token GITHUB_TOKEN=secret-token2 GH_ENTERPRISE_TOKEN=secret-token3 \
+    GITHUB_ENTERPRISE_TOKEN=secret-token4 ARGOCD_AUTH_TOKEN=argo-secret FOO="a'b c" MOORING_MODULES=""
   run "$entry"
   [ "$status" -eq 0 ]
   [ "$(stat -c %a "$MOORING_RUN_DIR/env")" = 600 ]

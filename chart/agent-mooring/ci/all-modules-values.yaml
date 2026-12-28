@@ -18,6 +18,7 @@ networkPolicy:
     - 169.254.0.0/16
 rbac:
   access: write
+  manageIngresses: true
 secrets:
   source: externalSecrets
   externalSecrets:

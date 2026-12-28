@@ -262,7 +262,8 @@
       "properties": {
         "create": { "type": "boolean" },
         "serviceAccountName": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$", "maxLength": 253 },
-        "access": { "enum": ["none", "read", "write"] }
+        "access": { "enum": ["none", "read", "write"] },
+        "manageIngresses": { "type": "boolean" }
       }
     },
     "persistence": {

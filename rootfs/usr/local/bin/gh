@@ -1,13 +1,15 @@
 #!/bin/bash
 # gh with the current GitHub token, read on every call through mooring-token,
 # so a rotated token needs no restart. git's credential helper calls this
-# wrapper too. Without a token, an inherited GH_TOKEN is dropped.
+# wrapper too. gh reads GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN and
+# GITHUB_ENTERPRISE_TOKEN: every inherited one is dropped, then GH_TOKEN and
+# GITHUB_TOKEN carry the mounted token, so gh and anything it starts see the
+# same credential. Without a token none is set.
 set -euo pipefail
 
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 if token="$(mooring-token github 2>/dev/null)"; then
-  export GH_TOKEN="$token"
-else
-  unset GH_TOKEN
+  export GH_TOKEN="$token" GITHUB_TOKEN="$token"
 fi
 unset token
 exec "${MOORING_REAL_GH:-/usr/bin/gh}" "$@"

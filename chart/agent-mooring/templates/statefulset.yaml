@@ -143,8 +143,9 @@ spec:
             {{- toYaml .Values.resources.background | nindent 12 }}
           securityContext:
             {{- include "mooring.containerSecurityContext" . | nindent 12 }}
+          # Only the module secrets the fragments name in backgroundSecrets.
           volumeMounts:
-            {{- include "mooring.agentVolumeMounts" $m | nindent 12 }}
+            {{- include "mooring.backgroundVolumeMounts" $m | nindent 12 }}
         {{- end }}
       {{- end }}
       containers:

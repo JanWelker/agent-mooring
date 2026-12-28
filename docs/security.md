@@ -152,6 +152,17 @@ and Git's credential helper read the file on every call. They pass the
 token to the program in its environment and keep it out of the PVC,
 `/tmp/mooring/env` and `~/.gitconfig`.
 
+The `gh` wrapper first drops any inherited `GH_TOKEN`, `GITHUB_TOKEN`,
+`GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN`, then sets `GH_TOKEN`
+and `GITHUB_TOKEN` to the mounted token. A rotated file is used on the next
+call; a missing or blank file leaves all four unset, so a stale value cannot
+outlive the Secret.
+
+The `agent` container mounts every module Secret. The `background` sidecar
+mounts only those a background fragment names in `backgroundSecrets`: the
+GitHub token for `github`, `repos` and `skills`. The Argo CD and MCP Secrets
+never reach it, and `fetch` mounts none.
+
 The file is readable by group 1000, so any command the agent runs can read
 it. Treat the token as the agent's own credential:
 
@@ -257,7 +268,18 @@ namespaced Role and RoleBinding, never a ClusterRole.
 | --- | --- | --- |
 | `none` (default) | No | None |
 | `read` | In the `agent` container | `get`, `list` and `watch` on pods, pod logs, services, endpoints, configmaps, events, PVCs, ServiceAccounts, workloads (Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs), Ingresses, NetworkPolicies and Gateway API routes |
-| `write` | In the `agent` container | The same, plus `create`, `update`, `patch` and `delete` on pods, pod logs, services, endpoints, configmaps, events, PVCs, workloads and Ingresses, and `create` on `pods/exec` and `pods/portforward`. NetworkPolicies, HTTPRoutes, TLSRoutes and ServiceAccounts stay read-only |
+| `write` | In the `agent` container | The same, plus `create`, `update`, `patch` and `delete` on pods, pod logs, services, configmaps, events, PVCs and workloads, and `create` on `pods/exec` and `pods/portforward`. Endpoints, Ingresses, NetworkPolicies, HTTPRoutes, TLSRoutes and ServiceAccounts stay read-only |
+
+`rbac.manageIngresses: true` adds `create`, `update`, `patch` and `delete`
+on Ingresses. It needs `rbac.access: write`; the render fails otherwise.
+Endpoints stay read-only in every case: the control plane writes them for a
+Service, and a hand-written Endpoints object would send a Service's traffic
+anywhere.
+
+**Upgrading from 2.4 or earlier with `write`.** Those versions also wrote
+Endpoints and Ingresses. If the agent manages Ingresses, add
+`rbac.manageIngresses: true` to the values. Nothing replaces the Endpoints
+rights; create a Service with a selector instead.
 
 The pod never automounts a token. When `rbac.access` is not `none`, the
 chart projects the ServiceAccount token, `ca.crt` and `namespace` into the
@@ -275,8 +297,9 @@ The Role never names Secrets. Know the limits:
   a pod can mount any Secret there and runs outside the session's network
   policy, which selects the session pod by its labels. It can exec into and
   port-forward to every pod in the namespace, including other sessions, and
-  read their token files. It can patch its own StatefulSet. It can create an
-  Ingress, which an ingress controller may publish.
+  read their token files. It can patch its own StatefulSet. With
+  `rbac.manageIngresses` it can create an Ingress, which an ingress
+  controller may publish.
 - So give each session with `write` its own namespace, and enforce the Pod
   Security `restricted` level on that namespace, so the pods the agent
   creates cannot run privileged, mount host paths or run as root:

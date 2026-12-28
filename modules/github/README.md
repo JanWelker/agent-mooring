@@ -11,9 +11,13 @@ token's user.
 | 3, background | `background.sh` | Sets `user.name` and `user.email` (`<id>+<login>@users.noreply.github.com`) from `gh api user` when `user.email` is not set |
 
 `/usr/local/bin/gh` reads `/var/run/secrets/mooring/github/token` through
-`mooring-token` on every call, so a rotated token needs no restart, and
-drops an inherited `GH_TOKEN` when the file is gone. The token is never
-written to the PVC or the env file.
+`mooring-token` on every call, so a rotated token needs no restart. It drops
+any inherited `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and
+`GITHUB_ENTERPRISE_TOKEN`, then sets `GH_TOKEN` and `GITHUB_TOKEN` to the
+mounted token; a missing or blank file leaves all four unset. The token is
+never written to the PVC or the env file. The `background` sidecar mounts
+only this token, because the fragments of `github`, `repos` and `skills`
+name it in `backgroundSecrets`.
 
 ## Values
 

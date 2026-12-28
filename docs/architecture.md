@@ -56,7 +56,7 @@ available to `fetch`.
 | `/run/mooring` | emptyDir, 64Mi | Runtime links, such as the Claude Code plugin directory |
 | `/etc/mooring` | ConfigMap, read-only | `ssh/authorized_keys` and the files each module declares |
 | `/etc/claude-code` | ConfigMap, read-only | Claude Code's managed settings, when a module contributes any |
-| `/var/run/secrets/mooring/<module>/` | Secret, read-only | The `github` or `argocd` token, or one file per `mcp.secretEnv` name |
+| `/var/run/secrets/mooring/<module>/` | Secret, read-only | The `github` or `argocd` token, or one file per `mcp.secretEnv` name. `background` mounts only the Secrets a fragment names in `backgroundSecrets` (the GitHub token) |
 
 The `tls` container mounts only the certificate Secret at `/tls`. With
 `rbac.access` not `none`, the `agent` container also gets the projected
