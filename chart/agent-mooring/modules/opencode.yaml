@@ -33,3 +33,8 @@ files:
   - path: opencode.json
     mode: 0644
     content: {{ mergeOverwrite $defaults (deepCopy .Module.config) | toPrettyJson | toJson }}
+{{- with .Values.agentsMd }}
+  - path: AGENTS.md
+    mode: 0644
+    content: {{ . | toJson }}
+{{- end }}

@@ -8,6 +8,7 @@
 #   existing service.json                        password and other keys kept; repeatable
 #   broken service.json                          exit 1, file unchanged, no .tmp left
 #   port not a number or outside 1024-65535      exit 1, nothing written
+#   global instructions                         link the mounted guide without replacing user files or links
 # session.sh:
 #   start                                        opencode serve --service, after the hint with the port and the SSH host
 #   no MOORING_SSH_DOMAIN                        the hint names -p 2222 agent@<address>
@@ -58,6 +59,44 @@ setup() {
   [ "$status" -eq 0 ]
   [ "$(jqf "$state" '.port')" = 4500 ]
   [[ "$output" == *"127.0.0.1:4500"* ]]
+}
+
+@test "configure: the shared guide takes precedence over a legacy fallback; opt-out removes only the managed link" {
+  local src="$MOORING_ETC_DIR/opencode/AGENTS.md" dest="${state%/*}/AGENTS.md"
+  mkdir -p "${src%/*}" "$HOME/.claude"
+  echo legacy >"$HOME/.claude/CLAUDE.md"
+  echo shared >"$src"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(readlink "$dest")" = "$src" ]
+  echo updated >"$src"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$dest")" = updated ]
+  rm "$src"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ ! -L "$dest" ]
+  [ "$(cat "$HOME/.claude/CLAUDE.md")" = legacy ]
+}
+
+@test "configure: existing global instructions and user symlinks survive enabling and disabling the guide" {
+  local src="$MOORING_ETC_DIR/opencode/AGENTS.md" dest="${state%/*}/AGENTS.md"
+  mkdir -p "${src%/*}" "${dest%/*}"
+  echo mine >"$dest"
+  echo shared >"$src"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$dest")" = mine ]
+  rm "$dest"
+  ln -s "$HOME/custom.md" "$dest"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(readlink "$dest")" = "$HOME/custom.md" ]
+  rm "$src"
+  run "$mod/configure.sh"
+  [ "$status" -eq 0 ]
+  [ "$(readlink "$dest")" = "$HOME/custom.md" ]
 }
 
 @test "configure: the password and other keys of the service file stay" {

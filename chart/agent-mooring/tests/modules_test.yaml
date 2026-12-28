@@ -39,9 +39,23 @@ tests:
         template: configmap.yaml
       - matchRegex: {path: 'data["managed-settings.json"]', pattern: '"Bash\(git \* push \* --force\*\)"'}
         template: configmap.yaml
-      - matchRegex: {path: 'data["claude-code.CLAUDE.md"]', pattern: "^# Subagents\\n"}
+      - matchRegex: {path: 'data["claude-code.CLAUDE.md"]', pattern: 'AGENTS\.md'}
         template: configmap.yaml
-      - matchRegex: {path: 'data["claude-code.CLAUDE.md"]', pattern: "`model` parameter"}
+      - matchRegex: {path: 'data["claude-code.CLAUDE.md"]', pattern: '## Subagents'}
+        template: configmap.yaml
+  - it: claude-code uses the shared instructions by default
+    set:
+      agentsMd: "# Shared rules\n"
+      modules.claude-code.enabled: true
+    asserts:
+      - equal: {path: 'data["claude-code.CLAUDE.md"]', value: "# Shared rules\n"}
+        template: configmap.yaml
+  - it: claude-code respects an empty shared guide
+    set:
+      agentsMd: ""
+      modules.claude-code.enabled: true
+    asserts:
+      - notExists: {path: 'data["claude-code.CLAUDE.md"]'}
         template: configmap.yaml
   - it: an empty claudeMd writes no CLAUDE.md
     set:
@@ -51,6 +65,7 @@ tests:
         template: configmap.yaml
   - it: claude-code writes CLAUDE.md under /etc/mooring/claude-code
     set:
+      agentsMd: "# Shared rules\n"
       modules.claude-code: {enabled: true, claudeMd: "# Rules\n"}
     asserts:
       - equal: {path: 'data["claude-code.CLAUDE.md"]', value: "# Rules\n"}
@@ -244,6 +259,31 @@ tests:
       - equal:
           path: 'data["opencode.opencode.json"]'
           value: "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"autoupdate\": false\n}"
+        template: configmap.yaml
+      - matchRegex: {path: 'data["opencode.AGENTS.md"]', pattern: '## Subagents'}
+        template: configmap.yaml
+  - it: opencode mounts the shared guide independently of the Claude Code override
+    set:
+      agentsMd: "# Shared rules\n"
+      modules.opencode.enabled: true
+      modules.claude-code.claudeMd: "# Other rules\n"
+    asserts:
+      - equal: {path: 'data["opencode.AGENTS.md"]', value: "# Shared rules\n"}
+        template: configmap.yaml
+      - contains:
+          path: spec.template.spec.volumes[3].configMap.items
+          content: {key: opencode.AGENTS.md, path: opencode/AGENTS.md, mode: 420}
+        template: statefulset.yaml
+      - notExists: {path: 'data["claude-code.CLAUDE.md"]'}
+        template: configmap.yaml
+  - it: opencode omits an empty guide
+    set:
+      agentsMd: ""
+      modules.opencode.enabled: true
+    asserts:
+      - notExists: {path: 'data["opencode.AGENTS.md"]'}
+        template: configmap.yaml
+      - exists: {path: 'data["opencode.opencode.json"]'}
         template: configmap.yaml
   - it: opencode and claude-code cannot both be the harness
     set:

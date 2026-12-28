@@ -59,6 +59,10 @@ most). `kind`, `requires`, `fetch` and `background` are
 plain YAML at the top level, so `scripts/check-modules.sh` can read them
 without Helm.
 
+Harness fragments expose the top-level `agentsMd` through `files`: `AGENTS.md`
+for `opencode`, `CLAUDE.md` for `claude-code`. A string in the latter's
+`claudeMd` overrides the shared value. Empty text omits the file.
+
 ### What the scripts get
 
 Environment: the C3 variables (`MOORING_SESSION`, `MOORING_MODULES`,
