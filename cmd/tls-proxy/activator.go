@@ -43,12 +43,43 @@ type scaler interface {
 type route struct {
 	host, name, statefulSet, backend string
 
-	// mu serialises the wake and the scale-down of this worker and guards
-	// conns and last.
-	mu    sync.Mutex
-	conns int
-	last  time.Time
+	// ops serialises the API calls of this worker, so a wake and a
+	// scale-down never interleave. It may be taken before mu, never while
+	// mu is held.
+	ops sync.Mutex
+	// mu guards conns, last and waking. It is never held during I/O, so a
+	// slow API delays neither holds nor other connections' bookkeeping.
+	mu     sync.Mutex
+	conns  int
+	last   time.Time
+	waking *wakeCall
 }
+
+// wakeCall is one wake in flight; the connections that arrive meanwhile wait
+// for its outcome instead of asking the API again.
+type wakeCall struct {
+	done    chan struct{}
+	outcome wakeOutcome
+	// joined counts the connections that waited for this call (for tests).
+	joined int
+}
+
+// wakeOutcome is what a wake knows about the worker afterwards.
+type wakeOutcome int
+
+const (
+	// wakeUp: the worker has replicas, or was just scaled to one.
+	wakeUp wakeOutcome = iota
+	// wakeUncertain: the replicas could not be read, or the patch may have
+	// been applied all the same. The worker may be up; the dial goes on.
+	wakeUncertain
+	// wakeFailed: the API refused the patch, so the worker stays at zero.
+	wakeFailed
+)
+
+// maxWakeAttempts bounds the wakes one connection tries after uncertain
+// outcomes before it only waits for the Service.
+const maxWakeAttempts = 3
 
 func (r *route) touch(now time.Time) {
 	r.mu.Lock()
@@ -188,19 +219,10 @@ func (a *activator) handle(c net.Conn) {
 		return
 	}
 
-	r.mu.Lock()
-	r.conns++
-	r.last = a.now()
-	a.ensureUp(r)
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		r.conns--
-		r.last = a.now()
-		r.mu.Unlock()
-	}()
+	a.acquire(r)
+	defer a.release(r)
 
-	b, err := a.dial(r)
+	b, err := a.connect(r)
 	if err != nil {
 		log.Printf("%s: %v", r.name, err)
 		return
@@ -212,31 +234,32 @@ func (a *activator) handle(c net.Conn) {
 	splice(c, b)
 }
 
-// ensureUp scales the worker to one replica when it has none. The caller
-// holds r.mu. An API error is logged and the dial goes on: the worker may be
-// up all the same.
-func (a *activator) ensureUp(r *route) {
-	n, err := a.scaler.Replicas(r.statefulSet)
-	if err != nil {
-		log.Printf("%s: replicas not read: %v", r.name, err)
-		return
-	}
-	if n > 0 {
-		return
-	}
-	if err := a.scaler.Scale(r.statefulSet, 1); err != nil {
-		log.Printf("%s: not woken: %v", r.name, err)
-		return
-	}
-	log.Printf("%s: woken", r.name)
+// acquire counts a connection for r and sets its last use.
+func (a *activator) acquire(r *route) {
+	r.mu.Lock()
+	r.conns++
+	r.last = a.now()
+	r.mu.Unlock()
 }
 
-// dial connects to the worker's Service, again and again until the wake
-// timeout: the Service refuses or drops the connection until the pod is
-// ready.
-func (a *activator) dial(r *route) (net.Conn, error) {
+// release ends a connection of r and sets its last use.
+func (a *activator) release(r *route) {
+	r.mu.Lock()
+	r.conns--
+	r.last = a.now()
+	r.mu.Unlock()
+}
+
+// connect wakes the worker and dials its Service. A refused wake ends the
+// connection at once; after an uncertain one the wake is tried again, up to
+// maxWakeAttempts in all, while the dial goes on until the wake timeout.
+func (a *activator) connect(r *route) (net.Conn, error) {
 	deadline := a.now().Add(a.wake)
+	outcome, attempts := a.ensureUp(r), 1
 	for {
+		if outcome == wakeFailed {
+			return nil, errors.New("not woken; closing the connection")
+		}
 		b, err := net.DialTimeout("tcp", r.backend, 3*time.Second)
 		if err == nil {
 			return b, nil
@@ -245,28 +268,98 @@ func (a *activator) dial(r *route) (net.Conn, error) {
 			return nil, fmt.Errorf("no answer from %s within %s: %w", r.backend, a.wake, err)
 		}
 		time.Sleep(a.retry)
+		if outcome == wakeUncertain && attempts < maxWakeAttempts {
+			outcome, attempts = a.ensureUp(r), attempts+1
+		}
 	}
+}
+
+// ensureUp scales the worker to one replica when it has none. Concurrent
+// callers share one wake: the first asks the API, the others wait for its
+// outcome. The API calls run under r.ops, after any scale-down in flight,
+// and never under r.mu. A worker with replicas, also one scaled by hand, is
+// left alone.
+func (a *activator) ensureUp(r *route) wakeOutcome {
+	r.mu.Lock()
+	if w := r.waking; w != nil {
+		w.joined++
+		r.mu.Unlock()
+		<-w.done
+		return w.outcome
+	}
+	w := &wakeCall{done: make(chan struct{})}
+	r.waking = w
+	r.mu.Unlock()
+
+	r.ops.Lock()
+	outcome := a.wakeOnce(r)
+	r.ops.Unlock()
+
+	r.mu.Lock()
+	w.outcome = outcome
+	r.waking = nil
+	r.mu.Unlock()
+	close(w.done)
+	return outcome
+}
+
+// wakeOnce reads the replicas and patches them to one when there are none.
+// The caller holds r.ops.
+func (a *activator) wakeOnce(r *route) wakeOutcome {
+	n, err := a.scaler.Replicas(r.statefulSet)
+	if err != nil {
+		log.Printf("%s: replicas not read: %v", r.name, err)
+		return wakeUncertain
+	}
+	if n > 0 {
+		return wakeUp
+	}
+	if err := a.scaler.Scale(r.statefulSet, 1); err != nil {
+		log.Printf("%s: not woken: %v", r.name, err)
+		if refused(err) {
+			return wakeFailed
+		}
+		return wakeUncertain
+	}
+	log.Printf("%s: woken", r.name)
+	return wakeUp
 }
 
 // reap scales every worker to zero that has no connection and whose last
 // connection or hold is at least the idle timeout ago.
 func (a *activator) reap() {
 	for _, r := range a.byHost {
-		r.mu.Lock()
-		if r.conns == 0 && a.now().Sub(r.last) >= a.idle {
-			n, err := a.scaler.Replicas(r.statefulSet)
-			switch {
-			case err != nil:
-				log.Printf("%s: replicas not read: %v", r.name, err)
-			case n > 0:
-				if err := a.scaler.Scale(r.statefulSet, 0); err != nil {
-					log.Printf("%s: not scaled down: %v", r.name, err)
-				} else {
-					log.Printf("%s: idle for %s, scaled to zero", r.name, a.idle)
-				}
-			}
+		a.reapOne(r)
+	}
+}
+
+// idleNow says whether r may be scaled down now: no connection, no wake in
+// flight, and no use for the idle timeout.
+func (a *activator) idleNow(r *route) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.conns == 0 && r.waking == nil && a.now().Sub(r.last) >= a.idle
+}
+
+// reapOne scales r to zero when it is idle. It skips a worker whose wake
+// runs, and checks again after reading the replicas, so a connection or a
+// hold that came meanwhile keeps the worker. A connection that comes later
+// waits on r.ops for the patch and then wakes the worker again.
+func (a *activator) reapOne(r *route) {
+	if !a.idleNow(r) || !r.ops.TryLock() {
+		return
+	}
+	defer r.ops.Unlock()
+	n, err := a.scaler.Replicas(r.statefulSet)
+	switch {
+	case err != nil:
+		log.Printf("%s: replicas not read: %v", r.name, err)
+	case n > 0 && a.idleNow(r):
+		if err := a.scaler.Scale(r.statefulSet, 0); err != nil {
+			log.Printf("%s: not scaled down: %v", r.name, err)
+		} else {
+			log.Printf("%s: idle for %s, scaled to zero", r.name, a.idle)
 		}
-		r.mu.Unlock()
 	}
 }
 
@@ -369,6 +462,31 @@ type scale struct {
 	} `json:"spec"`
 }
 
+// statusError is an answer of the API other than 200.
+type statusError struct {
+	method, name, status string
+	code                 int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s scale of %s: %s", e.method, e.name, e.status)
+}
+
+// refused says whether err is the API's final no: a 4xx answer other than
+// 408, 409 and 429, which a retry may get past. A timeout, a lost
+// connection or a 5xx leaves open whether the change was made.
+func refused(err error) bool {
+	var s *statusError
+	if !errors.As(err, &s) {
+		return false
+	}
+	switch s.code {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
+		return false
+	}
+	return s.code >= 400 && s.code < 500
+}
+
 func (k *kubeScaler) do(method, name string, body []byte) (*scale, error) {
 	token, err := os.ReadFile(k.tokenFile)
 	if err != nil {
@@ -393,7 +511,7 @@ func (k *kubeScaler) do(method, name string, body []byte) (*scale, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s scale of %s: %s", method, name, resp.Status)
+		return nil, &statusError{method: method, name: name, status: resp.Status, code: resp.StatusCode}
 	}
 	var s scale
 	if err := json.Unmarshal(data, &s); err != nil {

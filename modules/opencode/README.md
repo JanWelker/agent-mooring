@@ -17,7 +17,7 @@ provide EGM, Impeccable, TokenEconomizer, OpenAPPA, MCP servers and skills.
 | build | `install.sh` | Reads the pinned release's `SHA256SUMS` and writes the URLs and sha256 sums of the amd64 and arm64 archives (glibc builds) to `/opt/mooring/modules/opencode/fetch.env`. The binary is not in the image, because it is about 270 MB |
 | 1, fetch | `mooring-fetch` | Downloads the archive for this architecture, checks its sha256, unpacks `opencode`, keeps the archive and links `~/.local/bin/opencode`. On later starts it checks the kept archive against the pinned sha256 and `opencode` against the archive, and downloads again when either differs |
 | 2, configure | `configure.sh` | Links `~/.local/bin/opencode` and writes the server's address, `127.0.0.1` and `modules.opencode.port`, into `~/.config/opencode/service.json`. The other keys of that file stay, the password among them |
-| session | `session.sh` | `opencode serve --service` in a restart loop with backoff (5 s doubling to 5 min). It prints the commands below before each start, and runs `busy.sh` beside the server |
+| session | `session.sh` | `opencode serve --service` in a restart loop with backoff (5 s doubling to 5 min). It prints the commands below before each start, and, on a worker, runs `busy.sh` beside the server |
 | session | `busy.sh` | Every 30 s (`MOORING_OPENCODE_BUSY_INTERVAL`): asks the server whether an agent works and keeps the `mooring-busy` marker. See [Workers](#workers) |
 
 The server runs as OpenCode's background service, so an `opencode` command in
@@ -190,9 +190,11 @@ OpenCode server on its own loopback, with its own password; reach it with a
 port forward to the worker's host, or with `https.enabled` at
 `https://<name>.<ingress.domain>`.
 
-A worker that works is not stopped as idle, with no client connected. The
-watcher `busy.sh` asks the server every 30 seconds for the sessions whose
-agent runs (`GET /api/session/active`, across all projects) and tells
+A worker that works is not stopped as idle, with no client connected. On a
+worker (`MOORING_WORKER` and `MOORING_ACTIVATOR` set, as for
+`mooring-keepalive`) and nowhere else, the watcher `busy.sh` asks the
+server every 30 seconds for the sessions whose agent runs
+(`GET /api/session/active`, across all projects) and tells
 [`mooring-busy`](../../docs/workers.md#busy-is-not-idle):
 
 | The server says | Counts as |

@@ -206,7 +206,11 @@ timer. Set `workers.idleTimeout: 0` to disable automatic sleep.
 
 When a client names a sleeping worker, the activator scales it to one
 replica and retries the Service until `workers.wakeTimeout`. If time runs
-out, the client connection closes. An unknown or missing server name gets
+out, the client connection closes. Clients that arrive together share one
+wake. If the Kubernetes API refuses the scale, for example for missing
+RBAC, their connections close at once with `not woken` in the log; if the
+API does not answer, the activator tries the wake up to three times and
+keeps retrying the Service. An unknown or missing server name gets
 no answer. Helm upgrades and Argo CD syncs leave the replica count alone.
 
 ### Busy is not idle

@@ -14,6 +14,7 @@
 #   no MOORING_SSH_DOMAIN                        the hint names -p 2222 agent@<address>
 #   MOORING_OPENCODE_HTTPS=true and a host       the hint names https://<host>, no port forward; without a host: the port forward
 #   hold file ~/.mooring-hold                    opencode not started, message
+#   MOORING_WORKER and MOORING_ACTIVATOR set     busy.sh runs beside the server; with either unset it does not
 # busy.sh --once (the server's answers from the curl stub, the real mooring-busy):
 #   an active session that waits for nothing     exit 0, marker `opencode`, mooring-busy check 0; the password is not an argument
 #   no active session                            exit 1, marker removed
@@ -269,6 +270,47 @@ SH
   MOORING_OPENCODE_HTTPS=false MOORING_SSH_DOMAIN=demo.ssh.example.com run "$mod/session.sh" </dev/null
   [[ "$output" == *"ssh -N -L 4096:127.0.0.1:4096 agent@demo.ssh.example.com"* ]]
   [[ "$output" != *"https://"* ]]
+}
+
+# watcher_setup: session.sh in a copy of the module whose busy.sh only
+# leaves the file $watched, and an opencode whose server waits up to
+# $1 seconds for that file before it ends the loop with the hold file.
+watcher_setup() {
+  local copy="$BATS_TEST_TMPDIR/module" fake="$BATS_TEST_TMPDIR/fake"
+  watched="$BATS_TEST_TMPDIR/watcher-ran"
+  mkdir -p "$copy" "$fake"
+  cp "$mod/session.sh" "$copy/"
+  printf '#!/bin/bash\n: >"%s"\nexec sleep 60\n' "$watched" >"$copy/busy.sh"
+  cat >"$fake/opencode" <<EOF
+#!/bin/bash
+[ "\$1" = serve ] || exit 0
+for _ in \$(seq $(($1 * 20))); do
+  [ -e "$watched" ] && break
+  sleep 0.05
+done
+: >"$HOME/.mooring-hold"
+EOF
+  chmod +x "$fake/opencode"
+  export STUB_OPENCODE_REAL=1 STUB_REAL_PATH="$fake:$STUB_REAL_PATH"
+  session="$copy/session.sh"
+}
+
+@test "session: the busy watcher runs only on a worker" {
+  watcher_setup 1
+  MOORING_ACTIVATOR=mooring-demo-activator run "$session" </dev/null
+  [ "$status" -eq 0 ]
+  [ ! -e "$watched" ]
+  rm "$HOME/.mooring-hold"
+  MOORING_WORKER=magni run "$session" </dev/null
+  [ "$status" -eq 0 ]
+  [ ! -e "$watched" ]
+}
+
+@test "session: a worker runs the busy watcher beside the server" {
+  watcher_setup 5
+  MOORING_WORKER=magni MOORING_ACTIVATOR=mooring-demo-activator run "$session" </dev/null
+  [ "$status" -eq 0 ]
+  [ -e "$watched" ]
 }
 
 @test "session: the hold file keeps OpenCode from starting" {
