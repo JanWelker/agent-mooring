@@ -1,11 +1,14 @@
 name: rex
 description: Rex session multiplexer; runs the harness session when enabled, with tmux as fallback
 kind: runtime
-# The release API names only the current stable build, so install.sh fails on
-# a stale pin until Renovate's bump lands.
+# digest is the build commit the release API names for version. Its
+# download path and SHA256SUMS do not change, so an older pin still builds
+# after a newer stable release. Renovate bumps both from the stable channel.
 # renovate: datasource=custom.rex depName=rex
 version: 1.0.1
-release: https://blob.superlogical.com/api/releases/rex/stable
+digest: fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
+url: https://blob.superlogical.com/download/rex/stable/{digest}/rex-linux-{arch}.tar.gz
+checksums: https://dl.superlogical.com/releases/rex/stable/{digest}/SHA256SUMS
 fetch:
   method: sha256
   extract: rex

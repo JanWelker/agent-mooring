@@ -139,3 +139,19 @@ new_repo() {
 rgit() {
   PATH="$STUB_REAL_PATH" git "$@"
 }
+
+# pin_source <module> <dir>: the copied module.yaml of a plugin fetches the
+# local repository <dir> and pins its HEAD as `digest`. A tag `ref` is
+# created there for `version`. Prints the commit.
+pin_source() {
+  local m="$MOORING_MODULES_DIR/$1/module.yaml" ref commit
+  ref="$(yq -r .ref "$m")"
+  ref="${ref//\{version\}/$(yq -r .version "$m")}"
+  rgit -C "$2" config uploadpack.allowFilter true
+  case "$ref" in
+    refs/tags/*) rgit -C "$2" tag -f "${ref#refs/tags/}" >/dev/null ;;
+  esac
+  commit="$(rgit -C "$2" rev-parse HEAD)"
+  sed -i "s|^source:.*|source: $2|; s/^digest:.*/digest: $commit/" "$m"
+  echo "$commit"
+}

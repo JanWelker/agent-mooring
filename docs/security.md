@@ -339,9 +339,10 @@ Rex or Claude Agent SDK.
 
 **Build-time downloads.** Each tool in `tools/*.yaml` is checked against a
 checksum or a signature that the build downloads from the vendor over HTTPS.
-These checks depend on the vendor's release infrastructure. The build checks
-the source archives for EGM, Impeccable and TokenEconomizer against pinned
-commit IDs. It verifies Impeccable's engine against the checksum in that
+These checks depend on the vendor's release infrastructure. The build
+fetches EGM, Impeccable and TokenEconomizer with git at pinned commit IDs
+and checks that the pinned tag names the commit or the pinned branch
+contains it. It verifies Impeccable's engine against the checksum in that
 skill release and OpenAPPA against its release's `SHA256SUMS`.
 
 **Fetched binaries.** The pod downloads what the image may not contain, and
@@ -350,7 +351,7 @@ OpenCode, which is too large for it:
 | Software | Verification at start | Trust root |
 | --- | --- | --- |
 | Claude Code | The release manifest's GPG signature must verify and its primary key must equal the fingerprint in the image. Then the binary's sha256 must equal the manifest's entry for this architecture | Anthropic's signing key, with the key and fingerprint fixed in the image at build |
-| Rex | The archive's sha256 must equal the value pinned in the image | The release API response at image build time |
+| Rex | The archive's sha256 must equal the value pinned in the image | The `SHA256SUMS` of the pinned build commit at image build time |
 | OpenCode | The archive's sha256 must equal the value pinned in the image | The GitHub release's `SHA256SUMS` at image build time |
 
 A failed check keeps the pod in `Init`, and nothing unverified is installed.

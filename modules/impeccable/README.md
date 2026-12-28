@@ -8,8 +8,9 @@ Code.
 ## Values
 
 Set `modules.impeccable.enabled: true` with either harness. The image build
-checks the source tag against its pinned commit and the Linux engine against
-the SHA-256 in that release. Both skill launchers share the same binary.
+fetches the pinned commit with git, checks that the source tag names it, and
+checks the Linux engine against the SHA-256 in that release. Both skill
+launchers share the same binary.
 Claude Code loads the upstream inline plugin, including its hooks. These
 can scan edited UI files automatically, outside the model's command approval
 flow. OpenCode loads the upstream OpenCode skill and a V2 slash command.

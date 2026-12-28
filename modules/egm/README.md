@@ -7,7 +7,7 @@ skills and review agents for design documents and code.
 
 | Phase | Script | Effect |
 | --- | --- | --- |
-| build | `install.sh` | Downloads the source archive of the pinned tag, checks it was made from the pinned commit, and unpacks it to `/opt/mooring/plugins/egm/` (read-only) |
+| build | `install.sh` | Fetches the pinned commit with git, checks that the pinned tag names it, and writes its tree to `/opt/mooring/plugins/egm/` (read-only) |
 | 2, configure | `claude-code`'s `configure.sh` | Links `/run/mooring/plugins/egm` to it; Claude Code loads it as `egm@inline` |
 | 2, configure | `opencode`'s `configure.sh` | Loads the eight skills, matching slash commands and ten subagents generated at build time from EGM's Markdown. The eight reviewers have read and glob permissions; the coordinators can also delegate and write reports subject to your permissions |
 

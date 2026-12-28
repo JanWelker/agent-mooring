@@ -9,8 +9,8 @@ before enabling it. Learning repository facts is off by default.
 ## Values
 
 Set `modules.tokeneconomizer.enabled: true` with either harness. The image
-build verifies a pinned commit and builds upstream's self-contained Python
-bundle. Claude Code loads the inline plugin and its hooks. OpenCode loads
+build fetches the pinned commit with git, checks that upstream `main`
+contains it, and builds upstream's self-contained Python bundle. Claude Code loads the inline plugin and its hooks. OpenCode loads
 the experimental V2 adapter, which does not support tool pruning.
 
 Check usage in the repository with `/tokeneconomizer:status` in Claude Code

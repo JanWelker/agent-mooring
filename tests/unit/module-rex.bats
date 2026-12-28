@@ -9,11 +9,11 @@
 #   skill present, or status unreadable          the same without --session-naming
 #   setup fails                                  exit 1 "rex skill setup failed"
 #   skills enabled with a clone                  /rex/ appended once to .git/info/exclude; no clone: nothing written
-# install.sh (DESTDIR set, version pinned in module.yaml):
-#   stable release is the pin                    $DESTDIR/opt/mooring/modules/rex/fetch.env with VERSION, URL_AMD64, SHA256_AMD64, URL_ARM64, SHA256_ARM64
-#   stable release differs from the pin          exit 1 "the stable release is"
-#   artifact or checksum missing                 exit 1
-#   download fails                               exit 1
+# install.sh (DESTDIR set, version and build commit pinned in module.yaml):
+#   SHA256SUMS of the pinned commit              $DESTDIR/opt/mooring/modules/rex/fetch.env with VERSION, URL_AMD64, SHA256_AMD64, URL_ARM64, SHA256_ARM64; no release API call
+#   glibc archive missing or listed twice        exit 1, no fetch.env
+#   SHA256SUMS download fails                    exit 1 "no checksums", no fetch.env
+#   digest not a commit id                       exit 1, nothing downloaded
 
 load helpers
 
@@ -100,54 +100,69 @@ skill_status() {
   [ ! -e "$HOME/.claude/skills" ]
 }
 
-# release_json <version>: the release API answer.
-release_json() {
+# sums: a copy of modules/ and the SHA256SUMS of the pinned build, with
+# musl and zip entries that must not be picked.
+sums() {
   local a
-  {
-    printf '{"version": "%s", "artifacts": [' "$1"
-    for a in amd64 arm64; do
-      printf '{"os": "linux", "arch": "%s", "libc": "musl", "filename": "rex-linux-%s.tar.gz", "downloadUrl": "https://x/musl-%s", "sha256": "%s"},' "$a" "$a" "$a" "$(printf 'f%.0s' {1..64})"
-      printf '{"os": "linux", "arch": "%s", "filename": "rex-linux-%s.tar.gz", "downloadUrl": "https://x/%s.tgz", "sha256": "%s"},' "$a" "$a" "$a" "$(printf 'a%.0s' {1..64})"
-    done
-    printf '{"os": "darwin", "arch": "arm64", "filename": "x", "downloadUrl": "y", "sha256": "z"}]}'
-  } >"$BATS_TEST_TMPDIR/release.json"
+  copy_modules
+  mod="$MOORING_MODULES_DIR/rex"
+  digest="$(yq -r .digest "$mod/module.yaml")"
+  for a in amd64 arm64; do
+    printf '%s  rex-linux-%s-musl.tar.gz\n' "$(printf 'f%.0s' {1..64})" "$a"
+    printf '%s  rex-linux-%s.zip\n' "$(printf 'e%.0s' {1..64})" "$a"
+    printf '%s  rex-linux-%s.tar.gz\n' "$(printf 'a%.0s' {1..64})" "$a"
+  done >"$BATS_TEST_TMPDIR/SHA256SUMS"
   export STUB_CURL_MAP="$BATS_TEST_TMPDIR/map"
-  echo "/api/releases/rex/stable|$BATS_TEST_TMPDIR/release.json" >"$STUB_CURL_MAP"
+  echo "/releases/rex/stable/$digest/SHA256SUMS|$BATS_TEST_TMPDIR/SHA256SUMS" >"$STUB_CURL_MAP"
   export DESTDIR="$BATS_TEST_TMPDIR/root"
 }
 
-@test "install: fetch.env pins the stable release" {
-  release_json "$(yq -r .version "$mod/module.yaml")"
+@test "install: fetch.env pins the build of the pinned commit" {
+  sums
   run "$mod/install.sh"
   [ "$status" -eq 0 ]
   env="$DESTDIR/opt/mooring/modules/rex/fetch.env"
   grep -qx "VERSION=$(yq -r .version "$mod/module.yaml")" "$env"
-  grep -qx 'URL_AMD64=https://x/amd64.tgz' "$env"
-  grep -qx 'URL_ARM64=https://x/arm64.tgz' "$env"
+  grep -qx "URL_AMD64=https://blob.superlogical.com/download/rex/stable/$digest/rex-linux-amd64.tar.gz" "$env"
+  grep -qx "URL_ARM64=https://blob.superlogical.com/download/rex/stable/$digest/rex-linux-arm64.tar.gz" "$env"
   grep -qx "SHA256_AMD64=$(printf 'a%.0s' {1..64})" "$env"
   grep -qx "SHA256_ARM64=$(printf 'a%.0s' {1..64})" "$env"
+  # No release API: a newer stable release does not matter.
+  [ "$(call_count curl)" -eq 1 ]
+  not_logged_re '/api/releases/'
 }
 
-@test "install: a stable release other than the pin fails" {
-  release_json 99.0.0
+@test "install: a build without the glibc archive fails" {
+  sums
+  sed -i '/rex-linux-arm64.tar.gz$/d' "$BATS_TEST_TMPDIR/SHA256SUMS"
   run "$mod/install.sh"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"the stable release is 99.0.0"* ]]
+  [[ "$output" == *"no single checksum for rex-linux-arm64.tar.gz"* ]]
   [ ! -e "$DESTDIR/opt/mooring/modules/rex/fetch.env" ]
 }
 
-@test "install: a release without the glibc artifact fails" {
-  release_json "$(yq -r .version "$mod/module.yaml")"
-  jq 'del(.artifacts[] | select(.arch == "arm64" and (.libc // "") == ""))' "$BATS_TEST_TMPDIR/release.json" >"$BATS_TEST_TMPDIR/r2"
-  mv "$BATS_TEST_TMPDIR/r2" "$BATS_TEST_TMPDIR/release.json"
+@test "install: two checksums for one archive fail" {
+  sums
+  printf '%s  rex-linux-amd64.tar.gz\n' "$(printf 'b%.0s' {1..64})" >>"$BATS_TEST_TMPDIR/SHA256SUMS"
   run "$mod/install.sh"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 1 ]
   [ ! -e "$DESTDIR/opt/mooring/modules/rex/fetch.env" ]
 }
 
-@test "install: a failed download fails" {
-  release_json x
+@test "install: missing checksums fail" {
+  sums
   : >"$STUB_CURL_MAP"
   run "$mod/install.sh"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no checksums for Rex"* ]]
+  [ ! -e "$DESTDIR/opt/mooring/modules/rex/fetch.env" ]
+}
+
+@test "install: a digest that is not a commit id fails before any download" {
+  sums
+  sed -i 's/^digest:.*/digest: stable/' "$mod/module.yaml"
+  run "$mod/install.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not a full commit id"* ]]
+  [ "$(call_count curl)" -eq 0 ]
 }
