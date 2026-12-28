@@ -1,7 +1,7 @@
 # skills
 
-A shared skills repository, cloned into `~/.claude/skills` (or another path)
-and kept current, so every session has the same Claude Code skills.
+A shared Agent Skills repository. Put each runbook at `<name>/SKILL.md`
+with a `name` and `description` in YAML front matter.
 
 ## What it does
 
@@ -21,7 +21,14 @@ Clones use the `gh` wrapper and need the `github` module's token.
 | `modules.skills.enabled` | Turns the module on; needs `github` |
 | `modules.skills.repo` | `owner/name` |
 | `modules.skills.ref` | Branch, default `main` |
-| `modules.skills.path` | Target, default `~/.claude/skills` |
+| `modules.skills.path` | Optional checkout path. Empty selects the directory at startup. |
+
+New OpenCode and SSH-only sessions use `~/.agents/skills`. Claude Code
+uses `~/.claude/skills` for native discovery. With an existing home volume,
+OpenCode and SSH-only sessions reuse a checkout in `~/.claude/skills` if
+there is no checkout in `~/.agents/skills`. OpenCode reads both locations.
+No migration is needed. An explicit path always wins; set it to keep using
+a particular checkout when switching clients.
 
 ## Egress
 

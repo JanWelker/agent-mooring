@@ -15,7 +15,12 @@ egress:
   - host: {{ . | quote }}
     ports: [443]
   {{- end }}
-{{- with .Module.claudeMd }}
+{{- /* An explicit empty string still means "leave the user's file alone". */ -}}
+{{- $instructions := .Values.agentsMd -}}
+{{- if kindIs "string" .Module.claudeMd -}}
+  {{- $instructions = .Module.claudeMd -}}
+{{- end -}}
+{{- with $instructions }}
 files:
   - path: CLAUDE.md
     mode: 0644

@@ -15,6 +15,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | affinity | object | `{}` | Pod affinity. |
+| agentsMd | string | Project instructions and subagent guidance; see `values.yaml` | Shared Markdown instructions for the enabled harness. Set `""` to disable the chart default. Stored in a ConfigMap; never put secrets here. |
 | extraEgress | list | `[]` | Extra egress, added to what the enabled modules need: a list of `{host, ports}`. `host` is a name or a `*.` pattern; `ports` defaults to `[443]`. Cilium matches the host; a plain NetworkPolicy opens the ports only. |
 | extraEnv | list | `[]` | Extra environment for the `fetch`, `background` and `agent` containers, as a list of EnvVar. The render fails on a name the chart sets and on any name that starts with `MOORING_`. |
 | fetch.mirror | string | `""` | Sets `MOORING_FETCH_MIRROR`: a URL whose scheme and host replace those of every download in the `fetch` init container; the path is kept. |
@@ -36,7 +37,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.argocd.secret.name | string | `""` | With `existingSecret`: the Secret holding the token; empty uses `mooring-<session>-argocd`. |
 | modules.argocd.secret.remoteKey | string | `""` | Required with `externalSecrets`: the remote key. |
 | modules.argocd.server | string | `""` | Required when enabled. Argo CD server host, reached on port 443 with gRPC-Web. |
-| modules.claude-code.claudeMd | string | Guidance on subagents and their model; see `values.yaml` | Written to `~/.claude/CLAUDE.md` on every start, replacing what is there. The default allows subagents and tells Claude to choose a model for each one. Set `""` to leave that file alone. |
+| modules.claude-code.claudeMd | string | `nil` | Override `agentsMd` for Claude Code. By default the chart writes the shared text to `~/.claude/CLAUDE.md`. Set `""` to leave it alone. |
 | modules.claude-code.enabled | bool | `false` | Harness: Claude Code, downloaded and verified by the `fetch` init container, run in tmux session `main` with Remote Control. |
 | modules.claude-code.settings | object | `{}` | Merged over the chart's default managed settings (`/etc/claude-code/managed-settings.json`). WARNING: stored in a plain ConfigMap and in the Helm release; never put a secret (for example `env.ANTHROPIC_API_KEY`) here. |
 | modules.claude-code.signingKeyFingerprint | string | `"31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"` | Fingerprint of Anthropic's Claude Code release signing key; the release manifest's signature must come from it. |
@@ -61,7 +62,7 @@ helm-docs. A module is turned on with `modules.<name>.enabled`; see
 | modules.repos.list | list | `[]` | Repositories as `{repo, path}`: `repo` is `owner/name`, `path` defaults to `~/<name>`. |
 | modules.rex.enabled | bool | `false` | Runtime: run the harness session in a Rex server (superlogical.com) instead of tmux, downloaded and verified by the `fetch` init container. |
 | modules.skills.enabled | bool | `false` | Integration: a shared skills repository, cloned and fast-forwarded. Requires `github`. |
-| modules.skills.path | string | `"~/.claude/skills"` | Where the clone lives. |
+| modules.skills.path | string | `""` | Override the checkout path. Empty uses `~/.agents/skills` for new installs, preserving `~/.claude/skills` for Claude Code and existing clones. |
 | modules.skills.ref | string | `"main"` | Branch to check out. |
 | modules.skills.repo | string | `""` | Required when enabled. Skills repository, `owner/name`. |
 | networkPolicy.dns.to | list | the `k8s-app: kube-dns` pods in `kube-system` | With `kubernetes`: where DNS (UDP and TCP 53) may go, as a list of NetworkPolicy peers. The default is the cluster's kube-dns pods. Set other selectors if your resolver has other labels, or `[]` to allow DNS to any address, for example with a node-local DNS cache. |

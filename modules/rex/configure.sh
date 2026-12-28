@@ -35,7 +35,7 @@ out="$(rex "${args[@]}" 2>&1)" || {
 log "Rex skill and hook set up${skill_state:+ (skill was $skill_state)}"
 
 if module_enabled skills; then
-  skills="$(expand_home "${MOORING_SKILLS_PATH:-~/.claude/skills}")"
+  skills="$(skills_dir)"
   exclude="$skills/.git/info/exclude"
   if [ -d "$skills/.git" ] && ! grep -qxF /rex/ "$exclude" 2>/dev/null; then
     mkdir -p "${exclude%/*}"

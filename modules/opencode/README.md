@@ -115,6 +115,7 @@ ConfigMap and in the Helm release.
 
 | Key | Meaning |
 | --- | --- |
+| `agentsMd` | Shared session instructions; `""` disables the chart's guide |
 | `modules.opencode.enabled` | Turns the module on |
 | `modules.opencode.port` | Loopback TCP port of the server, default `4096` |
 | `modules.opencode.https.enabled` | Serves the server at `https://<session>.<ingress.domain>` through the `tls` sidecar. Needs `ingress.mode: gateway`. Default `false` |
@@ -124,6 +125,13 @@ The version is the image's `module.yaml` pin, bumped by Renovate. An image
 built with `MOORING_BAKE=opencode` carries the binary and downloads nothing.
 A project's own `opencode.json` still applies and wins over
 `modules.opencode.config`, as in every OpenCode setup.
+
+The chart mounts the guide at `/etc/mooring/opencode/AGENTS.md`. On start,
+`configure.sh` links it to `~/.config/opencode/AGENTS.md` if that path is
+free. A file or link of your own always wins. This global guide takes
+precedence over OpenCode's `~/.claude/CLAUDE.md` fallback on a reused volume.
+Set `agentsMd: ""` to remove the managed link and restore normal discovery.
+Project `AGENTS.md` files still apply.
 
 ## Security
 
@@ -202,6 +210,7 @@ what it sees now: exit 0 for working. Limits:
 | --- | --- |
 | `~/.local/share/mooring/fetch/opencode/<version>/` | The verified binary and its archive (`.archive`), about 400 MB together; `current` links to it |
 | `~/.local/bin/opencode` | Link to the binary |
+| `~/.config/opencode/AGENTS.md` | Link to the chart guide unless disabled or supplied by the user |
 | `~/.config/opencode/service.json` | The server's address and password |
 | `~/.config/opencode/`, `~/.local/share/opencode/`, `~/.local/state/opencode/`, `~/.cache/opencode/` | OpenCode's own state: provider credentials, conversations, logs |
 | `~/.mooring-hold` | Created by you: `session.sh` stops restarting the server and leaves a shell |

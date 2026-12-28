@@ -7,7 +7,7 @@ set -uo pipefail
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}" || exit 0
 
-dir="$(expand_home "${MOORING_SKILLS_PATH:-~/.claude/skills}")"
+dir="$(skills_dir)"
 if [ -e "$dir/.git" ]; then
   timeout -k 1 10 git -C "$dir" pull --ff-only -q >/dev/null 2>&1 || true
 fi

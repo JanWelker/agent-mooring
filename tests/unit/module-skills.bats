@@ -6,7 +6,7 @@
 # background.sh:
 #   MOORING_SKILLS_REPO empty                    exit 0, "nothing to clone"
 #   no GitHub token                              exit 1
-#   first clone                                  `gh repo clone <repo> <dir>.clone-<pid> -- --branch <ref> -q`, then moved to the path; default path ~/.claude/skills, default ref main
+#   first clone                                  ~/.agents/skills by default; preserve Claude Code discovery, previous clones and overrides
 #   existing directory that is no clone          moved to <path>.local-<timestamp>, the clone takes its place
 #   clone fails                                  exit 1, the existing directory untouched
 #   existing clone                               fast-forwarded to new upstream commits
@@ -30,7 +30,7 @@ setup() {
   export STUB_GH_CLONE_SRC="$origin"
   export MOORING_SKILLS_REPO=acme/skills
   token github tok
-  dir="$HOME/.claude/skills"
+  dir="$HOME/.agents/skills"
 }
 
 # upstream <file>: a new commit in the origin.
@@ -55,13 +55,47 @@ upstream() {
   [ "$(call_count gh)" -eq 0 ]
 }
 
-@test "background: the first clone lands in ~/.claude/skills" {
+@test "background: the first clone lands in ~/.agents/skills" {
   run "$mod/background.sh"
   [ "$status" -eq 0 ]
   [ -d "$dir/.git" ]
   [ -f "$dir/file" ]
   logged_re "^gh repo clone acme/skills $dir\\.clone-[0-9]+ -- --branch main -q\$"
   [ -z "$(ls -d "$dir".clone-* 2>/dev/null || true)" ]
+}
+
+@test "background: an empty chart path selects the shared directory for OpenCode" {
+  enable github opencode skills
+  MOORING_SKILLS_PATH='' run "$mod/background.sh"
+  [ "$status" -eq 0 ]
+  [ -d "$dir/.git" ]
+  [ ! -e "$HOME/.claude/skills" ]
+}
+
+@test "background: Claude Code uses its native discovery path" {
+  enable claude-code github skills
+  run "$mod/background.sh"
+  [ "$status" -eq 0 ]
+  [ -d "$HOME/.claude/skills/.git" ]
+  [ ! -e "$dir" ]
+}
+
+@test "an upgraded volume reuses its checkout for both background and session pulls" {
+  enable github opencode skills
+  old="$HOME/.claude/skills"
+  MOORING_SKILLS_PATH="$old" run "$mod/background.sh"
+  [ "$status" -eq 0 ]
+  echo mine >"$old/local"
+  upstream new-skill
+  run "$mod/background.sh"
+  [ "$status" -eq 0 ]
+  [ -f "$old/new-skill" ]
+  upstream another-skill
+  run "$mod/session-start.sh"
+  [ "$status" -eq 0 ]
+  [ -f "$old/another-skill" ]
+  [ "$(cat "$old/local")" = mine ]
+  [ ! -e "$dir" ]
 }
 
 @test "background: MOORING_SKILLS_PATH and MOORING_SKILLS_REF are honoured" {

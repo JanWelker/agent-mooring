@@ -47,6 +47,7 @@
       "minLength": 1,
       "maxLength": 50
     },
+    "agentsMd": { "type": "string" },
     "image": { "$ref": "#/definitions/image" },
     "ssh": {
       "type": "object",
@@ -364,7 +365,7 @@
               "pattern": "^[0-9A-F]{40}$"
             },
             "settings": { "type": "object" },
-            "claudeMd": { "type": "string" }
+            "claudeMd": { "type": ["string", "null"] }
           }
         },
         "opencode": {
@@ -434,7 +435,7 @@
               "minLength": 1,
               "pattern": "^[A-Za-z0-9._/-]+$"
             },
-            "path": { "type": "string", "minLength": 1 }
+            "path": { "type": "string" }
           },
           "if": {
             "required": ["enabled"],

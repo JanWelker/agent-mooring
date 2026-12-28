@@ -8,6 +8,7 @@
 set -euo pipefail
 
 : "${HOME:=/home/agent}"
+: "${MOORING_ETC_DIR:=/etc/mooring}"
 # shellcheck source=rootfs/usr/local/lib/mooring/lib.sh
 . "${MOORING_LIB:-/usr/local/lib/mooring/lib.sh}"
 
@@ -41,3 +42,15 @@ fi
 umask "$old_umask"
 chmod 0600 "$state"
 log "the OpenCode service listens on 127.0.0.1:$port"
+
+# A global AGENTS.md takes precedence over OpenCode's ~/.claude/CLAUDE.md
+# fallback on a reused volume. Only manage our own link, never a user's file.
+src="$MOORING_ETC_DIR/opencode/AGENTS.md"
+dest="$HOME/.config/opencode/AGENTS.md"
+if [ -s "$src" ]; then
+  if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+    ln -s "$src" "$dest"
+  fi
+elif [ -L "$dest" ] && [ "$(readlink "$dest")" = "$src" ]; then
+  rm "$dest"
+fi

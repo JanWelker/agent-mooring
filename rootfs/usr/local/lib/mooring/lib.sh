@@ -232,6 +232,19 @@ expand_home() {
   printf '%s\n' "$p"
 }
 
+# skills_dir: all phases must update and report the same checkout. Reuse a
+# pre-upgrade clone on the home volume to avoid two copies of each skill.
+skills_dir() {
+  local shared="$HOME/.agents/skills" native="$HOME/.claude/skills"
+  if [ -n "${MOORING_SKILLS_PATH:-}" ]; then
+    expand_home "$MOORING_SKILLS_PATH"
+  elif module_enabled claude-code || { [ -e "$native/.git" ] && [ ! -e "$shared/.git" ]; }; then
+    printf '%s\n' "$native"
+  else
+    printf '%s\n' "$shared"
+  fi
+}
+
 # repo_entries: one line `<owner/name><TAB><directory>` per entry of
 # MOORING_REPOS (one `owner/name` or `owner/name@path` per line, contract
 # C3; blank lines and spaces ignored). The directory defaults to ~/<name>.

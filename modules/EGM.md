@@ -59,6 +59,10 @@ most). `kind`, `requires`, `fetch` and `background` are
 plain YAML at the top level, so `scripts/check-modules.sh` can read them
 without Helm.
 
+Harness fragments expose the top-level `agentsMd` through `files`: `AGENTS.md`
+for `opencode`, `CLAUDE.md` for `claude-code`. A string in the latter's
+`claudeMd` overrides the shared value. Empty text omits the file.
+
 ### What the scripts get
 
 Environment: the C3 variables (`MOORING_SESSION`, `MOORING_MODULES`,
@@ -72,6 +76,10 @@ only by tests: `MOORING_RUN_DIR` (`/tmp/mooring`), `MOORING_STATUS_DIR`
 (`/var/run/secrets/mooring`), `MOORING_BAKED_DIR` (`/opt/mooring/baked`),
 `MOORING_PLUGINS_DIR` (`/opt/mooring/plugins`), `MOORING_PLUGIN_LINK_DIR`
 (`/run/mooring/plugins`), `MOORING_LIB` (`/usr/local/lib/mooring/lib.sh`).
+
+`skills_dir` in `lib.sh` resolves `MOORING_SKILLS_PATH` for configuration,
+clone, refresh and status. An empty value selects the client default or the
+existing checkout as described in [skills](skills/README.md#values).
 
 `PATH`: sourcing `lib.sh` sets it to the system directories
 (`MOORING_SYSTEM_PATH`, overridden only by tests), so nothing on the

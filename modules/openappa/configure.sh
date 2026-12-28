@@ -55,7 +55,7 @@ fi
 # The appa-guide skill lands in the skills clone; keep it out of git status,
 # which gates switching the skills ref.
 if module_enabled skills; then
-  skills="$(expand_home "${MOORING_SKILLS_PATH:-~/.claude/skills}")"
+  skills="$(skills_dir)"
   exclude="$skills/.git/info/exclude"
   if [ -d "$skills/.git" ] && ! grep -qxF /appa-guide/ "$exclude" 2>/dev/null; then
     mkdir -p "${exclude%/*}"
