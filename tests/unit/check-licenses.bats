@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # scripts/check-licenses.sh with the docker stub: `docker buildx imagetools
 # inspect` prints an SBOM from a file; `docker run ... ls /opt/mooring/baked`
-# exits 0 when the directory exists (STUB_DOCKER_EXIT_run=1: it does not).
+# exits 0 when the directory exists (STUB_DOCKER_EXIT_run=2: it does not, as `ls` reports).
 #
 #   all licenses allowed                         exit 0, summary "0 finding(s)"
 #   an allowed OR choice, AND of allowed ones    exit 0
@@ -14,6 +14,8 @@
 #   SBOM with several documents                  all packages checked
 #   no packages in the SBOM                      exit 1
 #   image with /opt/mooring/baked                exit 1
+#   docker run fails otherwise (125, 127)        exit 1, "could not inspect"
+#   AND binds tighter than OR, nesting, bad syntax  evaluated as SPDX, fail closed
 #   no argument, two arguments                   exit 2
 
 load helpers
@@ -21,7 +23,7 @@ load helpers
 setup() {
   setup_env
   chk="$REPO_ROOT/scripts/check-licenses.sh"
-  export STUB_DOCKER_EXIT_run=1
+  export STUB_DOCKER_EXIT_run=2
   export STUB_DOCKER_OUT_FILE_buildx="$BATS_TEST_TMPDIR/sbom.json"
 }
 
@@ -76,6 +78,45 @@ sbom() {
   [ "$status" -eq 1 ]
 }
 
+@test "SPDX grouping: AND binds tighter than OR" {
+  # MIT OR (AGPL AND ISC): MIT alone satisfies it; (A AND B) OR C needs C or both.
+  sbom 'a=MIT OR AGPL-3.0-only AND ISC'
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+  sbom 'a=AGPL-3.0-only AND MIT OR SSPL-1.0'
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  sbom 'a=AGPL-3.0-only AND MIT OR ISC'
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+}
+
+@test "SPDX grouping: nested choices are evaluated as written" {
+  sbom 'a=MIT AND (ISC OR (AGPL-3.0-only AND SSPL-1.0))' 'b=(MIT OR AGPL-3.0-only) AND (ISC OR SSPL-1.0)'
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+  sbom 'a=MIT AND (AGPL-3.0-only OR (ISC AND SSPL-1.0))'
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not allowed: a 1.0"* ]]
+  sbom 'a=(AGPL-3.0-only OR SSPL-1.0) AND (MIT OR ISC)'
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  sbom 'a=((MIT))' 'b=(GPL-2.0-or-later WITH Classpath-exception-2.0 OR AGPL-3.0-only) AND ISC'
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+}
+
+@test "SPDX expressions that do not parse are not allowed" {
+  local e
+  for e in '(MIT' 'MIT)' 'MIT AND' 'OR MIT' 'MIT OR OR ISC' 'MIT WITH' '()' 'MIT ISC'; do
+    sbom "a=$e"
+    run "$chk" img:1
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not allowed: a 1.0"* ]]
+  done
+}
+
 @test "an exception counts as its base license" {
   sbom 'a=GPL-2.0-or-later WITH Classpath-exception-2.0'
   run "$chk" img:1
@@ -121,6 +162,22 @@ sbom() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"contains /opt/mooring/baked"* ]]
   logged_re '^docker run --rm --entrypoint ls img:1 /opt/mooring/baked$'
+}
+
+@test "a failed inspection of the image is a finding, not an absence" {
+  sbom 'a=MIT'
+  local rc
+  for rc in 1 125 126 127; do
+    export STUB_DOCKER_EXIT_run=$rc
+    run "$chk" img:1
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"could not inspect img:1"*"(exit $rc)"* ]]
+    [[ "$output" == *"1 finding(s)"* ]]
+  done
+  export STUB_DOCKER_EXIT_run=2
+  run "$chk" img:1
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"could not inspect"* ]]
 }
 
 @test "usage: exactly one image" {
