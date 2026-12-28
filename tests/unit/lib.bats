@@ -18,7 +18,9 @@
 #   env_quote, env_set                           values with quotes and newlines survive sourcing; later line wins; creates the directory
 #   export_mcp_secrets                           one variable per file of $MOORING_TOKEN_DIR/mcp, value without the final newline; bad names and dot files skipped; no directory: nothing
 #   expand_home                                  ~, ~/x, absolute and relative paths
-#   repo_entries                                 `owner/name<TAB>dir`, @path, ~ paths, blank lines and spaces ignored
+#   repo_entries                                 `owner/name<TAB>dir`, @path, ~ paths, blank lines and spaces ignored; paths normalized; a duplicate destination left out
+#   repo_conflicts                               `repo<TAB>dir<TAB>first repo` per duplicate destination (equal basenames, `..`, `//`, trailing `/`)
+#   normalize_path, repo_slug_of_url             lexical path cleanup; github.com remotes (https, ssh, scp, .git) as lower-case owner/name
 #   run_step                                     ok: status ok, exit 0, output prefixed; failure: status failed with exit and last line;
 #                                                timeout: failed, exit 124 or 137 and "timed out after 1s"; never aborts the caller;
 #                                                non-executable script runs under bash; extra arguments; MOORING_PHASE and MOORING_MODULE set
@@ -304,6 +306,26 @@ check() {
   [ "${lines[3]}" = "$(printf 'acme/four\t%s' "$HOME/sub/dir")" ]
   [ "${#lines[@]}" -eq 4 ]
   MOORING_REPOS="" run L repo_entries
+  [ -z "$output" ]
+}
+
+@test "repo_entries: a duplicate destination is left out and named by repo_conflicts" {
+  MOORING_REPOS=$'a/app\nb/app\nc/x@~/q/../app/\nd/y@sub//y/.' run L repo_entries
+  [ "${#lines[@]}" -eq 2 ]
+  [ "${lines[0]}" = "$(printf 'a/app\t%s' "$HOME/app")" ]
+  [ "${lines[1]}" = "$(printf 'd/y\t%s' "$HOME/sub/y")" ]
+  MOORING_REPOS=$'a/app\nb/app\nc/x@~/q/../app/' run L repo_conflicts
+  [ "${lines[0]}" = "$(printf 'b/app\t%s\ta/app' "$HOME/app")" ]
+  [ "${lines[1]}" = "$(printf 'c/x\t%s\ta/app' "$HOME/app")" ]
+}
+
+@test "repo_slug_of_url" {
+  for u in https://github.com/Ac/Me.git git@github.com:ac/me.git ssh://git@github.com/ac/me/ https://tok:x@github.com/ac/me; do
+    run L repo_slug_of_url "$u"
+    [ "$output" = "$(echo "$u" | grep -q Ac && echo ac/me || echo ac/me)" ]
+  done
+  run L repo_slug_of_url https://example.org/ac/me.git
+  [ "$status" -eq 1 ]
   [ -z "$output" ]
 }
 

@@ -364,23 +364,142 @@ expand_home() {
   printf '%s\n' "$p"
 }
 
-# skills_dir: all phases must update and report the same checkout. Reuse a
-# pre-upgrade clone on the home volume to avoid two copies of each skill.
-skills_dir() {
-  local shared="$HOME/.agents/skills" native="$HOME/.claude/skills"
-  if [ -n "${MOORING_SKILLS_PATH:-}" ]; then
-    expand_home "$MOORING_SKILLS_PATH"
-  elif module_enabled claude-code || { [ -e "$native/.git" ] && [ ! -e "$shared/.git" ]; }; then
-    printf '%s\n' "$native"
-  else
-    printf '%s\n' "$shared"
+# normalize_path <absolute path>: slashes collapsed, `.` and `..` resolved
+# lexically, no trailing slash. Nothing on disk is consulted.
+normalize_path() {
+  local part out="" IFS=/
+  local -a parts=() stack=()
+  read -ra parts <<<"$1"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      "" | .) ;;
+      ..) [ "${#stack[@]}" -eq 0 ] || unset 'stack[${#stack[@]}-1]' ;;
+      *) stack+=("$part") ;;
+    esac
+  done
+  for part in "${stack[@]}"; do out+="/$part"; done
+  printf '%s\n' "${out:-/}"
+}
+
+# repo_slug_of_url <url>: the lower-case `owner/name` of a github.com remote
+# (https, ssh or scp form; credentials, `.git` and a final slash dropped).
+# Nothing and exit 1 for any other host.
+repo_slug_of_url() {
+  local u="${1%/}"
+  u="${u%.git}"
+  u="${u%/}"
+  case "$u" in
+    *github.com[:/]*/*) u="${u#*github.com[:/]}" ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "${u,,}"
+}
+
+# checkout_state <dir> <owner/name> [ref]: what the directory holds.
+#   missing  no git checkout there
+#   origin   its origin is another repository (or has none)
+#   ref      the origin matches but another branch than <ref> is checked out
+#   ok       the configured repository (on <ref> when given)
+checkout_state() {
+  local dir="$1" repo="$2" ref="${3:-}" slug
+  if [ ! -e "$dir/.git" ]; then
+    echo missing
+    return 0
   fi
+  slug="$(repo_slug_of_url "$(git -C "$dir" config --get remote.origin.url 2>/dev/null)" || true)"
+  if [ -z "$slug" ] || [ "$slug" != "${repo,,}" ]; then
+    echo origin
+  elif [ -n "$ref" ] && [ "$(git -C "$dir" symbolic-ref -q --short HEAD 2>/dev/null || true)" != "$ref" ]; then
+    echo ref
+  else
+    echo ok
+  fi
+}
+
+# checkout_origin_name <dir>: `owner/name` of the origin of a checkout, or
+# "another origin". Never prints the URL, which may hold credentials.
+checkout_origin_name() {
+  repo_slug_of_url "$(git -C "$1" config --get remote.origin.url 2>/dev/null)" 2>/dev/null ||
+    echo "another origin"
+}
+
+# skills_dir: all phases must update and report the same checkout. An
+# explicit path wins. Otherwise the client's own directory is used, but an
+# existing checkout on the home volume is reused rather than cloning a second
+# copy of each skill into the other location.
+skills_dir() {
+  local shared="$HOME/.agents/skills" native="$HOME/.claude/skills" want other
+  if [ -n "${MOORING_SKILLS_PATH:-}" ]; then
+    normalize_path "$(expand_home "$MOORING_SKILLS_PATH")"
+    return 0
+  fi
+  want="$shared" other="$native"
+  if module_enabled claude-code; then
+    want="$native" other="$shared"
+  fi
+  if [ ! -e "$want/.git" ] && [ -e "$other/.git" ]; then
+    printf '%s\n' "$other"
+  else
+    printf '%s\n' "$want"
+  fi
+}
+
+# link_native_skills <skills dir>: Claude Code only discovers
+# ~/.claude/skills. When the managed checkout lives elsewhere (it was cloned
+# by another client), link each of its skills there. Only missing names are
+# linked and only links this function made (into <skills dir>) are removed
+# again; files and directories of the user stay as they are.
+link_native_skills() {
+  local dir="$1" native="$HOME/.claude/skills" entry name target
+  module_enabled claude-code || return 0
+  [ "$dir" != "$native" ] && [ -d "$dir/.git" ] || return 0
+  [ ! -L "$native" ] || return 0
+  mkdir -p "$native"
+  for entry in "$native"/*; do
+    [ -L "$entry" ] || continue
+    target="$(readlink "$entry")"
+    case "$target" in
+      "$dir"/*) [ -e "$entry" ] || rm -f "$entry" ;;
+    esac
+  done
+  for entry in "$dir"/*/; do
+    [ -f "${entry}SKILL.md" ] || continue
+    name="$(basename "$entry")"
+    [ ! -e "$native/$name" ] && [ ! -L "$native/$name" ] || continue
+    ln -s "$dir/$name" "$native/$name"
+  done
 }
 
 # repo_entries: one line `<owner/name><TAB><directory>` per entry of
 # MOORING_REPOS (one `owner/name` or `owner/name@path` per line, contract
-# C3; blank lines and spaces ignored). The directory defaults to ~/<name>.
+# C3; blank lines and spaces ignored). The directory defaults to ~/<name>
+# and is normalized. An entry whose directory an earlier entry already has is
+# left out; repo_conflicts names those.
 repo_entries() {
+  local repo dir
+  local -A seen=()
+  while IFS=$'\t' read -r repo dir; do
+    [ -z "${seen[$dir]:-}" ] || continue
+    seen[$dir]=1
+    printf '%s\t%s\n' "$repo" "$dir"
+  done < <(_repo_lines)
+}
+
+# repo_conflicts: one line per entry of MOORING_REPOS that wants a directory
+# an earlier entry already has: `<repo> <TAB> <directory> <TAB> <first repo>`.
+repo_conflicts() {
+  local repo dir
+  local -A seen=()
+  while IFS=$'\t' read -r repo dir; do
+    if [ -n "${seen[$dir]:-}" ]; then
+      printf '%s\t%s\t%s\n' "$repo" "$dir" "${seen[$dir]}"
+    else
+      seen[$dir]="$repo"
+    fi
+  done < <(_repo_lines)
+}
+
+_repo_lines() {
   local line repo path
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line//[[:space:]]/}"
@@ -388,7 +507,7 @@ repo_entries() {
     repo="${line%%@*}"
     path="$HOME/${repo##*/}"
     [ "$repo" = "$line" ] || path="${line#*@}"
-    printf '%s\t%s\n' "$repo" "$(expand_home "$path")"
+    printf '%s\t%s\n' "$repo" "$(normalize_path "$(expand_home "$path")")"
   done <<<"${MOORING_REPOS:-}"
 }
 

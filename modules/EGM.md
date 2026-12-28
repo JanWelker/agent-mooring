@@ -80,6 +80,10 @@ only by tests: `MOORING_RUN_DIR` (`/tmp/mooring`), `MOORING_STATUS_DIR`
 `skills_dir` in `lib.sh` resolves `MOORING_SKILLS_PATH` for configuration,
 clone, refresh and status. An empty value selects the client default or the
 existing checkout as described in [skills](skills/README.md#values).
+`checkout_state`, `repo_entries` and `repo_conflicts` check that a directory
+holds the configured repository before it is refreshed or reported as
+available; a mismatch is never modified or moved
+([skills](skills/README.md#checkout-identity), [repos](repos/README.md)).
 
 `PATH`: sourcing `lib.sh` sets it to the system directories
 (`MOORING_SYSTEM_PATH`, overridden only by tests), so nothing on the

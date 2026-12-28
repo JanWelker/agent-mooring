@@ -2,7 +2,8 @@
 # Phase 3. Clones MOORING_SKILLS_REPO at MOORING_SKILLS_REF into
 # the directory selected by skills_dir, or, when the clone exists,
 # follows a changed ref (only on a clean checkout) and fast-forwards. It
-# never resets or merges. A first clone goes aside first, so a failed one
+# never resets or merges, and never touches a checkout whose origin is
+# another repository. A first clone goes aside first, so a failed one
 # does not displace what is there; an existing directory that is not a clone
 # is moved to <path>.local-<timestamp>.
 set -euo pipefail
@@ -21,6 +22,10 @@ fi
 mooring-token github >/dev/null 2>&1 || fail "no GitHub token; $repo not cloned"
 
 if [ -e "$dir/.git" ]; then
+  if [ "$(checkout_state "$dir" "$repo")" = origin ]; then
+    warn "$dir is a checkout of $(checkout_origin_name "$dir"), not $repo; it is not updated. Keep it by setting modules.skills.repo to that repository, or move it aside (mv $dir $dir.old) and the next start clones $repo. Local changes in it are kept either way"
+    exit 1
+  fi
   rc=0
   if [ "$(git -C "$dir" symbolic-ref -q --short HEAD || true)" != "$ref" ]; then
     if [ -n "$(git -C "$dir" status --porcelain 2>/dev/null)" ]; then
@@ -34,12 +39,18 @@ if [ -e "$dir/.git" ]; then
       rc=1
     fi
   fi
-  if timeout 120 git -C "$dir" pull --ff-only -q; then
+  # Only follow the configured ref: a pull on another branch would merge
+  # something the operator did not ask for.
+  if [ "$(git -C "$dir" symbolic-ref -q --short HEAD || true)" != "$ref" ]; then
+    warn "the skills checkout is not on $ref; not updated"
+    rc=1
+  elif timeout 120 git -C "$dir" pull --ff-only -q origin "$ref"; then
     log "$repo fast-forwarded to $(git -C "$dir" rev-parse --short HEAD)"
   else
     warn "$repo did not fast-forward; the checkout stays as it is"
     rc=1
   fi
+  link_native_skills "$dir"
   exit "$rc"
 fi
 
@@ -72,4 +83,5 @@ if [ -e "$dir" ] || [ -L "$dir" ]; then
   mv "$dir" "$aside" || fail "could not move $dir aside"
 fi
 mv "$tmp" "$dir"
+link_native_skills "$dir"
 log "$repo cloned at $(git -C "$dir" rev-parse --short HEAD)"

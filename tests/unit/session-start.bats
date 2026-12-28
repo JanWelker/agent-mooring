@@ -56,6 +56,7 @@ setup() {
   enable repos
   export MOORING_REPOS=$'acme/one\nacme/two@~/w/two\nacme/three'
   mkdir -p "$HOME/one/.git"
+  export STUB_GIT_OUT_config=https://github.com/acme/one.git
   write_status repos running background
   run "$hook"
   [ "$status" -eq 0 ]
@@ -75,11 +76,35 @@ setup() {
 @test "skills: a clone is reported with its commit and updated quietly" {
   enable skills
   export MOORING_SKILLS_REPO=acme/skills STUB_GIT_OUT_rev_parse=abc1234
+  export STUB_GIT_OUT_config=https://github.com/acme/skills.git STUB_GIT_OUT_symbolic_ref=main
   mkdir -p "$HOME/.agents/skills/.git"
   run "$hook"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Skills: acme/skills at abc1234 in $HOME/.agents/skills"* ]]
-  logged "git -C $HOME/.agents/skills pull --ff-only -q"
+  logged "git -C $HOME/.agents/skills pull --ff-only -q origin main"
+}
+
+@test "skills: another repository or branch in the directory is reported, not as available" {
+  enable skills
+  export MOORING_SKILLS_REPO=acme/skills STUB_GIT_OUT_symbolic_ref=main
+  mkdir -p "$HOME/.agents/skills/.git"
+  STUB_GIT_OUT_config=https://github.com/someone/else.git run "$hook"
+  [[ "$output" == *"is a checkout of someone/else, not acme/skills; not updated"* ]]
+  [[ "$output" != *"Skills: acme/skills at"* ]]
+  STUB_GIT_OUT_config=https://github.com/acme/skills.git MOORING_SKILLS_REF=dev run "$hook"
+  [[ "$output" == *"is not on dev; not updated"* ]]
+  [ "$(grep -c pull "$STUB_LOG" || true)" -eq 0 ]
+}
+
+@test "repositories: another repository, a plain directory and a duplicate destination are reported" {
+  enable repos
+  export MOORING_REPOS=$'acme/one\nacme/two\nacme/three@~/w\nother/one'
+  mkdir -p "$HOME/one/.git" "$HOME/two"
+  STUB_GIT_OUT_config=https://github.com/x/y.git run "$hook"
+  [[ "$output" == *"acme/one: $HOME/one is a checkout of x/y, not this repository"* ]]
+  [[ "$output" == *"acme/two: $HOME/two exists but is not a git checkout"* ]]
+  [[ "$output" == *"other/one: not used; $HOME/one is already the destination of acme/one"* ]]
+  [[ "$output" != *"acme/one at"* ]]
 }
 
 @test "skills: a missing clone is reported" {

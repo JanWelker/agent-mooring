@@ -44,7 +44,8 @@
 #             STUB_GPG_IMPORT_EXIT (default 0).
 #   ssh-keygen  -f <path> creates <path> and <path>.pub.
 #   gh        `repo clone <repo> <dir> [-- <git clone args>]` clones the local
-#             repository STUB_GH_CLONE_SRC with the real git (else creates
+#             repository STUB_GH_CLONE_SRC with the real git, origin set to
+#             https://github.com/<repo>.git (else creates
 #             <dir>/.git); fails for a <repo> containing STUB_GH_CLONE_FAIL.
 #   claude    a call with --continue exits STUB_CLAUDE_CONTINUE_EXIT when set.
 set -uo pipefail
@@ -286,6 +287,10 @@ case "$name" in
       done
       if [ -n "${STUB_GH_CLONE_SRC:-}" ]; then
         PATH="${STUB_REAL_PATH:?}" git clone -q "${extra[@]}" "$STUB_GH_CLONE_SRC" "$dir" || exit 1
+        # Like the real gh: origin is the GitHub URL. Fetches still reach the
+        # local source through insteadOf.
+        PATH="${STUB_REAL_PATH:?}" git -C "$dir" config "url.$STUB_GH_CLONE_SRC.insteadOf" "https://github.com/$repo.git"
+        PATH="${STUB_REAL_PATH:?}" git -C "$dir" remote set-url origin "https://github.com/$repo.git"
       else
         mkdir -p "$dir/.git"
       fi

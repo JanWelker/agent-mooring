@@ -44,25 +44,41 @@ if module_enabled repos; then
   if [ -n "$entries" ]; then
     echo "- Repositories you own (cloned once; never pulled or reset at start-up):"
     while IFS=$'\t' read -r repo dir; do
-      if [ -d "$dir/.git" ]; then
+      if [ -d "$dir/.git" ] && [ "$(checkout_state "$dir" "$repo")" = origin ]; then
+        echo "  - $repo: $dir is a checkout of $(checkout_origin_name "$dir"), not this repository (see mooring-status)"
+      elif [ -d "$dir/.git" ]; then
         echo "  - $repo at $dir"
+      elif [ -e "$dir" ]; then
+        echo "  - $repo: $dir exists but is not a git checkout (see mooring-status)"
       elif [ "$(state_of repos)" = running ]; then
         echo "  - $repo: clone still running"
       else
         echo "  - $repo: not cloned (see mooring-status)"
       fi
     done <<<"$entries"
+    while IFS=$'\t' read -r repo dir first; do
+      [ -z "$repo" ] || echo "  - $repo: not used; $dir is already the destination of $first (see mooring-status)"
+    done <<<"$(repo_conflicts)"
   fi
 fi
 
 if module_enabled skills && [ -n "${MOORING_SKILLS_REPO:-}" ]; then
   sdir="$(skills_dir)"
-  if [ -e "$sdir/.git" ]; then
-    head="$(git -C "$sdir" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-    echo "- Skills: $MOORING_SKILLS_REPO at $head in $sdir"
-  else
-    echo "- Skills: $MOORING_SKILLS_REPO not cloned into $sdir (see mooring-status)"
-  fi
+  case "$(checkout_state "$sdir" "$MOORING_SKILLS_REPO" "${MOORING_SKILLS_REF:-main}")" in
+    ok)
+      head="$(git -C "$sdir" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+      echo "- Skills: $MOORING_SKILLS_REPO at $head in $sdir"
+      ;;
+    ref)
+      echo "- Skills: $sdir is not on ${MOORING_SKILLS_REF:-main}; not updated (see mooring-status)"
+      ;;
+    origin)
+      echo "- Skills: $sdir is a checkout of $(checkout_origin_name "$sdir"), not $MOORING_SKILLS_REPO; not updated (see mooring-status)"
+      ;;
+    *)
+      echo "- Skills: $MOORING_SKILLS_REPO not cloned into $sdir (see mooring-status)"
+      ;;
+  esac
 fi
 
 if [ -n "${MOORING_WORKERS:-}" ]; then
