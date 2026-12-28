@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # scripts/check-licenses.sh with the docker stub: `docker buildx imagetools
-# inspect` prints an SBOM from a file; `docker run ... ls /opt/mooring/baked`
-# exits 0 when the directory exists (STUB_DOCKER_EXIT_run=2: it does not, as `ls` reports).
+# inspect` prints an SBOM from a file; the `docker run` probe for
+# /opt/mooring/baked prints STUB_DOCKER_OUT_run (`absent` by default) and exits
+# STUB_DOCKER_EXIT_run.
 #
 #   all licenses allowed                         exit 0, summary "0 finding(s)"
 #   an allowed OR choice, AND of allowed ones    exit 0
@@ -14,7 +15,7 @@
 #   SBOM with several documents                  all packages checked
 #   no packages in the SBOM                      exit 1
 #   image with /opt/mooring/baked                exit 1
-#   docker run fails otherwise (125, 127)        exit 1, "could not inspect"
+#   probe fails (1, 2, 125-127) or says nothing  exit 1, "could not inspect"; no ls exit status counts
 #   AND binds tighter than OR, nesting, bad syntax  evaluated as SPDX, fail closed
 #   no argument, two arguments                   exit 2
 
@@ -23,7 +24,7 @@ load helpers
 setup() {
   setup_env
   chk="$REPO_ROOT/scripts/check-licenses.sh"
-  export STUB_DOCKER_EXIT_run=2
+  export STUB_DOCKER_OUT_run=absent
   export STUB_DOCKER_OUT_FILE_buildx="$BATS_TEST_TMPDIR/sbom.json"
 }
 
@@ -157,24 +158,30 @@ sbom() {
 
 @test "an image that holds /opt/mooring/baked fails" {
   sbom 'a=MIT'
-  export STUB_DOCKER_EXIT_run=0
+  export STUB_DOCKER_OUT_run=present
   run "$chk" img:1
   [ "$status" -eq 1 ]
   [[ "$output" == *"contains /opt/mooring/baked"* ]]
-  logged_re '^docker run --rm --entrypoint ls img:1 /opt/mooring/baked$'
+  logged_re '^docker run --rm --network none --entrypoint /bin/sh img:1 -c .*/opt/mooring/baked'
 }
 
 @test "a failed inspection of the image is a finding, not an absence" {
   sbom 'a=MIT'
   local rc
-  for rc in 1 125 126 127; do
+  # 1 and 2 are what BusyBox and GNU ls exit for a missing path; neither
+  # counts, nor do docker's own errors.
+  for rc in 1 2 125 126 127; do
     export STUB_DOCKER_EXIT_run=$rc
     run "$chk" img:1
     [ "$status" -eq 1 ]
     [[ "$output" == *"could not inspect img:1"*"(exit $rc)"* ]]
     [[ "$output" == *"1 finding(s)"* ]]
   done
-  export STUB_DOCKER_EXIT_run=2
+  export STUB_DOCKER_EXIT_run=0 STUB_DOCKER_OUT_run=""
+  run "$chk" img:1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not inspect img:1 for /opt/mooring/baked (exit 0)"* ]]
+  export STUB_DOCKER_OUT_run=absent
   run "$chk" img:1
   [ "$status" -eq 0 ]
   [[ "$output" != *"could not inspect"* ]]

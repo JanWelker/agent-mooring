@@ -134,16 +134,20 @@ while IFS=$'\t' read -r name version license; do
   fi
 done < <(jq -r '.[] | [.name, (if .version == "" then "-" else .version end), .license] | @tsv' <<<"$packages")
 
-# `ls` exits 0 when the directory exists and 2 when it does not; any other
-# status (docker could not run the image, no ls, ...) is no verified absence.
+# The answer is the probe's output, not an exit status: `ls` of a missing
+# path exits 2 with GNU coreutils but 1 with BusyBox, and docker's own
+# errors (125-127) look alike. Only "absent" from a probe that exited 0 is a
+# verified absence.
 baked_rc=0
-docker run --rm --entrypoint ls "$image" /opt/mooring/baked >/dev/null 2>&1 || baked_rc=$?
-case "$baked_rc" in
-  0)
+baked="$(docker run --rm --network none --entrypoint /bin/sh "$image" -c \
+  'if [ -e /opt/mooring/baked ] || [ -L /opt/mooring/baked ]; then echo present; else echo absent; fi' 2>/dev/null)" ||
+  baked_rc=$?
+case "$baked_rc:$baked" in
+  0:absent) ;;
+  0:present)
     echo "check-licenses: $image contains /opt/mooring/baked; public images bake nothing" >&2
     failed=$((failed + 1))
     ;;
-  2) ;;
   *)
     echo "check-licenses: could not inspect $image for /opt/mooring/baked (exit $baked_rc)" >&2
     failed=$((failed + 1))

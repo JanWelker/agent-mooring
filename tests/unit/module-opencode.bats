@@ -11,6 +11,7 @@
 #   global instructions                         link the mounted guide without replacing user files or links
 # session.sh:
 #   start                                        opencode serve --service, after the hint with the port and the SSH host
+#   mcp secret rotated, service stopped          the restarted server gets the new value, the env file none
 #   no MOORING_SSH_DOMAIN                        the hint names -p 2222 agent@<address>
 #   MOORING_OPENCODE_HTTPS=true and a host       the hint names https://<host>, no port forward; without a host: the port forward
 #   hold file ~/.mooring-hold                    opencode not started, message
@@ -76,6 +77,32 @@ setup() {
   [ "$status" -eq 0 ]
   logged 'env DOCS_AUTH=Bearer test-secret'
   [ ! -e "$MOORING_RUN_DIR/env" ]
+}
+
+@test "session: a rotated MCP secret reaches the restarted service, not the env file" {
+  enable opencode mcp
+  mkdir -p "$MOORING_TOKEN_DIR/mcp" "$BATS_TEST_TMPDIR/bin"
+  printf 'Bearer old\n' >"$MOORING_TOKEN_DIR/mcp/DOCS_AUTH"
+  # `opencode service stop` after the rotation: the first server sees the
+  # old value and exits, the second sees the new one. `service status`
+  # answers nothing (no other service runs); the restart pause is skipped.
+  cat >"$BATS_TEST_TMPDIR/bin/opencode" <<'SH'
+#!/bin/bash
+[ "$1" = serve ] || exit 0
+echo "DOCS_AUTH=$DOCS_AUTH" >>"$HOME/seen"
+if [ "$(wc -l <"$HOME/seen")" -eq 1 ]; then
+  printf 'Bearer new\n' >"$MOORING_TOKEN_DIR/mcp/DOCS_AUTH"
+else
+  touch "$HOME/.mooring-hold"
+fi
+SH
+  # shellcheck disable=SC2016 # the stub's own arguments
+  printf '#!/bin/sh\n[ "$1" = 10 ] || exec %s "$@"\n' "$(command -v sleep)" >"$BATS_TEST_TMPDIR/bin/sleep"
+  chmod +x "$BATS_TEST_TMPDIR/bin/"*
+  MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/bin:$MOORING_SYSTEM_PATH" run "$mod/session.sh" </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/seen")" = $'DOCS_AUTH=Bearer old\nDOCS_AUTH=Bearer new' ]
+  [ ! -e "$MOORING_RUN_DIR/env" ] || ! grep -q Bearer "$MOORING_RUN_DIR/env"
 }
 
 @test "session: no OpenCode without the selected OpenAPPA adapter or its runtime" {

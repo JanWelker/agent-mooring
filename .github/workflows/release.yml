@@ -398,7 +398,8 @@ jobs:
           # and never pushed.
           cc_version="$(make -s -f release-scripts/Makefile claude-code-version)"
           docker buildx build --load --target test --build-arg CLAUDE_CODE_VERSION="$cc_version" -t agent-mooring-test:release .
-          tests/image/run.sh "${IMAGE}@${DIGEST}" agent-mooring-test:release
+          # Weekly rebuilds of older tags still take two positional arguments.
+          TLS_PROXY_IMAGE="${TLS_IMAGE}@${TLS_DIGEST}" tests/image/run.sh "${IMAGE}@${DIGEST}" agent-mooring-test:release
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         if: matrix.arch == 'amd64'
         with:

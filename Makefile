@@ -190,7 +190,7 @@ image:
 	rm -rf dist/verify
 	docker buildx build --platform $(PLATFORM) --target verify --build-arg CLAUDE_CODE_VERSION="$$cc_version" --output type=local,dest=dist/verify .
 	trivy rootfs --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 dist/verify
-	tests/image/run.sh $(AGENT_IMAGE) $(TEST_IMAGE)
+	TLS_PROXY_IMAGE=$(TLS_IMAGE) tests/image/run.sh $(AGENT_IMAGE) $(TEST_IMAGE)
 	scripts/check-licenses.sh $(AGENT_IMAGE)
 
 e2e:

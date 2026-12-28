@@ -22,17 +22,21 @@
 #   tls sidecar on 2222 and gets sshd's banner, ssh runs over it; the GitHub
 #   token Secret is rotated and the token wrappers follow without a restart.
 #
-# Install 3 also has one worker (idle timeout 20 s): asleep at first, woken
-#   by a TLS connection for its host through the activator, kept awake by an
-#   open connection, held by POST /hold, put to sleep when idle, and neither
-#   woken nor stopped by `helm upgrade`; its home volume keeps a marker.
+# Install 3 also has one worker: created awake (its StatefulSet has no
+#   `replicas`, so Kubernetes starts it with one), put to sleep when idle,
+#   woken by a TLS connection for its host through the activator, kept awake
+#   by an open connection, held by POST /hold, and neither woken nor stopped
+#   by `helm upgrade`; its home volume keeps a marker. The chart allows no
+#   idle timeout under 300 s, so the test sets the activator's
+#   ACTIVATOR_IDLE_TIMEOUT to 20 s with `kubectl set env` after each install.
 #
 # Needs an enforcing CNI or a real Gateway, so not tested here: network
 # policies (kindnet does not enforce them; the chart renders the default
 # `kubernetes` type and it is applied), a Gateway routing the TLSRoute (a
 # schema-less TLSRoute CRD stands in and the activator is reached by
 # port-forward), cert-manager, ExternalSecrets and OpenCode over HTTPS (the
-# image has no OpenCode; see tests/e2e/ and CONTRIBUTING.md).
+# public image fetches OpenCode; tests/image/run.sh runs it behind the
+# tls-proxy image, see CONTRIBUTING.md).
 #
 # Each install is one check; every check runs even after a failure, prints
 # its steps, and on failure the pods' describe, logs (all containers,
@@ -428,8 +432,7 @@ YAML
   k describe pod "$pod" | sed -n '/^Init Containers:/,/^Containers:/p'
 }
 
-# gateway_values <session> <idle seconds>: values of the gateway install,
-# with one worker.
+# gateway_values <session>: values of the gateway install, with one worker.
 gateway_values() {
   values_common "$1"
   values_small
@@ -449,7 +452,7 @@ tls:
     pullPolicy: Never
 workers:
   names: [$WORKER]
-  idleTimeout: $2
+  idleTimeout: 300
   wakeTimeout: 240
 modules:
   github:
@@ -517,7 +520,7 @@ YAML
   step "GitHub token Secret mooring-gw-github with token A"
   k create secret generic mooring-gw-github --from-literal=token="$tok_a" --dry-run=client -o yaml | k apply -f -
 
-  gateway_values "$s" 20 >"$work/values-$s.yaml"
+  gateway_values "$s" >"$work/values-$s.yaml"
   install "$s" "$work/values-$s.yaml"
   wait_ready "$pod" 300
   names="$(k get pod "$pod" -o json | jq -c '[(.spec.initContainers // [])[].name, .spec.containers[].name]')"
@@ -612,8 +615,8 @@ wait_replicas() {
 open_worker_connection() {
   local port="$1" i
   : >"$work/worker-conn.out"
-  { sleep 600; } | timeout 600 openssl s_client -connect "127.0.0.1:$port" -servername "$WORKER_HOST" \
-    -verify_hostname "$WORKER_HOST" -CAfile "$work/ca.crt" -verify_return_error >"$work/worker-conn.out" 2>&1 &
+  timeout 600 openssl s_client -quiet -ign_eof -connect "127.0.0.1:$port" -servername "$WORKER_HOST" \
+    -verify_hostname "$WORKER_HOST" -CAfile "$work/ca.crt" -verify_return_error </dev/null >"$work/worker-conn.out" 2>&1 &
   echo "$!" >>"$work/pids"
   for ((i = 0; i < 100; i++)); do
     grep -q '^SSH-2\.0-' "$work/worker-conn.out" && return 0
@@ -628,26 +631,39 @@ close_worker_connection() {
   kill_port_forwards
 }
 
-# gateway_workers <session>: the worker sleeps, is woken by a connection for
-# its host (through the activator, as the Gateway would pass it on), is not
-# stopped while a connection is open, can be held, goes to sleep when idle,
-# and a helm upgrade neither wakes it nor puts it to sleep nor loses its home.
+# short_idle <session>: the activator with a 20 s idle timeout instead of
+# the chart's minimum of 300 s, rolled out. A later helm upgrade may set it
+# back, so it follows every install.
+short_idle() {
+  k set env "deploy/mooring-$1-activator" ACTIVATOR_IDLE_TIMEOUT=20
+  k rollout status "deploy/mooring-$1-activator" --timeout=180s
+}
+
+# gateway_workers <session>: the worker starts awake and is put to sleep
+# when idle, is woken by a connection for its host (through the activator,
+# as the Gateway would pass it on), is not stopped while a connection is
+# open, can be held, and a helm upgrade neither wakes it nor puts it to
+# sleep nor loses its home.
 gateway_workers() {
   local s="$1" code
-  step "worker $WORKER starts asleep: zero replicas and no pod"
-  [ "$(worker_replicas)" = 0 ]
-  if k get pod "mooring-$s-$WORKER-0" >/dev/null 2>&1; then
-    echo "the sleeping worker has a pod"
-    return 1
-  fi
-  k rollout status "deploy/mooring-$s-activator" --timeout=180s
+  step "worker $WORKER is created with one replica (no replicas in the chart; Kubernetes defaults to 1)"
+  [ "$(worker_replicas)" = 1 ]
+
+  step "the activator puts it to sleep when idle (20 s, checked every 30 s; at most 150 s)"
+  short_idle "$s"
+  wait_replicas 0 150
+  # A pod that is gone already may make `kubectl wait` complain.
+  k wait --for=delete "pod/mooring-$s-$WORKER-0" --timeout=120s || ! k get pod "mooring-$s-$WORKER-0"
+  # The activator logs the hold name, the host's first label.
+  k logs "deploy/mooring-$s-activator" | grep -F "$WORKER: idle for 20s, scaled to zero"
 
   step "a TLS connection for $WORKER_HOST wakes it (at most 300 s)"
   port_forward "mooring-$s-activator" 2222 "svc/mooring-$s-activator"
   open_worker_connection "$PF_PORT"
   [ "$(worker_replicas)" = 1 ]
   k wait --for=condition=Ready "pod/mooring-$s-$WORKER-0" --timeout=120s
-  grep -q 'Verify return code: 0 (ok)' "$work/worker-conn.out"
+  # With -verify_return_error, a bad certificate fails before the SSH banner.
+  k logs "deploy/mooring-$s-activator" | grep -F "$WORKER: woken"
 
   step "ssh to the worker through the activator: its own session name, a marker in its home"
   [ "$(ssh_tls_to "$WORKER_HOST" "$PF_PORT" 'bash -lc "printf %s \"\$MOORING_WORKER\""')" = "$WORKER" ]
@@ -666,23 +682,22 @@ gateway_workers() {
     return 1
   }
 
-  step "an open connection keeps the worker awake past the idle timeout (45 s)"
-  sleep 45
+  step "an open connection keeps the worker awake past the idle timeout (70 s, two checks)"
+  sleep 70
   [ "$(worker_replicas)" = 1 ]
+  grep -q '^SSH-2\.0-' "$work/worker-conn.out"
 
   step "helm upgrade while awake keeps the worker at one replica"
-  gateway_values "$s" 25 >"$work/values-$s.yaml"
   install "$s" "$work/values-$s.yaml"
   k rollout status "deploy/mooring-$s-activator" --timeout=180s
   [ "$(worker_replicas)" = 1 ]
 
-  step "no connection and no hold: the activator puts the worker to sleep (at most 180 s)"
+  step "no connection and no hold: the activator puts the worker to sleep (at most 150 s)"
   close_worker_connection
-  wait_replicas 0 180
-  k logs "deploy/mooring-$s-activator" | grep -F 'scaled to zero'
+  short_idle "$s"
+  wait_replicas 0 150
 
   step "helm upgrade while asleep does not wake it"
-  gateway_values "$s" 20 >"$work/values-$s.yaml"
   install "$s" "$work/values-$s.yaml"
   k rollout status "deploy/mooring-$s-activator" --timeout=180s
   sleep 10
