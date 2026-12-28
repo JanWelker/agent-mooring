@@ -4,7 +4,8 @@
 #
 # A push to main releases when a shipped path changed; the weekly run
 # rebuilds the latest release with current Wolfi packages and releases a
-# patch only when the count of fixable HIGH and CRITICAL findings fell.
+# patch only when the count of fixable HIGH and CRITICAL findings fell,
+# both images scanned the same day with one Trivy database.
 # Images are pushed by digest, tested and scanned; only then are they signed,
 # attested and tagged, the chart pushed, and the git tag and GitHub release
 # created, last. Every publish step skips what already exists, so re-running
@@ -62,6 +63,11 @@ jobs:
       ref: ${{ steps.decide.outputs.ref }}
       skip: ${{ steps.decide.outputs.skip }}
       dry-run: ${{ steps.decide.outputs.dry-run }}
+    # bash with pipefail: a failing script in `... | tee -a "$GITHUB_OUTPUT"`
+    # fails its step instead of leaving the output unset.
+    defaults:
+      run:
+        shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -96,8 +102,9 @@ jobs:
           if [ "$EVENT" = schedule ]; then mode=schedule; fi
           scripts/release/next-version.sh "$mode" | tee -a "$GITHUB_OUTPUT"
 
-      # Weekly: rebuild the latest release with today's packages and compare
-      # its findings with the last release's vuln attestation.
+      # Weekly: rebuild the latest release with today's packages for amd64
+      # and compare its findings with a fresh scan of the published amd64
+      # image, both with one Trivy database (cve-improved.sh).
       - if: github.event_name == 'schedule' && steps.next.outputs.version != 'skip'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,9 +122,9 @@ jobs:
           want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
           echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
           tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
-          docker buildx build --load -t agent-mooring:rebuild \
+          docker buildx build --load --platform linux/amd64 -t agent-mooring:rebuild \
             --build-arg "WOLFI_REFRESH=$(date -u +%F)" --build-arg "VERSION=${LAST}" rebuild
-          scripts/release/cve-improved.sh agent-mooring:rebuild "$LAST" | tee -a "$GITHUB_OUTPUT"
+          PLATFORM=linux/amd64 scripts/release/cve-improved.sh agent-mooring:rebuild "$LAST" | tee -a "$GITHUB_OUTPUT"
 
       - id: decide
         env:
@@ -127,6 +134,26 @@ jobs:
           IMPROVED: ${{ steps.cve.outputs.improved }}
           DRY_RUN: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry-run) }}
         run: |
+          # A missing output is a failed step that did not stop the job, not
+          # a decision. `skip` is the explicit no-change (and, on the
+          # schedule, the no-release-yet) answer of next-version.sh.
+          if [ "$VERSION" != skip ] && [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "plan: no version from next-version.sh (got '${VERSION}')" >&2
+            exit 1
+          fi
+          if [ "$EVENT" = schedule ] && [ "$VERSION" != skip ]; then
+            if [ -z "$LAST" ]; then
+              echo "plan: a scheduled release without a last release" >&2
+              exit 1
+            fi
+            case "$IMPROVED" in
+              yes | no) ;;
+              *)
+                echo "plan: no comparison result from cve-improved.sh (got '${IMPROVED}')" >&2
+                exit 1
+                ;;
+            esac
+          fi
           skip=false
           ref="$GITHUB_SHA"
           if [ "$VERSION" = skip ]; then
@@ -365,15 +392,29 @@ jobs:
             trivy image --image-src remote --platform "$platform" --scanners vuln \
               --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${TLS_IMAGE}@${TLS_DIGEST}"
           done
-      # The reports (amd64) become the images' vuln attestations, which the
-      # weekly run compares against.
+      # The release scripts of this workflow's commit: a weekly run checks
+      # out an older release, which may lack them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: release-scripts
+          sparse-checkout: scripts/release
+      # The amd64 reports become the images' vuln attestations: the raw
+      # Trivy JSON (trivy/<name>.json) wrapped in Cosign's vuln predicate
+      # (trivy/<name>.vuln.json), checked before upload.
       - name: Trivy report, fixable HIGH and CRITICAL
         run: |
+          vuln=release-scripts/scripts/release/vuln-report.sh
           mkdir -p trivy
           trivy image --quiet --image-src remote --platform linux/amd64 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --format json --output trivy/agent.json "${IMAGE}@${DIGEST}"
           trivy image --quiet --image-src remote --platform linux/amd64 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --format json --output trivy/tls.json "${TLS_IMAGE}@${TLS_DIGEST}"
+          for name in agent tls; do
+            "$vuln" predicate "trivy/${name}.json" > "trivy/${name}.vuln.json"
+            n="$("$vuln" count "trivy/${name}.json")"
+            echo "${name}: ${n} fixable HIGH and CRITICAL (amd64)"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trivy
@@ -407,6 +448,12 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.ref }}
           fetch-depth: 0
+      # vuln-report.sh of this workflow's commit, as in the scan job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: release-scripts
+          sparse-checkout: scripts/release
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -449,6 +496,7 @@ jobs:
 
       - name: Attest SBOM and vulnerability report
         run: |
+          vuln=release-scripts/scripts/release/vuln-report.sh
           has() {
             cosign verify-attestation --type "$2" --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
               --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$1" >/dev/null 2>&1
@@ -465,10 +513,14 @@ jobs:
               jq -e '.spdxVersion' "sbom-${name}.json" >/dev/null
               cosign attest --yes --type spdxjson --predicate "sbom-${name}.json" "$ref"
             fi
-            if has "$ref" vuln; then
-              echo "skip: ${ref} has a vuln attestation"
+            # Reused only when it holds a Trivy report: an absent or
+            # malformed one gets a new attestation, which must then verify
+            # and round-trip to this run's report.
+            if "$vuln" verify "$ref"; then
+              echo "skip: ${ref} has a valid vuln attestation"
             else
-              cosign attest --yes --type vuln --predicate "trivy/${name}.json" "$ref"
+              cosign attest --yes --type vuln --predicate "trivy/${name}.vuln.json" "$ref"
+              "$vuln" verify "$ref" "trivy/${name}.json"
             fi
           }
           attest "${IMAGE}@${DIGEST}" agent
@@ -479,10 +531,10 @@ jobs:
           for ref in "${IMAGE}@${DIGEST}" "${TLS_IMAGE}@${TLS_DIGEST}"; do
             cosign verify --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
               --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null
-            for type in spdxjson vuln; do
-              cosign verify-attestation --type "$type" --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-                --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null
-            done
+            cosign verify-attestation --type spdxjson --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
+              --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null
+            # A signed vuln attestation is not enough: it must hold a report.
+            release-scripts/scripts/release/vuln-report.sh verify "$ref"
             echo "verified: ${ref}"
           done
 
