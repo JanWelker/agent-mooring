@@ -1,76 +1,73 @@
 # Workers
 
-This page explains workers: more pods of one session, so that parallel work
-spreads over several nodes. It covers the setup, how you and the session reach
-a worker, when a worker sleeps and wakes, and what to check when one does not
-answer. For the objects and the code, see [Architecture](architecture.md#workers).
-For the risks, see [Security](security.md#workers).
+Use a worker to run a build or a second agent on a separate pod. Kubernetes
+can schedule it on another node. Connect by name when you need it, and the
+worker scales back to zero after it goes idle.
+
+[Set up](#set-up) · [Connect](#connect) · [Dispatch from the session](#dispatch-from-the-session) ·
+[Sleep and wake](#sleep-and-wake) · [Troubleshooting](#troubleshooting)
 
 ## What a worker is
 
-A worker is a second pod of the same session. It runs the same image and the
-same modules as the session's own pod, with the same tokens, the same
-ServiceAccount and the same `ssh.authorizedKeys`. It has a home volume of its
-own, so it has its own Claude Code login, its own repository clones and its
-own conversations.
-
-A worker sleeps at zero replicas and costs no CPU or memory. The first
-connection to its host name wakes it. After it was unused for
-`workers.idleTimeout` seconds, it goes back to sleep. The home volume stays.
+**Workers share access and have separate files.** They use the session's
+image, modules, tokens, ServiceAccount and `ssh.authorizedKeys`. Each has
+its own home volume, sign-ins, clones and conversations. Give a worker only
+work you trust the session to do. See [Security](security.md#workers).
 
 | | Session's own pod | Worker |
 | --- | --- | --- |
 | StatefulSet | `mooring-<session>` | `mooring-<session>-<name>` |
 | Pod | `mooring-<session>-0` | `mooring-<session>-<name>-0` |
-| Home volume (PVC) | `mooring-<session>` | `mooring-<session>-<name>` |
+| Home volume (PVC) | `mooring-<session>` by default | `mooring-<session>-<name>` |
 | SSH host | `<session>.<ingress.domain>` | `<name>.<ingress.domain>` |
 | `MOORING_SESSION` | `<session>` | `<session>-<name>` |
 | Replicas | 1, set by the chart | Set by the activator |
 
-The activator is a small Deployment, `mooring-<session>-activator`, that sits
-in front of the workers. It wakes a worker and stops it again.
+Both routes to `magni` pass through the same [activator](architecture.md#the-activator).
+It reads the TLS server name and wakes the worker **before** SSH checks
+your key. The worker handles TLS and SSH authentication.
 
 ```mermaid
-flowchart LR
-  you["You<br/>ssh magni.DOMAIN"] --> gw["Gateway :443"]
-  gw --> act["activator<br/>reads the TLS server name"]
-  main["Session's own pod<br/>ssh magni"] --> act
-  act -- "scale 0 to 1" --> api["Kubernetes API"]
-  act --> w["Worker magni<br/>tls sidecar, sshd"]
-  w -- "POST /hold/magni<br/>while Claude works" --> act
+flowchart TB
+  accTitle: Two ways to reach the worker magni
+  accDescr: A workstation connects through the Gateway. The session pod connects directly to the activator. The activator can scale the worker and forwards TLS unchanged.
+  you["Workstation"] -->|SSH over TLS| gw["Gateway :443"]
+  gw --> act["Activator :2222"]
+  main["Session pod"] -->|ssh magni| act
+  act -. scale .-> api["Kubernetes API"]
+  act -->|TLS passthrough| w["Worker magni<br/>TLS sidecar :2222"]
+  w --> sshd["sshd on loopback"]
 ```
 
 ## Set up
 
-Workers need `ingress.mode: gateway`, because the activator picks the worker
-by the TLS server name. The render fails in any other mode, on a name used
-twice, on a name equal to the session or to `activator`, and on a name that
-makes `mooring-<session>-<name>` longer than 52 characters.
-
-Add the names to your values:
+First [set up Gateway access](connect.md#gateway) and confirm you can
+reach `demo.ssh.example.com`. Keep the `ingress` and `tls` blocks from
+that setup. Add these values to the same file:
 
 ```yaml
-ingress:
-  mode: gateway
-  domain: ssh.example.com
-  gateway:
-    name: apps-gateway
-    namespace: kube-system
 workers:
   names: [magni, modi]
   idleTimeout: 1800   # seconds; 0 never stops a worker
   wakeTimeout: 300    # seconds a connection waits for a worker to start
 ```
 
-Then:
+1. Point `magni.ssh.example.com` and `modi.ssh.example.com` at the Gateway.
+   The worker name replaces `demo` in the hostname. Choose names that are
+   free across the whole domain.
+2. With `tls.source: certManager`, the chart adds the hosts to the session
+   Certificate. With `existingSecret`, supply a certificate covering all
+   three hosts.
+3. To run commands from the session pod, add the [dispatch key](#the-key-for-dispatching-from-the-session)
+   before upgrading. For workstation access alone, skip the key.
+4. [Upgrade the release](operations.md#upgrades-and-the-state-version).
+   Each worker starts once with one replica. The activator then manages it.
 
-1. Make the TLS certificate cover `magni.<domain>` and `modi.<domain>`. With
-   `tls.source: certManager` the chart adds them to the session's Certificate.
-   With `tls.source: existingSecret` you must issue the certificate for them
-   yourself.
-2. Create the DNS records for the worker hosts, as for the session's host.
-3. Upgrade the release. The workers start once, with one replica each, and
-   the activator takes over the replicas after that.
+Check the workers for `demo`. `1/1` means Ready, `0/0` means asleep.
+
+```bash
+kubectl get statefulset -l app.kubernetes.io/part-of=mooring-demo
+```
 
 Each worker has a volume of `workers.persistence.size` (default
 `persistence.size`) in `workers.persistence.storageClass` (default
@@ -80,77 +77,95 @@ them.
 
 ### The key for dispatching from the session
 
-Skip this section if you only connect to workers from your own machine. To let
-the session's own pod, and so Claude Code, run commands on the workers,
-create a key pair that is used for nothing else:
+Create a dedicated key pair outside your repository on your workstation:
 
 ```bash
-ssh-keygen -t ed25519 -N '' -C mooring-<session>-workers -f workers_key
+keydir=$(mktemp -d)
+ssh-keygen -t ed25519 -N '' -C mooring-demo-workers -f "$keydir/workers_key"
+cat "$keydir/workers_key.pub"
 ```
 
-Put the public half into the values. The chart authorizes it on the workers
-only, never on the session's own pod:
+Add the printed public key under the existing `workers` block. The chart
+authorizes it only on the workers:
 
 ```yaml
 workers:
+  names: [magni, modi]
   ssh:
-    publicKey: "ssh-ed25519 AAAA... mooring-<session>-workers"
+    publicKey: "ssh-ed25519 AAAA... mooring-demo-workers"
 ```
 
-Put the private half, the file `workers_key`, into a Secret under the key
-`id_ed25519`:
+With the default `secrets.source: existingSecret`, put the private key in
+the release namespace:
 
-| `secrets.source` | What you do |
-| --- | --- |
-| `existingSecret` | `kubectl create secret generic mooring-<session>-workers --from-file=id_ed25519=workers_key`. Another name goes in `workers.ssh.secret.name`, another key in `workers.ssh.secret.key` |
-| `externalSecrets` | Store the private key in your secret store and set `workers.ssh.secret.remoteKey` (and `workers.ssh.secret.key` for the property, default `id_ed25519`). The chart creates the ExternalSecret `mooring-<session>-workers`; the render fails without `remoteKey` |
+```bash
+kubectl create secret generic mooring-demo-workers --from-file=id_ed25519="$keydir/workers_key"
+```
 
-Then delete `workers_key` from your machine. The session's pod copies the key
-at start, so restart it after you create or change the Secret.
+Override the name and key with `workers.ssh.secret.name` and `.key`.
+With `secrets.source: externalSecrets`, store the private key in your secret
+store instead. Set `workers.ssh.secret.remoteKey` and, if the property is
+different from `id_ed25519`, `workers.ssh.secret.key`. The chart creates
+the ExternalSecret `mooring-<session>-workers`.
+
+Once the key is safely stored, remove the temporary key files. Upgrade the
+release to apply the values. The session pod copies the private key at
+startup, so restart it after [rotating the key](operations.md#workers).
 
 ## Connect
 
-On your machine, add the worker hosts to `~/.ssh/config` the way you did for
-the session's own host. The Gateway listens on 443 and routes by the TLS
-server name, so `ssh` needs a TLS client in front of it:
+On your workstation, add the worker names to the `Host` line of your
+[Gateway SSH configuration](connect.md#gateway):
 
-```text
-Host magni.ssh.example.com modi.ssh.example.com
-  User agent
-  ProxyCommand openssl s_client -quiet -servername %h -connect %h:443 2>/dev/null
+```sshconfig
+Host demo.ssh.example.com magni.ssh.example.com modi.ssh.example.com
 ```
 
-Then:
+Check the worker's identity and start-up status, then log in:
 
 ```bash
+ssh magni.ssh.example.com uname -n
+ssh magni.ssh.example.com mooring-status
 ssh magni.ssh.example.com
 ```
 
-The first connection to a sleeping worker waits while the pod starts, up to
-`workers.wakeTimeout` seconds. A login without a command attaches the worker's
-session `main`, as on the session's own pod. For Rex:
+For `demo`, expect `mooring-demo-magni-0`. A sleeping worker may take up
+to `workers.wakeTimeout` seconds to answer. With Rex, use your local client:
 
 ```bash
 rex hosts add magni ssh://agent@magni.ssh.example.com
-rex -S magni run -- make test
+rex -S magni run -- uname -n
 ```
+
+### First login per worker
+
+- **Claude Code:** run `/login` in each worker's `main` session. Each worker
+  appears in Remote Control as `mooring-<session>-<name>`.
+- **OpenCode:** [pair with the worker's own server](../modules/opencode/README.md#workers).
+  Each worker has its own password. Choose another local port if you're
+  already forwarding 4096 to the session pod.
 
 ## Dispatch from the session
 
-With `workers.ssh.publicKey` and its private key in the Secret, the session's
-own pod can reach every worker by name:
+With the [dispatch key](#the-key-for-dispatching-from-the-session), run
+these commands **in the session pod**. The example assumes the worker has
+[cloned a repository](modules.md#clone-a-github-repository) to `~/project`
+with a `test` target. Check the revision first. A worker won't see unpushed
+edits in the session pod, and `repos` leaves existing clones alone.
 
 ```bash
-ssh magni make test
+ssh magni 'git -C ~/project log -1 --oneline'
+ssh magni 'git -C ~/project status --short --branch'
+ssh magni 'make -C ~/project test'
 ```
 
 The entrypoint writes `/tmp/mooring/ssh_config`, which
 `/etc/ssh/ssh_config.d/mooring.conf` includes, with one `Host` entry per
-worker. With the `rex` module on, `mooring-session` also adds each worker as
-a Rex host under its name, so this works in the session:
+worker. When the harness runs in Rex, `mooring-session` also registers
+each worker as a Rex host, so this works in the session:
 
 ```bash
-rex -S magni run -- make test
+rex -S magni run -- make -C /home/agent/project test
 ```
 
 The session start text tells Claude Code which workers exist and how to run
@@ -165,107 +180,105 @@ connection (`StrictHostKeyChecking accept-new`).
 
 ## Sleep and wake
 
-| Event | What happens |
-| --- | --- |
-| A connection names a worker's host | The activator reads the server name, sets the StatefulSet to one replica if it has none, retries the worker's Service until `workers.wakeTimeout`, then passes the stream through to the worker's `tls` sidecar |
-| A connection to a name that is no worker, or with no server name | The activator closes it without an answer |
-| A connection or a hold, then none for `workers.idleTimeout` | The activator sets the StatefulSet to zero replicas |
-| `workers.idleTimeout: 0` | The activator never stops a worker |
-| `helm upgrade` or an Argo CD sync | Neither wakes nor stops a worker: the StatefulSet has no `replicas` field after its first install |
+An open connection keeps a worker awake. Once the last connection closes,
+the idle timer starts. A busy harness can reset the timer by sending a
+**hold**. A hold alone cannot wake a sleeping worker.
 
-The activator checks every 30 seconds. The idle time counts from the last
-connection that closed or the last hold. A restart of the activator starts the
-count again, so a worker you started by hand stays up for one more
-`idleTimeout`.
+```mermaid
+stateDiagram-v2
+  accTitle: Worker lifecycle with automatic sleep enabled
+  accDescr: After installation a worker is awake. When disconnected, each hold restarts the idle timer. A connection to a sleeping worker scales it back to one replica.
+  state "Awake, no connections" as Waiting
+  state "Connection open" as Active
+  state "Asleep, zero replicas" as Asleep
+  [*] --> Waiting: First install
+  Waiting --> Active: Client connects
+  Active --> Waiting: Last connection closes
+  Waiting --> Waiting: Hold resets timer
+  Waiting --> Asleep: Idle timeout expires
+  Asleep --> Active: Connect and wake
+```
+
+For example, with the default 30-minute timeout, disconnecting at 14:00
+and receiving a final hold at 14:12 makes the worker eligible to sleep at
+14:42. The activator checks every 30 seconds. Restarting it resets the
+timer. Set `workers.idleTimeout: 0` to disable automatic sleep.
+
+When a client names a sleeping worker, the activator scales it to one
+replica and retries the Service until `workers.wakeTimeout`. If time runs
+out, the client connection closes. An unknown or missing server name gets
+no answer. Helm upgrades and Argo CD syncs leave the replica count alone.
 
 ### Busy is not idle
 
-A worker where Claude Code is working has often no client attached. So the
-`claude-code` module adds Claude Code hooks to its managed settings when
-`workers.names` is set:
+With `workers.names` set, the `claude-code` module adds hooks to its managed
+settings so a turn can continue after you disconnect:
 
 | Hook | Runs |
 | --- | --- |
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | `mooring-busy start` |
 | `Stop`, `Notification`, `SessionEnd` | `mooring-busy stop` |
 
-`mooring-busy` keeps one marker per Claude Code session. On a worker,
-`mooring-keepalive` checks the markers every 60 seconds. While one counts, it
-sends `POST /hold/<name>` to the activator, which counts as use. So a worker
-that is working is not stopped, and `idleTimeout` runs from the last hold. It
-works the same in tmux and in Rex. A marker that nobody refreshed for 3600
-seconds is stale and no longer counts.
+`mooring-busy` keeps one marker per Claude Code session. A marker expires
+after an hour without a refresh, so a single longer tool call can go idle.
 
-The `opencode` module has no hooks to use. Its watcher
-(`modules/opencode/busy.sh`) asks the OpenCode server every 30 seconds which
-sessions have a running agent (`GET /api/session/active`, all projects of
-the server), and keeps the one marker `opencode` while a session runs that
-waits for no permission and no answer. A tool call counts for as long as it
-runs, also for hours, because the watcher refreshes the marker.
+The [OpenCode watcher](../modules/opencode/README.md#workers) polls
+`GET /api/session/active` every 30 seconds across all projects. It refreshes
+one `opencode` marker while any session is working, even during a long tool
+call. Waiting for a permission or an answer counts as idle.
 
-**Known limit.** Only a turn of the harness counts as busy. Work with no open
-connection that is not a turn is stopped with the pod: a long build left
-running in a shell, or a background task after the turn ended. Keep a
-connection open for it, or set `workers.idleTimeout: 0`. With Claude Code, a
-single tool call that runs longer than 3600 seconds goes stale too.
+For either harness, `mooring-keepalive` checks the markers every 60 seconds
+and sends `POST /hold/<name>` to the activator if any marker is current.
+Allow time for these checks when shortening the idle timeout.
+
+**Keep an SSH connection open for a detached build** or disable automatic
+sleep. A shell command running outside a harness turn sends no holds, even
+in tmux or Rex.
 
 ### What survives a stop
 
-| Survives | Does not survive |
-| --- | --- |
-| The home volume: login, clones, fetched binaries, conversations | Running processes: builds, shells, tmux and Rex sessions |
-| The conversation: the `preStop` hook runs `mooring-session --stop`, so Claude Code saves it, as for any pod stop | Files outside the home volume, and `/tmp` |
-
-Push what must survive. Claude Code resumes the last conversation with
-`--continue` when the worker starts again.
-
-## First login per worker
-
-A worker has its own home volume, so it has no Claude Code login yet. Connect
-once, run `/login` in its session `main`, and sign in. The worker also clones
-the repositories on its own volume, and each worker appears in Remote Control
-under its own name, `mooring-<session>-<name>`.
+Sleep ends builds, shells, tmux and Rex sessions and clears `/tmp`. The
+home volume keeps your sign-ins, clones, fetched binaries and saved
+conversations. On a normal shutdown `preStop` runs `mooring-session --stop`
+so the harness can save its work. Claude Code uses `--continue` on wake.
 
 ## Limits
 
-- Needs `ingress.mode: gateway`.
-- The workers share the session's tokens and ServiceAccount. See
-  [Security](security.md#workers).
-- No work is moved between pods: each worker has its own clones and its own
-  conversations.
-- Work that is not a turn of the harness and has no open connection does not
-  keep a worker awake. See [Busy is not idle](#busy-is-not-idle).
-- Only the harness modules (`claude-code`, `opencode`) send the busy signal.
-  A worker without one stops after `idleTimeout` with no connection.
-- A worker's name is a DNS label, and `mooring-<session>-<name>` is at most 52
-  characters.
-- One activator per session. Its pod is replaced, not run twice, on upgrade.
+- Workers require `ingress.mode: gateway`. Each name must be a unique DNS
+  label, different from the session name and `activator`. The full name
+  `mooring-<session>-<name>` must fit in 52 characters.
+- Each session has one activator. An upgrade that replaces it interrupts
+  open worker connections.
 - Removing a name from `workers.names` removes the StatefulSet. Its volume
-  stays; delete it yourself.
+  stays until you [delete it separately](operations.md#workers).
 
 ## Troubleshooting
 
-| What you see | Where to look | Likely cause |
-| --- | --- | --- |
-| `ssh magni...` hangs, then closes | `kubectl logs deploy/mooring-<session>-activator` | The worker did not answer within `workers.wakeTimeout`. The log says `no answer from ...`. Look at the worker's pod: `kubectl describe pod mooring-<session>-<name>-0` (a pending volume, no node capacity, a slow `fetch`) |
-| `ssh magni...` closes at once | The activator log | A host that is no worker or has no server name. Check the `HostName` and `-servername` |
-| The log says `not woken` or `replicas not read` | The activator log, `kubectl get role mooring-<session>-activator -o yaml` | The API refused. The Role allows `get` and `patch` on `statefulsets/scale` of the named workers only |
-| Certificate error at the client | `kubectl get certificate mooring-<session>-tls` | With `tls.source: existingSecret`, the certificate lacks the worker hosts |
-| A worker stops while Claude works | `kubectl logs mooring-<session>-<name>-0 -c agent`, `mooring-busy check` in the pod | No hook ran (your own `modules.claude-code.settings.hooks` set the same events, or Claude Code was not restarted since the upgrade), or the keepalive warned `the activator did not take the hold`. Check the network policy for port 8080 |
-| `ssh magni` in the session says it has no key | `mooring-status`, the `agent` log | `workers.ssh.publicKey` is unset, or the Secret is missing or empty. The log says `no key for the workers` |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED` | `~/.ssh/known_hosts` | The worker's volume was recreated, so its host key changed. Set `ssh.hostKeys.existingSecret` to keep the keys |
-| A worker you started by hand stops again | The activator log | It had no connection and no hold for `idleTimeout`. Connect to it, or raise the timeout |
-
-Wake a worker by hand, and put it to sleep again:
+For `demo` and worker `magni`, check the activator and the worker's desired
+and ready replicas from your workstation:
 
 ```bash
-kubectl scale statefulset mooring-<session>-<name> --replicas=1
-kubectl scale statefulset mooring-<session>-<name> --replicas=0
+kubectl logs deploy/mooring-demo-activator
+kubectl get statefulset mooring-demo-magni
 ```
 
-Read the activator's log, and the state of every worker:
+| What you see | What to check |
+| --- | --- |
+| SSH closes immediately | The activator closes connections with an unknown or missing TLS server name. Check the [SSH configuration](#connect), `-servername %h` and `kubectl describe tlsroute mooring-demo-workers`. |
+| SSH hangs, then `no answer from ...` in the log | The worker missed `workers.wakeTimeout`. For `0/1`, check `kubectl describe pod mooring-demo-magni-0` for a pending volume, scheduling problems or a slow [fetch](operations.md#common-failures). |
+| `not woken` or `replicas not read` | Check the API error in the log and `kubectl get role mooring-demo-activator -o yaml`. The activator needs `get` and `patch` on the named workers' `statefulsets/scale`. |
+| Certificate error | With cert-manager, check `kubectl describe certificate mooring-demo-tls`. With `existingSecret`, verify that the certificate covers the worker host and the client trusts the issuer. |
+| `ssh magni` fails from the session | Check `kubectl describe pod mooring-demo-0` for a missing Secret. If it started, look for `no key for the workers` in the `agent` log and check the [dispatch key](#the-key-for-dispatching-from-the-session). |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` | Replacing the worker's volume can change its host keys. Verify the new fingerprint before updating `known_hosts`. See [SSH host keys](operations.md#ssh-host-keys-from-a-secret). |
 
-```bash
-kubectl logs deploy/mooring-<session>-activator
-kubectl get statefulset -l app.kubernetes.io/part-of=mooring-<session>
-```
+**If a worker sleeps during a turn**, check `mooring-busy check` in the
+worker while it's working. Exit code 0 means busy. For Claude Code, check
+whether `modules.claude-code.settings.hooks` replaces the [busy hooks](#busy-is-not-idle).
+For OpenCode, run `/opt/mooring/modules/opencode/busy.sh --once` in the
+worker. If `kubectl logs mooring-demo-magni-0 -c agent` reports
+`the activator did not take the hold`, check access to the activator on
+TCP 8080.
+
+To wake `magni` by hand, run `kubectl scale statefulset/mooring-demo-magni --replicas=1`.
+The idle timeout still applies. Scaling to `--replicas=0` stops the pod
+even if a client is connected or a job is running.

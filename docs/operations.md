@@ -1,25 +1,57 @@
 # Operations
 
-This page covers running a session after you installed it: reading its
-status and logs, upgrading, taking snapshots, working without internet
-access, rotating tokens, setting the time zone, and moving a 0.x values file
-to 1.0. The commands run on your workstation unless the text says "in the
-pod". `<session>` is the `session` value and `<namespace>` is the release
-namespace.
+Run these commands on your workstation in the release namespace unless a
+step says “in the pod”. The examples use the [quick start](../README.md#quick-start)
+session `demo`. For other installations, see [resource names and placeholders](index.md#reading-the-examples).
+
+[Upgrades](#upgrades-and-the-state-version) · [Workers](#workers) ·
+[Snapshots](#volume-snapshots) · [Offline installs](#offline-mirror-and-baking) ·
+[Tokens](#token-rotation) · [Host keys](#ssh-host-keys-from-a-secret) ·
+[Time zone](#time-zone) · [Migration from 0.x](#moving-a-0x-values-file-to-10)
 
 ## Status and logs
+
+Start with `kubectl get pod mooring-demo-0`. **Ready means sshd accepts
+connections.** A clone can still be running, a module can have failed, or
+the harness can still be starting.
+
+```mermaid
+flowchart TB
+  accTitle: Where to look when a session fails
+  accDescr: Check pod events if a container cannot start, fetch logs for a failed download, and agent logs for sshd. Once SSH works, mooring-status points to the affected module and its log.
+  ready{"Pod Ready?"}
+  ready -->|No| events["Read pod events"]
+  events -->|Pending| storage["Check scheduling,<br/>PVC and Secrets"]
+  events -->|Init failed| init["Read the failed<br/>container's log"]
+  events -->|Agent restarting| agent["Read the<br/>agent log"]
+  ready -->|Yes| ssh{"Can you log in?"}
+  ssh -->|No| route["Check the route,<br/>SSH key and logs"]
+  ssh -->|Yes| status["Run<br/>mooring-status"]
+```
+
+```bash
+kubectl describe pod mooring-demo-0
+```
+
+If the `agent` container is running, you can also check its status without
+SSH, provided you have permission to exec into the pod:
+
+```bash
+kubectl exec mooring-demo-0 -c agent -- mooring-status
+```
 
 ### In the pod
 
 `mooring-status` prints the start-up status of every module that has run a
-step. A module with several steps shows the latest one.
+step. A module with several steps shows the latest one. For example, here
+SSH works and the GitHub identity is set, but the checkout failed:
 
 ```console
 $ mooring-status
 MODULE       PHASE       STATE   TIME  MESSAGE
 claude-code  configure   ok      0s
 github       background  ok      1s
-repos        background  failed  12s   error: gh repo clone example/project failed
+repos        background  failed  12s   error: clone failed: example/project
 
 Details (from a machine with access to the namespace):
   kubectl logs mooring-demo-0 -c background
@@ -32,25 +64,26 @@ Details (from a machine with access to the namespace):
 | `TIME` | How long the step took, or has taken so far |
 | `MESSAGE` | The last line the step printed, for a failure. A step that ran out of time says `timed out after <n>s` |
 
-`mooring-status --failed` prints only failed steps and nothing when all is
-well. A login runs it, so a failure shows up in front of you. The exit code
-is 1 when any step failed, 2 on a usage error and 0 otherwise.
+`mooring-status --failed` prints only failed or unreadable entries. An
+interactive login runs it automatically. Either form exits 1 for a failed
+or unreadable entry, 2 on a usage error and 0 otherwise. A `running` step
+can still fail later.
 
-The files behind it are `/tmp/mooring/status/<module>.json`. They are on the
-`/tmp` emptyDir, so a pod restart clears them. A downgrade that the state
-version refuses shows as a failed `mooring` entry; see
+The files behind it are `/tmp/mooring/status/<module>.json`. They are on
+the `/tmp` emptyDir, so replacing the pod clears them. An unsupported volume
+version shows as a failed `mooring` entry; see
 [Upgrades](#upgrades-and-the-state-version).
 
 ### From the cluster
 
-Every script prefixes its output with the phase and the module. Read each
-container's log:
+Pick the container that ran the step. Only `agent` is always present.
+For a different namespace, add `-n <namespace>` to `kubectl`.
 
 ```bash
-kubectl logs -n <namespace> mooring-<session>-0 -c fetch
-kubectl logs -n <namespace> mooring-<session>-0 -c background
-kubectl logs -n <namespace> mooring-<session>-0 -c agent
-kubectl logs -n <namespace> mooring-<session>-0 -c tls
+kubectl logs mooring-demo-0 -c fetch
+kubectl logs mooring-demo-0 -c agent
+kubectl logs mooring-demo-0 -c background
+kubectl logs mooring-demo-0 -c tls
 ```
 
 | Container | What its log shows |
@@ -64,43 +97,53 @@ With workers, a worker's pod is `mooring-<session>-<name>-0` and has the same
 containers. The activator's log is `kubectl logs deploy/mooring-<session>-activator`;
 it says when it wakes and stops a worker and why a connection got no answer.
 
-Use `kubectl logs --previous` after a container restart. A finished init
-container keeps its log while the pod exists.
+After a container restart, use `kubectl logs mooring-demo-0 -c agent --previous`
+with the affected container name. A finished init container keeps its log
+while the pod exists.
 
 ### Common failures
 
-| What you see | Where to look | Likely cause |
-| --- | --- | --- |
-| Pod stays in `Init:0/1` or `Init:Error` | `kubectl logs -c fetch`, `kubectl describe pod` | The download or a check failed. The log names the module, the URL and the reason. Nothing unverified was installed |
-| Pod Ready, no Claude Code in the session | `mooring-status`, `kubectl logs -c agent` | The binary was not fetched, or `session.sh` failed. Check the `claude-code` row |
-| OpenCode client cannot connect | `mooring-status`, `ssh agent@<host> opencode service status` | `stopped`: the binary was not fetched or the server failed, see session `main`. A URL: check the port forward, or with `modules.opencode.https.enabled` that the client reaches `https://<host>`; a `401` means a wrong password |
-| `repos`, `skills` or `github` row failed | `kubectl logs -c background` | GitHub is unreachable, the token is missing or too narrow. The pod and SSH still work. The session starts in `$HOME` once it has waited at most 120 s for the clone |
-| `Permission denied (publickey)` | `ssh.authorizedKeys` in your values, `kubectl logs -c agent` | The key is not in `ssh.authorizedKeys`. sshd reads only that list, from `/etc/mooring/ssh/authorized_keys`; a key added to `~/.ssh/authorized_keys` in the pod is ignored |
-| Login works, no tmux session | `ls ~/.mooring-hold` | The hold file exists. Remove it and run `/opt/mooring/modules/claude-code/session.sh` |
-| A `mooring` row failed with "state version" | `mooring-status` | The volume was written by a newer image. See below |
+| What you see | What to check |
+| --- | --- |
+| `Pending` or `FailedMount` | Read the pod events. Check `kubectl get pvc mooring-demo`, the StorageClass and any Secret names and keys the event mentions. A missing Secret can block startup before there are logs. |
+| `fetch` fails in `Init` | Its log names the module and the failed download or check. Check DNS, [egress](security.md#network-policy) and any [mirror](#a-mirror). SSH must wait for verification to pass. |
+| Connection refused after an upgrade | Restart the [port forward](connect.md#port-forward). In Gateway mode check the [TLSRoute and certificate](connect.md#gateway). |
+| `Permission denied (publickey)` | Use `ssh -v` to see which key the client offers. Check `ssh.authorizedKeys` and the `agent` log. sshd ignores `~/.ssh/authorized_keys` on the volume. |
+| An interactive login opens a shell | With no harness this is expected. With [Rex](../modules/rex/README.md), follow the printed attach command. Otherwise check the `agent` log for the session launcher. |
+| The pane shows a shell instead of the harness | Check `~/.mooring-hold` in the pod. See [Resume a stopped harness](#resume-a-stopped-harness). |
+| OpenCode won't connect | Run `opencode service status` in the pod. If stopped, inspect `main`. If it prints a URL, check the [tunnel or HTTPS route](../modules/opencode/README.md#connect). A `401` means the server rejected the credentials. |
+| `repos`, `skills` or `github` failed | Check the `background` log, GitHub access and the [token's scope](security.md#tokens). Background steps retry on the next pod start. |
+| The `mooring` row reports a state version error | Check [which image can read the volume](#upgrades-and-the-state-version). |
 
-To keep Claude Code from restarting, press `Ctrl-C` during the pause after
-it exits, or run `touch ~/.mooring-hold`.
+### Resume a stopped harness
+
+Pressing `Ctrl-C` during the restart pause leaves a shell in the pane.
+`touch ~/.mooring-hold` prevents automatic restarts across pod replacements.
+To resume, run `rm -f ~/.mooring-hold` **in that pane** and start your
+harness again:
+
+- Claude Code: `/opt/mooring/modules/claude-code/session.sh`
+- OpenCode: `/opt/mooring/modules/opencode/session.sh`
 
 ## Upgrades and the state version
 
-Upgrade with Helm:
+Read the [release notes](https://github.com/JanWelker/agent-mooring/releases)
+and [take a snapshot](#volume-snapshots) before upgrading. Use the Helm
+release name for `helm upgrade` and the `session` value for `kubectl`:
 
 ```bash
 helm upgrade <release> oci://ghcr.io/janwelker/charts/agent-mooring \
   --version <version> -f values.yaml
+kubectl rollout status statefulset/mooring-<session>
 ```
 
 The chart version, the image tag and the `appVersion` are the same number.
-The packaged chart pins the image by digest, so a chart version always runs
-the images it was released with. Read the changes first: the
-[release notes](https://github.com/JanWelker/agent-mooring/releases) list
-each commit by type and the packages that changed in the image. A `!` or
-`BREAKING CHANGE` in a commit gives a major version; see
-[Releases](release.md).
+The packaged chart [pins both images by digest](release.md#verifying-images-and-chart).
+Changing only `image.tag` leaves that pin in effect.
 
-The StatefulSet restarts the pod. The volume stays, so login, clones and the
-conversation survive. Claude Code resumes the last conversation with
+When the pod template changes, the StatefulSet replaces the pod. Reconnect
+any port forwards and run `mooring-status`. The home volume keeps sign-ins,
+clones and conversations. Claude Code resumes the last conversation with
 `--continue`.
 
 `modules.claude-code.version` picks the Claude Code version to fetch. Each
@@ -114,13 +157,17 @@ knows the highest version it supports (`MOORING_STATE_VERSION`, currently 1).
 | --- | --- |
 | Missing | A new volume, or one from before 1.0. It writes the current version |
 | Older than the image | Runs the image's upgrade steps, then writes the current version. Version 1 has none |
-| Newer than the image | Does not configure any module and does not touch the volume. sshd starts so you can log in. The `mooring` status entry says why. This is a downgrade, and it is never done silently |
+| Newer than the image or invalid | The entrypoint skips module configuration and automatic harness startup. sshd starts so you can inspect the failed `mooring` entry |
 
-To leave this state, upgrade the chart to a version whose image supports the
-volume's state version, or restore a snapshot made before the newer image ran.
+The version check runs **after** `fetch` and does not prevent background
+steps from running. To inspect an unexpected version, use
+`kubectl exec mooring-demo-0 -c agent -- mooring-status` before opening an
+interactive login, which can start the harness. Upgrade to an image that
+supports the volume or restore a snapshot made before the newer image ran.
 Do not edit the state file to force a start.
 
-`helm rollback` works while the volume's state version has not changed.
+`helm rollback` restores the previous release configuration. It leaves the
+volume as it is, so check that the older image supports its state version.
 
 ## Workers
 
@@ -134,7 +181,7 @@ Do not edit the state file to force a start.
 | Find why a connection hangs | `kubectl logs deploy/mooring-<session>-activator`, then the worker's pod events |
 | Change the idle or wake time | Change `workers.idleTimeout` or `workers.wakeTimeout` and upgrade. The activator restarts and counts the idle time again from zero |
 | Rotate the dispatch key | Make a new key pair; set `workers.ssh.publicKey`, replace the Secret (`mooring-<session>-workers`, key `id_ed25519`, or the store entry), upgrade and restart the session's pod |
-| Delete a worker's volume | `kubectl delete pvc mooring-<session>-<name>`. The chart keeps it on `helm uninstall`. The worker then has no login and a new SSH host key |
+| Retire a worker | Remove its name from `workers.names` and upgrade. Once the pod is gone and the data is backed up, `kubectl delete pvc mooring-<session>-<name>` discards its retained home directory |
 
 A Helm upgrade or an Argo CD sync does not change a worker's replicas. The
 StatefulSet has no `replicas` field, so what the activator or you set stays.
@@ -143,12 +190,17 @@ Snapshots of a worker's volume work as for the session's: see
 
 ## Volume snapshots
 
-Everything that matters is on the PVC `mooring-<session>`: Claude Code's
-login and conversations, clones, the SSH host keys, fetched binaries and the
-OpenAPPA policy. Tokens are not on it. A snapshot holds Claude Code's login,
-so protect it like a credential.
+Snapshot the home claim, `mooring-<session>` by default or the claim named
+in `persistence.existingClaim`. Each worker has a separate claim. **Protect
+snapshots like credentials.** They can contain SSH host keys, Claude Code's
+login, OpenCode's server password and provider credentials, as well as
+clones and conversations. Back up the chart values and module Secrets
+separately.
 
-With a CSI driver that supports snapshots, create a `VolumeSnapshot`:
+With a CSI driver that supports snapshots, save this as `snapshot.yaml`.
+Replace `my-snapshot-class` with a class from `kubectl get volumesnapshotclass`.
+Give each snapshot a new name and use that name in the wait and restore
+steps below.
 
 ```yaml
 apiVersion: snapshot.storage.k8s.io/v1
@@ -161,18 +213,34 @@ spec:
     persistentVolumeClaimName: mooring-demo
 ```
 
-A snapshot of a running pod is crash-consistent. For a clean one, scale to
-zero first, take the snapshot, then scale back:
+A snapshot of a running pod is crash-consistent. For a clean snapshot,
+finish running work and wait for the pod to stop before taking it. This
+interrupts the session. Pause any reconciliation that would scale it back
+up. For a worker, keep clients disconnected so the activator leaves it asleep.
 
 ```bash
-kubectl scale statefulset/mooring-<session> --replicas=0
-kubectl apply -f snapshot.yaml
-kubectl wait volumesnapshot/mooring-demo-before-upgrade \
-  --for=jsonpath='{.status.readyToUse}'=true --timeout=300s
-kubectl scale statefulset/mooring-<session> --replicas=1
+kubectl scale statefulset/mooring-demo --replicas=0
+kubectl wait --for=delete pod/mooring-demo-0 --timeout=120s
 ```
 
-To restore, create a PVC from the snapshot and point the release at it:
+Once the pod is gone, create the snapshot and wait for it to become ready:
+
+```bash
+kubectl create -f snapshot.yaml
+kubectl wait volumesnapshot/mooring-demo-before-upgrade \
+  --for=jsonpath='{.status.readyToUse}'=true --timeout=300s
+```
+
+If the wait times out, inspect `kubectl describe volumesnapshot mooring-demo-before-upgrade`.
+When you're ready to resume, restart the session and any paused reconciliation:
+
+```bash
+kubectl scale statefulset/mooring-demo --replicas=1
+```
+
+To restore, save the following as `restore.yaml`. Use the source volume's
+StorageClass and at least its original size. This example uses the default
+StorageClass and a 20 GiB volume.
 
 ```yaml
 apiVersion: v1
@@ -190,6 +258,10 @@ spec:
     name: mooring-demo-before-upgrade
 ```
 
+Run `kubectl create -f restore.yaml`, then set the new claim in `values.yaml`
+and [upgrade the release](#upgrades-and-the-state-version). Verify the
+restored data before retiring the old claim.
+
 ```yaml
 persistence:
   existingClaim: mooring-demo-restored
@@ -200,8 +272,10 @@ copies; the `repos` module clones once and never pulls or resets.
 
 ## Offline mirror and baking
 
-The `fetch` init container downloads from Anthropic and Superlogical. If your
-cluster cannot reach them, use one of two ways.
+The `fetch` init container downloads Claude Code from Anthropic, OpenCode
+from GitHub and Rex from Superlogical. If the cluster cannot reach a download
+host, use a mirror or a private image. The agent still needs network access
+to its model provider and any services you use.
 
 ### A mirror
 
@@ -226,30 +300,32 @@ The paths a mirror must serve:
 | `opencode` | The path of the URLs in `/opt/mooring/modules/opencode/fetch.env` of the image |
 | `rex` | The path of the URLs in `/opt/mooring/modules/rex/fetch.env` of the image |
 
-`extraEgress` is needed because the network policy otherwise allows only
-the module hosts. A plain NetworkPolicy opens the port to any address.
+With Cilium, include the mirror host in `extraEgress`. The default Kubernetes
+NetworkPolicy already allows TCP 443 to any address outside `exceptCIDRs`.
 
 ### Baking
 
-Build the image with the software inside. Then the pod downloads nothing.
-This is for a private registry only: the public image must not contain
-software that is not open source, and CI fails a build that does.
+Bake the modules you need into a private image. The pod skips downloads for
+those modules. The public image must stay free of baked files.
 
 ```bash
 docker buildx build \
   --build-arg MOORING_BAKE=claude-code,rex \
-  --build-arg CLAUDE_CODE_VERSION=<version> \
-  -t registry.example.com/agent-mooring:<version>-baked .
+  --build-arg CLAUDE_CODE_VERSION=<claude-code-version> \
+  -t registry.example.com/agent-mooring:<image-version>-baked --push .
 ```
 
 `MOORING_BAKE` is a comma-separated list of modules. The build fetches and
 verifies them with the same code as the init container and puts them in
-`/opt/mooring/baked/<module>/`. Point the chart at your image:
+`/opt/mooring/baked/<module>/`. Point the chart at your image and enable
+the corresponding modules. Set `digest` to your private image's digest,
+or clear the packaged digest to use a tag:
 
 ```yaml
 image:
   repository: registry.example.com/agent-mooring
-  tag: <version>-baked
+  digest: ""
+  tag: <image-version>-baked
 ```
 
 A baked copy wins over `modules.claude-code.version`. The `fetch` init
@@ -259,20 +335,24 @@ container still runs, finds the copy, links it and exits at once. Its log says
 
 ## Token rotation
 
-Tokens are files that the kubelet mounts from a Secret at
+The kubelet mounts GitHub and Argo CD tokens from Secrets at
 `/var/run/secrets/mooring/<module>/token`. The `gh` and `argocd` wrappers and
-git's credential helper read the file on every call. A new token needs no
+Git's credential helper read the file on every call. A new token needs no
 restart.
 
-With `secrets.source: existingSecret`, replace the Secret's value:
+With `secrets.source: existingSecret`, replace the Secret's value. This
+Bash example updates the default GitHub Secret for `demo`:
 
 ```bash
-kubectl create secret generic mooring-<session>-github \
-  --from-literal=token=<new-token> --dry-run=client -o yaml | kubectl apply -f -
+read -rsp 'New GitHub token: ' token
+printf '\n'
+printf '%s' "$token" | kubectl create secret generic mooring-demo-github \
+  --from-file=token=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -
+unset token
 ```
 
-The kubelet updates the mounted file within a minute or two. Check in the
-pod:
+Allow time for the kubelet to update the file. Check access **in the pod**
+before revoking the old token:
 
 ```bash
 gh auth status
@@ -286,33 +366,48 @@ kubectl annotate externalsecret mooring-<session>-github \
   force-sync=$(date +%s) --overwrite
 ```
 
-MCP credentials from `modules.mcp.secretEnv` are read when Claude Code
-starts, not per call: restart the session (or the pod) after a change. For
-Argo CD, the name ends in `-argocd`. The env file never holds a token,
-so no shell keeps an old one. A process that read the token before the
-change, such as a command you started and left running, still holds the old
-one.
+| Other credential | How to rotate it |
+| --- | --- |
+| Argo CD | Follow the GitHub steps with the `-argocd` Secret and check with `argocd account get-user-info`. |
+| MCP credentials in `modules.mcp.secretEnv` | Update the `-mcp` Secret or its source. Restart the harness once the mounted files change. |
+| Claude Code login | Run `/login` in the session. |
+| OpenCode server password | Follow the [OpenCode rotation instructions](../modules/opencode/README.md#security). Clients need to reconnect with the new password or a fresh pairing link. |
 
-This does not rotate Claude Code's own login, which Claude Code keeps on the
-volume. Run `/login` in the session for that.
+A running command can retain a token it read before rotation.
 
 ## SSH host keys from a Secret
 
-By default the host keys live in `~/.ssh/host/` on the volume. To supply
-them, create a Secret with both keys and name it in `ssh.hostKeys.existingSecret`:
+By default each pod keeps its own host keys in `~/.ssh/host/` on its home
+volume. Use a Secret if the host identity must survive volume replacement.
+**The session and all its workers will use the same keys.** Generate them
+in a temporary directory on your workstation and keep the fingerprints
+for clients to check:
 
 ```bash
-ssh-keygen -q -t ed25519 -N '' -f ssh_host_ed25519_key
-ssh-keygen -q -t ecdsa -N '' -f ssh_host_ecdsa_key
-kubectl create secret generic mooring-<session>-hostkeys \
-  --from-file=ssh_host_ed25519_key --from-file=ssh_host_ecdsa_key
+keydir=$(mktemp -d)
+for type in ed25519 ecdsa; do
+  ssh-keygen -q -t "$type" -N '' -f "$keydir/ssh_host_${type}_key"
+  ssh-keygen -lf "$keydir/ssh_host_${type}_key.pub"
+done
+kubectl create secret generic mooring-demo-hostkeys \
+  --from-file="$keydir/ssh_host_ed25519_key" --from-file="$keydir/ssh_host_ecdsa_key"
 ```
 
-The pod then uses these keys, copied to a tmpfs path at every start, and does
-not generate or read `~/.ssh/host/`. A key missing from the Secret stops the
-entrypoint with an error. To rotate, change the Secret and restart the pod;
-clients see a new fingerprint. Switching back (empty value) uses the keys on
-the volume, or generates new ones.
+Once the keys are stored securely, remove the temporary files. Merge
+`hostKeys` into your existing `ssh` block, keeping `authorizedKeys`, and
+[upgrade the release](#upgrades-and-the-state-version):
+
+```yaml
+ssh:
+  hostKeys:
+    existingSecret: mooring-demo-hostkeys
+```
+
+At startup the entrypoint copies both keys to a private runtime directory.
+A missing or empty key stops startup. To rotate, update the Secret and
+restart the affected pods. Verify the new fingerprints before changing
+`known_hosts`. Clearing `existingSecret` restores the keys on the volume,
+or generates them if absent.
 
 ## Time zone
 

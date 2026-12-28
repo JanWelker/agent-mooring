@@ -1,9 +1,8 @@
 # Security
 
-This page describes who and what agent-mooring trusts, which controls the
-chart and the image apply, and what each control does not do. Read it before
-you give a session a token, cluster access or network access. To report a
-vulnerability, see the [security policy](../SECURITY.md).
+Before granting a session access, review its [tokens](#tokens),
+[network policy](#network-policy) and [Kubernetes permissions](#rbac).
+For reporting instructions, see the [security policy](../SECURITY.md).
 
 ## What a session is
 
@@ -13,45 +12,35 @@ the same shell. Everything below follows from one assumption: **the agent
 can be made to do things you did not intend**. A repository file, a web page
 or an MCP server can carry instructions that the model follows.
 
-So the controls limit what the pod has, not what the agent promises to do:
-which tokens are mounted, what the service account may touch, which hosts the
-network policy lets the pod reach, and what is on the volume.
+Start with the [quick start](../README.md#quick-start) defaults: no external
+route, no module credentials and `rbac.access: none`. Then grant access one
+service at a time. The default NetworkPolicy allows outbound TCP 443 and 22
+to any address. Use [Cilium](#network-policy) for host-based rules.
 
 ## Trust boundaries
 
+An SSH login and an authenticated OpenCode client can both run commands as
+`agent`. Enabling direct HTTPS adds a path to OpenCode that bypasses SSH.
+Both paths grant access to the same files and credentials in the pod.
+
 ```mermaid
-flowchart LR
-  subgraph outside["Outside the cluster: untrusted"]
-    user["You, with an SSH key"]
-    attacker["Anyone on the internet"]
-    vendors["Anthropic, GitHub, MCP servers<br/>other hosts"]
-  end
-  subgraph cluster["Cluster: trusted, assumed not compromised"]
-    gw["Gateway or LoadBalancer<br/>or kubectl port-forward"]
-    api["Kubernetes API"]
-    subgraph pod["Pod: the agent runs here as uid 1000"]
-      tls["tls sidecar<br/>no shell"]
-      sshd["sshd<br/>public keys only"]
-      agent["Agent session<br/>can run any command"]
-      fetch["fetch init container"]
-    end
-    pvc[("PVC<br/>login, clones, state<br/>no tokens")]
-    sec[/"Secrets<br/>module tokens"/]
-    net{{"Network policy"}}
-  end
-  user -- "SSH over TLS" --> gw
-  attacker -. "blocked without a key" .-> gw
-  gw --> tls --> sshd --> agent
-  agent --> pvc
-  sec -- "mounted as files" --> agent
-  agent -- "ServiceAccount token<br/>only if rbac.access is not none" --> api
-  agent --> net --> vendors
-  fetch --> net
+flowchart TB
+  accTitle: What an authenticated client can reach
+  accDescr: SSH requires a key. OpenCode requires its own credentials and normally an SSH tunnel. Optional HTTPS skips the SSH check. Commands run as agent with access to the home volume, mounted Secrets and allowed network destinations.
+  ssh["SSH key"] -->|Shell| agent["User: agent<br/>uid 1000"]
+  ssh -->|Port forward| server["OpenCode<br/>authentication"]
+  https["Optional HTTPS<br/>via Gateway"] -.-> server
+  server --> agent
+  agent -->|Read and write| pvc[("Home volume<br/>Logins and code")]
+  agent -->|Read| secrets["Mounted Secrets"]
+  agent -->|Egress policy| remote["External services"]
+  agent -. ServiceAccount token .-> api["Kubernetes API"]
 ```
 
 | Boundary | What crosses it | What guards it |
 | --- | --- | --- |
-| Internet to pod | SSH | Public keys only, no root login, TLS in `gateway` mode, the network policy's ingress rule |
+| Client to pod | [SSH](connect.md) | Public keys only, no root login, TLS in `gateway` mode, the network policy's ingress rule |
+| Client to [OpenCode](#the-opencode-server) | HTTP over an SSH tunnel or optional HTTPS | Server credentials in both cases. Direct HTTPS removes the SSH key requirement |
 | Pod to the rest of the cluster | Network traffic, Kubernetes API calls | The network policy, and the ServiceAccount's Role |
 | Pod to the internet | Downloads, GitHub, Anthropic, MCP servers | The network policy's egress rules, and your tokens' scopes |
 | Image to pod | Code that runs as the agent | Signed images, pinned and verified downloads |
@@ -68,14 +57,14 @@ who share one shell.
 | --- | --- | --- |
 | Someone connects to SSH | Public-key login for `agent` only. Password and keyboard-interactive login are off. In `gateway` mode, TLS ends in the `tls` sidecar, which is a static binary without a shell. The sidecar serves at most 64 connections at once and frees a slot a few seconds after either side closes. Its liveness probe restarts it when no slot is free. sshd exempts loopback from its per-source penalties, because every client behind the sidecar comes from `127.0.0.1` | Many open connections from one client still fill the slots until the restart, which ends every connection. In `loadBalancer` mode sshd faces the network directly. Restrict the sources with `ingress.loadBalancer.sourceRanges` |
 | A stolen SSH key | Remove it from `ssh.authorizedKeys` and upgrade. sshd reads the keys from the read-only ConfigMap mount, never from the home volume, and a changed ConfigMap restarts the pod | Until the pod restarts, an open connection stays open |
-| The agent adds an SSH key or a login script for itself | sshd reads `authorized_keys` only from `/etc/mooring/ssh/authorized_keys`, which the agent cannot write, and does not run `~/.ssh/rc` (`PermitUserRC no`). A key added by hand in the pod does not work; every key must be in `ssh.authorizedKeys` | None known |
+| The agent adds its own SSH key | sshd reads only the read-only ConfigMap at `/etc/mooring/ssh/authorized_keys`. It ignores `~/.ssh/authorized_keys` and `~/.ssh/rc` | Shell startup files on the volume remain writable. With `rbac.access: write`, the agent can change the ConfigMap through the [Kubernetes API](#rbac) |
 | The agent pushes to a protected branch or merges a PR | Deny rules in the managed settings, as a guard | See [Deny rules](#deny-rules). Branch protection is the real control. The rules are Claude Code's: with the `opencode` harness the chart sets none |
 | Someone connects to the OpenCode server | It listens on loopback only, and the chart opens no port for it. A client comes in through an SSH port forward, so through your SSH key, and then needs the server's password or a one-time pairing link | With `modules.opencode.https.enabled` the password is the only control. See [The OpenCode server](#the-opencode-server) |
-| The agent leaks or misuses a token | Tokens are Secrets mounted as files, never copied to the volume or the env file | The agent can read the file. See [Tokens](#tokens) |
+| The agent leaks or misuses a token | The chart mounts module tokens as files. The wrappers read them on demand | The agent can read and copy those files. Limit each [token's scope](#tokens) |
 | The agent reaches hosts it should not | Network policy | See [Network policy](#network-policy) |
 | The agent changes the cluster | `rbac.access: none` by default, namespaced Roles only | See [RBAC](#rbac) |
 | A bad image or download | Signed images, pinned tools, verified downloads | See [Supply chain](#supply-chain) |
-| A client wakes a worker, or keeps it awake | The activator wakes a worker for any connection that names its host, and a hold keeps one up. Neither gives a shell | See [Workers](#workers). Anyone who can reach the Gateway can cost you a pod's resources, and no more |
+| A client wakes a worker or keeps it awake | SSH and OpenCode authenticate at the worker after it wakes | Anyone who can reach the Gateway can trigger resource use. See [Workers](#workers) |
 | A malicious MCP server or plugin | You choose them: `modules.mcp.servers`, and plugins from the image | An MCP server runs with the agent's rights and network. Add its host to `extraEgress` only if you trust it |
 
 ## Deny rules
@@ -96,9 +85,8 @@ The `deny` list stops these:
   (`--force`, `--force-with-lease`, `-f`) or that uses a `+` refspec.
 - `kubectl delete namespace` and `kubectl delete ns`.
 
-These rules are a guard, not a boundary. Claude Code matches each rule
-against the command text it is about to run. A rule catches the usual spelling
-and nothing else. It does not catch:
+Claude Code matches each rule against the command text it is about to run.
+That catches common spellings. It can miss:
 
 - `git` or `gh` called by a path, through `sh -c`, an alias, a shell
   variable or a script that does the push;
@@ -131,10 +119,11 @@ as `agent`. Three things stand between it and a client:
   the desktop app gets in with a one-time link from `opencode pair`, which
   only someone logged in to the pod can make.
 
-`modules.opencode.https.enabled` removes the second of the three. In
-`gateway` mode the `tls` sidecar then passes a connection that asked for
-HTTP/1.1 in its TLS handshake (ALPN), or asked for nothing and did not open
-with `SSH-`, on to the server, and every other connection to sshd, so the server answers at `https://<session>.<domain>`.
+In `gateway` mode, `modules.opencode.https.enabled` lets clients skip the
+SSH tunnel and connect to `https://<session>.<domain>`. The `tls` sidecar
+[distinguishes HTTP from SSH](architecture.md#how-ssh-reaches-sshd) using
+the TLS handshake (ALPN) or the first bytes sent by the client.
+
 Anyone who can reach the Gateway can send it requests, and only the password
 stands in the way: 256 random bits, with no limit on the rate of attempts
 and no second factor. The password and a pairing link still come over SSH.
@@ -151,45 +140,42 @@ protect your branches. Details are in the
 
 ## Tokens
 
-Each module that needs a token (`github`, `argocd`) mounts a Secret at
-`/var/run/secrets/mooring/<module>/token`. The token is on a volume the
-kubelet fills from the Secret. It is never written to the PVC, the env
-file `/tmp/mooring/env`, or `~/.gitconfig`. The `gh` and `argocd` wrappers
-and git's credential helper read the file on every call and pass the token
-to the real program only in that process's environment.
+The `github` and `argocd` modules mount a Secret at
+`/var/run/secrets/mooring/<module>/token`. The `gh` and `argocd` wrappers
+and Git's credential helper read the file on every call. They pass the
+token to the program in its environment and keep it out of the PVC,
+`/tmp/mooring/env` and `~/.gitconfig`.
 
-This protects the volume and the snapshots. It does not hide the token from
-the agent. The file is group-readable by gid 1000, so any command the agent
-runs can read it. Treat the token as the agent's own credential:
+The file is readable by group 1000, so any command the agent runs can read
+it. Treat the token as the agent's own credential:
 
 - Use a fine-grained GitHub token limited to the repositories the session
   needs, with the least rights, and expiry.
 - One token per session. Do not reuse a personal token.
 - Rotate on a schedule. See [Operations](operations.md#token-rotation).
 
+The home volume can contain Claude Code's login, OpenCode's server password
+and provider credentials. Restrict access to the PVC and its
+[snapshots](operations.md#volume-snapshots) accordingly.
+
 ### MCP credentials and the ConfigMap
 
-`modules.mcp.servers` and `modules.claude-code.settings` are rendered into the
-plain ConfigMap `mooring-<session>` (and are in the Helm release and your
-GitOps repository). They must not hold secrets: an `Authorization` header in
-`servers` or `env.ANTHROPIC_API_KEY` in `settings` is readable by every
-container that mounts `/etc/mooring`, and by anyone who may read ConfigMaps
-in the namespace.
+Keep credentials out of `modules.mcp.servers`, `modules.claude-code.settings`
+and `modules.opencode.config`. They go into the plain ConfigMap
+`mooring-<session>` and the Helm release. Anyone who can read ConfigMaps in
+the namespace could read an API key stored there. Avoid putting credentials
+in `extraEnv` too: the chart passes it to `fetch`, `background` and `agent`.
 
 For an MCP server that needs a credential, list the variable in
 `modules.mcp.secretEnv` and refer to it as `${NAME}` in `servers`, for
 example `headers: {Authorization: "${DOCS_AUTH}"}`. The value comes from the
 module's Secret, one key per name (`modules.mcp.secret`, or an ExternalSecret
 with `secret.remoteKey`, like the other modules). Each is a file under
-`/var/run/secrets/mooring/mcp/`. The session starter exports them to the
-Claude Code process only: they are not in the env file, not in the container
-environment of sshd or other logins, and not on the PVC. The agent can still
-read the files and the Claude Code process environment, as with any token.
-The files are read when Claude Code starts; restart it after a rotation.
-`secretEnv` is empty by default.
-
-Claude Code's own login is not a token of this kind. Claude Code stores it
-on the volume. Treat the PVC and its snapshots as holding that login.
+`/var/run/secrets/mooring/mcp/`. The session starter exports the values
+when it launches the harness. They stay out of the shared env file and
+ordinary SSH logins, but the agent can read the mounted files and its own
+environment. Restart the harness after a rotation. `secretEnv` is empty by
+default.
 
 ## SSH host keys
 
@@ -207,9 +193,9 @@ key, as it runs sshd. Rotate by updating the Secret and restarting the pod.
 
 ## Network policy
 
-`networkPolicy.type` picks how the pod's traffic is limited. The pod's
-ingress is TCP 2222 only. Egress is DNS plus what the enabled modules and
-`extraEgress` name.
+`networkPolicy.type` picks how the pod's traffic is limited. Both policy
+types allow ingress on TCP 2222. The main difference is how they handle
+outbound traffic.
 
 | Type | What it creates | What it does |
 | --- | --- | --- |
@@ -390,10 +376,10 @@ ClientHello of a connection and passes the bytes on, so it sees the server
 name and does not decrypt the rest.
 
 **Waking is not authenticated.** The activator wakes a worker for any
-connection with that worker's server name, before anyone has logged in. SSH
-authenticates after that, at the worker. So whoever can reach the Gateway, or
-the activator's Service, can wake a worker and hold a connection open until
-sshd closes it. This costs the worker's resources and nothing more. The
+connection with that worker's server name, before anyone has logged in.
+Whoever can reach the Gateway or the activator's Service can wake a worker
+and consume resources. SSH still requires a key. With direct HTTPS enabled,
+[OpenCode](#the-opencode-server) checks its own credentials. The
 activator closes a connection with an unknown name or no name, waits at most
 10 seconds for the ClientHello and serves at most `ACTIVATOR_MAX_CONNECTIONS`
 (256) connections at once.
@@ -440,11 +426,12 @@ Every container runs as uid 1000 with a read-only root file system, all
 capabilities dropped, no privilege escalation, `runAsNonRoot` and the
 default seccomp profile. `enableServiceLinks` is off, and the ServiceAccount
 token is mounted only into the `agent` container and only when `rbac.access`
-asks for it. The activator is the one other pod with a token, its own. The `fetch` init container mounts the home volume and `/tmp`,
-no module token. sshd allows only
-`agent`, only with the keys of `ssh.authorizedKeys` (read from the
-read-only ConfigMap mount), only local port forwarding, no agent or X11
-forwarding, and no `~/.ssh/rc`.
+asks for it. The activator has its own token. The `fetch` init container
+mounts only the home volume and `/tmp`.
+
+sshd allows only `agent`, using `ssh.authorizedKeys` plus the optional
+dispatch key on workers. Local port forwarding is allowed. Agent forwarding,
+X11 forwarding and `~/.ssh/rc` are disabled.
 
 The writable places are the volume at `/home/agent`, `/tmp`, `/run/mooring`
 and `/dev/shm`. Everything under `/opt/mooring` is read-only.
