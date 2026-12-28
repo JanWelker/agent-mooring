@@ -1,0 +1,15 @@
+# Exercise worker scale-down without waiting for the chart's five-minute
+# minimum. Helm still validates the real values before rendering.
+apiVersion: v1
+type: postrenderer/v1
+name: e2e-short-idle
+version: 0.1.0
+runtime: subprocess
+runtimeConfig:
+  platformCommand:
+    - command: yq
+      args:
+        - >-
+          (select(.kind == "Deployment") | .spec.template.spec.containers[] |
+          select(.name == "activator") | .env[] |
+          select(.name == "ACTIVATOR_IDLE_TIMEOUT").value) = "20"

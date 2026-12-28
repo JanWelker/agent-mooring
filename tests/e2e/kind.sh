@@ -26,9 +26,8 @@
 #   `replicas`, so Kubernetes starts it with one), put to sleep when idle,
 #   woken by a TLS connection for its host through the activator, kept awake
 #   by an open connection, held by POST /hold, and neither woken nor stopped
-#   by `helm upgrade`; its home volume keeps a marker. The chart allows no
-#   idle timeout under 300 s, so the test sets the activator's
-#   ACTIVATOR_IDLE_TIMEOUT to 20 s with `kubectl set env` after each install.
+#   by `helm upgrade`; its home volume keeps a marker. A Helm post-renderer
+#   shortens the idle timeout to 20 s for the worker checks only.
 #
 # Needs an enforcing CNI or a real Gateway, so not tested here: network
 # policies (kindnet does not enforce them; the chart renders the default
@@ -631,11 +630,10 @@ close_worker_connection() {
   kill_port_forwards
 }
 
-# short_idle <session>: the activator with a 20 s idle timeout instead of
-# the chart's minimum of 300 s, rolled out. A later helm upgrade may set it
-# back, so it follows every install.
-short_idle() {
-  k set env "deploy/mooring-$1-activator" ACTIVATOR_IDLE_TIMEOUT=20
+# Keep the timeout under Helm's ownership across upgrades. A separate
+# kubectl set env would conflict with Helm's server-side apply.
+install_short_idle() {
+  HELM_PLUGINS="$here" install "$1" "$work/values-$1.yaml" --post-renderer e2e-short-idle
   k rollout status "deploy/mooring-$1-activator" --timeout=180s
 }
 
@@ -650,7 +648,7 @@ gateway_workers() {
   [ "$(worker_replicas)" = 1 ]
 
   step "the activator puts it to sleep when idle (20 s, checked every 30 s; at most 150 s)"
-  short_idle "$s"
+  install_short_idle "$s"
   wait_replicas 0 150
   # A pod that is gone already may make `kubectl wait` complain.
   k wait --for=delete "pod/mooring-$s-$WORKER-0" --timeout=120s || ! k get pod "mooring-$s-$WORKER-0"
@@ -688,13 +686,11 @@ gateway_workers() {
   grep -q '^SSH-2\.0-' "$work/worker-conn.out"
 
   step "helm upgrade while awake keeps the worker at one replica"
-  install "$s" "$work/values-$s.yaml"
-  k rollout status "deploy/mooring-$s-activator" --timeout=180s
+  install_short_idle "$s"
   [ "$(worker_replicas)" = 1 ]
 
   step "no connection and no hold: the activator puts the worker to sleep (at most 150 s)"
   close_worker_connection
-  short_idle "$s"
   wait_replicas 0 150
 
   step "helm upgrade while asleep does not wake it"
