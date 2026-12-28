@@ -515,7 +515,7 @@ tests:
       session: a-very-long-session-name
       workers.names: [abcdefghijklmnopqrst]
     asserts:
-      - failedTemplate: {errorPattern: "longer than 52 characters"}
+      - failedTemplate: {errorPattern: "at most 52"}
   - it: a worker fullname of exactly 52 characters passes
     template: statefulset.yaml
     set:

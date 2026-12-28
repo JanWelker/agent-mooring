@@ -1,5 +1,5 @@
-# -- (string) Required. Session name, a DNS label of at most 50 characters.
-# Resources are named `mooring-<session>`; in `gateway` mode the SSH host is
+# -- (string) Required. Session name, a DNS label of at most 44 characters, so
+# that the StatefulSet `mooring-<session>` stays within 52. Resources are named `mooring-<session>`; in `gateway` mode the SSH host is
 # `<session>.<ingress.domain>`.
 session: ""
 
@@ -256,8 +256,8 @@ podAnnotations: {}
 podLabels: {}
 
 # -- Extra environment for the `fetch`, `background` and `agent` containers,
-# as a list of EnvVar. The render fails on a name the chart sets and on any
-# name that starts with `MOORING_`.
+# as a list of EnvVar. Use unique names. The chart reserves `HOME`, `PATH`,
+# `XDG_RUNTIME_DIR`, `MOORING_*` and names set or exported by enabled modules.
 extraEnv: []
 
 fetch:

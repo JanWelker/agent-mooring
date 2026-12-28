@@ -6,6 +6,11 @@ Harness: the OpenCode server. Rendered by mooring.modules with .Name, .Module
 {{- if and $https (ne .Values.ingress.mode "gateway") -}}
 {{- fail "modules.opencode.https.enabled needs ingress.mode: gateway; the tls sidecar serves the URL" -}}
 {{- end -}}
+{{- /* sshd listens on 2223 behind the tls sidecar on 2222, or on 2222 itself. */ -}}
+{{- $busy := ternary (list "2222" "2223") (list "2222") (eq .Values.ingress.mode "gateway") -}}
+{{- if has (printf "%d" (int .Module.port)) $busy }}
+{{- fail (printf "modules.opencode.port %d is used by sshd or the tls sidecar; choose another port" (int .Module.port)) }}
+{{- end }}
 kind: harness
 fetch: true
 {{- if $https }}

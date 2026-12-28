@@ -2,7 +2,22 @@
 Names and labels. Every resource is named mooring-<session>.
 */}}
 {{- define "mooring.fullname" -}}
-mooring-{{ required "session is required" .Values.session }}
+{{- $name := printf "mooring-%s" (required "session is required" .Values.session) -}}
+{{- include "mooring.checkStatefulSetName" $name -}}
+{{- $name -}}
+{{- end -}}
+
+{{/*
+mooring.checkStatefulSetName: the name of a StatefulSet may have at most 52
+characters. The controller labels each pod with the revision
+<name>-<10-character hash>, and a label value has at most 63. A longer name
+is accepted by the API server and then no pod is ever created. Sessions and
+workers share this budget.
+*/}}
+{{- define "mooring.checkStatefulSetName" -}}
+{{- if gt (len .) 52 -}}
+{{- fail (printf "%s has %d characters; a StatefulSet name may have at most 52, because the pod's revision label is <name>-<hash> and a label value has at most 63. Use a shorter session (at most 44 characters) or worker name; to keep an existing home volume set persistence.existingClaim to its name" . (len .)) -}}
+{{- end -}}
 {{- end -}}
 
 {{/* The ServiceAccount the pod runs as: an existing one, or mooring-<session>. */}}
@@ -70,9 +85,7 @@ name that is taken.
 {{- if or (eq $n $root.Values.session) (eq $n "activator") -}}
 {{- fail (printf "workers.names: %q is taken; a worker may not be named like the session or \"activator\"" $n) -}}
 {{- end -}}
-{{- if gt (len (printf "%s-%s" (include "mooring.fullname" $root) $n)) 52 -}}
-{{- fail (printf "workers.names: mooring-%s-%s is longer than 52 characters, the limit of a StatefulSet name" $root.Values.session $n) -}}
-{{- end -}}
+{{- include "mooring.checkStatefulSetName" (printf "%s-%s" (include "mooring.fullname" $root) $n) -}}
 {{- $out = append $out (dict "name" $n "fullname" (printf "%s-%s" (include "mooring.fullname" $root) $n) "host" (printf "%s.%s" $n $root.Values.ingress.domain)) -}}
 {{- end -}}
 {{- end -}}
@@ -200,6 +213,7 @@ returns JSON with
   fetch       true when any fragment has fetch: true
   background  true when any fragment has background: true
   env         merged env map
+  envOwner    env or exportEnv name to the module that sets or exports it
   egress      list of {host, ports}
   files       list of {module, path, mode, content}
   secrets     list of {module, name, key, path}
@@ -218,7 +232,26 @@ mooring.reservedEnv: JSON list of the env names the chart or the image sets,
 which neither a module fragment nor extraEnv may set.
 */}}
 {{- define "mooring.reservedEnv" -}}
-{{- list "MOORING_SESSION" "MOORING_MODULES" "MOORING_SSHD_LISTEN" "MOORING_SSH_DOMAIN" "MOORING_FETCH_MIRROR" "MOORING_KUBERNETES_ACCESS" "MOORING_TOKEN_DIR" "MOORING_STATE_VERSION" "MOORING_ACTIVATOR" "MOORING_WORKERS" "MOORING_WORKER" "XDG_RUNTIME_DIR" | toJson -}}
+{{- list "MOORING_SESSION" "MOORING_MODULES" "MOORING_SSHD_LISTEN" "MOORING_SSH_DOMAIN" "MOORING_FETCH_MIRROR" "MOORING_KUBERNETES_ACCESS" "MOORING_TOKEN_DIR" "MOORING_STATE_VERSION" "MOORING_ACTIVATOR" "MOORING_WORKERS" "MOORING_WORKER" "XDG_RUNTIME_DIR" "HOME" "PATH" | toJson -}}
+{{- end -}}
+
+{{/*
+mooring.checkPodMeta: podLabels and podAnnotations may add to what the chart
+puts on the pod, never replace it: a repeated key is a duplicate YAML key at
+best and a changed selector or checksum at worst.
+*/}}
+{{- define "mooring.checkPodMeta" -}}
+{{- $labels := list "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" "app.kubernetes.io/part-of" "app.kubernetes.io/version" "app.kubernetes.io/managed-by" "helm.sh/chart" -}}
+{{- range $k, $_ := .Values.podLabels | default dict -}}
+{{- if has $k $labels -}}
+{{- fail (printf "podLabels sets %s, which the chart sets" $k) -}}
+{{- end -}}
+{{- end -}}
+{{- range $k, $_ := .Values.podAnnotations | default dict -}}
+{{- if eq $k "checksum/config" -}}
+{{- fail "podAnnotations sets checksum/config, which the chart sets" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "mooring.mergeFragments" -}}
@@ -248,6 +281,16 @@ which neither a module fragment nor extraEnv may set.
 {{- end -}}
 {{- $_ := set $envOwner $k $name -}}
 {{- $_ := set $out.env $k (toString $v) -}}
+{{- end -}}
+{{- /* exportEnv: names the module exports at run time, subject to the same rules as env. */ -}}
+{{- range $k := $f.exportEnv | default list -}}
+{{- if or (has $k $reserved) (hasPrefix "MOORING_" $k) -}}
+{{- fail (printf "modules.%s exports env %s, which the chart sets" $name $k) -}}
+{{- end -}}
+{{- if hasKey $envOwner $k -}}
+{{- fail (printf "env %s is set by modules.%s and modules.%s" $k (index $envOwner $k) $name) -}}
+{{- end -}}
+{{- $_ := set $envOwner $k $name -}}
 {{- end -}}
 {{- range $e := $f.egress | default list -}}
 {{- $_ := set $out "egress" (append $out.egress (dict "host" $e.host "ports" ($e.ports | default (list 443)))) -}}
@@ -280,6 +323,7 @@ which neither a module fragment nor extraEnv may set.
 {{- $_ := set $out "http" (dict "module" $name "port" (int .port)) -}}
 {{- end -}}
 {{- end -}}
+{{- $_ := set $out "envOwner" $envOwner -}}
 {{- if gt (len $harnesses) 1 -}}
 {{- fail (printf "at most one harness module may be enabled; enabled: %s" (join ", " $harnesses)) -}}
 {{- end -}}
@@ -347,7 +391,15 @@ for a worker, its name as a third item: a worker is the session
 {{- $hosts = append $hosts $w.host -}}
 {{- end -}}
 {{- $reserved := include "mooring.reservedEnv" . | fromJsonArray -}}
+{{- $seen := dict -}}
 {{- range $e := $root.Values.extraEnv | default list -}}
+{{- if hasKey $seen $e.name -}}
+{{- fail (printf "extraEnv sets %s twice" $e.name) -}}
+{{- end -}}
+{{- $_ := set $seen $e.name true -}}
+{{- if hasKey $m.envOwner $e.name -}}
+{{- fail (printf "extraEnv sets %s, which modules.%s sets or exports; change the module's setting instead" $e.name (index $m.envOwner $e.name)) -}}
+{{- end -}}
 {{- if has $e.name $reserved -}}
 {{- fail (printf "extraEnv sets %s, which the chart sets" $e.name) -}}
 {{- end -}}

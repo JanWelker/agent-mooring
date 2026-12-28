@@ -28,6 +28,10 @@ URL.
 
 ## Connect
 
+`modules.opencode.port` cannot be 2222 (sshd, or the `tls` sidecar in
+`gateway` mode) or 2223 (sshd in `gateway` mode), and with OpenAPPA it cannot
+be 8789. The render fails on these ports.
+
 The pane of session `main` prints these commands with your host and port
 filled in. In `gateway` mode the host is `<session>.<ingress.domain>` and the
 `ProxyCommand` from the chart's notes applies. In the other modes add

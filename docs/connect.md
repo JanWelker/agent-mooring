@@ -3,7 +3,8 @@
 The [quick start](../README.md#quick-start) uses `kubectl port-forward`.
 If you want to connect without cluster credentials, give SSH a LoadBalancer
 address or route it through an existing Gateway. All three modes use the
-`agent` account and a key from `ssh.authorizedKeys`.
+`agent` account and a key from `ssh.authorizedKeys`. Give each key as one
+line; a value with a line break is rejected.
 
 | `ingress.mode` | Use it when | What you need |
 | --- | --- | --- |

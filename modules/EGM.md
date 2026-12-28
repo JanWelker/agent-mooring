@@ -55,7 +55,8 @@ module has `background.sh`), `env`, `egress`, `ciliumEgress`, `files`
 below `/var/run/secrets/mooring/<name>/` in the `agent` container),
 `backgroundSecrets` (names of enabled modules whose `secrets` the
 `background` sidecar also mounts; only with `background: true`, so phase 3
-gets the credentials it uses and no other), `settings` (merged into Claude
+gets the credentials it uses and no other), `exportEnv` (names the module
+exports to the harness at run time, checked like `env`), `settings` (merged into Claude
 Code's managed settings), `http` (`{port}`: in gateway mode the `tls` sidecar
 passes HTTPS for the pod's host on to this loopback port; one module at
 most). `kind`, `requires`, `fetch` and `background` are

@@ -1,6 +1,17 @@
 {{- /* Integration: the harness reads servers configured by mcp/configure.sh. */ -}}
+{{- if and .Values.modules.openappa.enabled (hasKey (.Module.servers | default dict) "appa") }}
+{{- fail "modules.mcp.servers.appa: the name appa is reserved for the OpenAPPA server; choose another name" }}
+{{- end }}
 kind: integration
 requires: [harness]
+{{- if .Module.secretEnv }}
+# The session exports these to the harness; they may not collide with another
+# module's or the chart's variables, or with extraEnv.
+exportEnv:
+  {{- range $n := .Module.secretEnv }}
+  - {{ $n | quote }}
+  {{- end }}
+{{- end }}
 # npx-launched servers install from npm.
 egress:
   - host: registry.npmjs.org
