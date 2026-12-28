@@ -322,11 +322,14 @@ check() {
 @test "repo_slug_of_url" {
   for u in https://github.com/Ac/Me.git git@github.com:ac/me.git ssh://git@github.com/ac/me/ https://tok:x@github.com/ac/me; do
     run L repo_slug_of_url "$u"
-    [ "$output" = "$(echo "$u" | grep -q Ac && echo ac/me || echo ac/me)" ]
+    [ "$status" -eq 0 ]
+    [ "$output" = ac/me ]
   done
-  run L repo_slug_of_url https://example.org/ac/me.git
-  [ "$status" -eq 1 ]
-  [ -z "$output" ]
+  for u in https://example.org/ac/me.git https://notgithub.com/ac/me https://example.org/github.com/ac/me https://github.com/ac/me/other; do
+    run L repo_slug_of_url "$u"
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+  done
 }
 
 @test "run_step: success records ok and prefixes the output" {

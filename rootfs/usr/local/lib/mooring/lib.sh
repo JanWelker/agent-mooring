@@ -386,13 +386,11 @@ normalize_path() {
 # Nothing and exit 1 for any other host.
 repo_slug_of_url() {
   local u="${1%/}"
+  local github='^(https://([^/@[:space:]]+@)?github\.com/|ssh://(git@)?github\.com/|git@github\.com:)([a-z0-9-]+/[a-z0-9_.-]+)$'
+  u="${u,,}"
   u="${u%.git}"
-  u="${u%/}"
-  case "$u" in
-    *github.com[:/]*/*) u="${u#*github.com[:/]}" ;;
-    *) return 1 ;;
-  esac
-  printf '%s\n' "${u,,}"
+  [[ "$u" =~ $github ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[4]}"
 }
 
 # checkout_state <dir> <owner/name> [ref]: what the directory holds.
