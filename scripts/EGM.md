@@ -32,13 +32,15 @@ Exit status: 0 on success, 1 on a finding or failure, 2 on a usage error.
 
 ## Invariants
 
+- `check-sandbox-audit.sh` matches an exception by advisory ID, package and
+  exact locked version. A version bump, a past expiry date or a resolved
+  advisory fails the check [check-sandbox-audit.sh].
 - `check-modules.sh --docs` reproduces `tools/README.md` and
   `docs/modules.md` byte for byte when no pin or module changed; `make
   modules` fails on a difference [check-modules.sh:docs].
 - `check-modules.sh` rejects `curl`, `wget`, `git clone`, `gh repo clone`,
   `npm` and `apk` outside comments in any `configure.sh`, because phase 2 is
   offline [check-modules.sh:check_files].
-- `check-sandbox-audit.sh` matches an exception by advisory id, package and exact locked version; a version bump, an expiry date in the past or a fixed advisory makes the entry fail, so exceptions cannot linger [check-sandbox-audit.sh].
 - `check-licenses.sh` counts packages without a license (`NOASSERTION`) but
   does not fail on them; `X WITH exception` counts as `X`
   [check-licenses.sh:satisfied].
