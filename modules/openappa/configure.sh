@@ -43,6 +43,8 @@ reject() {
   fail "$1"
 }
 
+# An interrupted install must not let a stale launcher start a session.
+checking "$src"
 if module_enabled opencode; then
   # AppenCode uses a separate policy, database and MCP endpoint. Keep the
   # registration in the ephemeral config so it goes away with the module.
@@ -57,11 +59,9 @@ if module_enabled opencode; then
   candidate="$policy.chart"
   trap 'rm -f "$candidate"' EXIT
   cp "$src" "$candidate"
-  checking "$src"
   appa describe --adapter opencode --config "$candidate" \
     --batteries-dir "$dir/marketplace/batteries" --check >/dev/null ||
     reject "OpenCode policy does not load; the last valid policy stays and OpenCode does not start"
-  accepted
   if ! cmp -s "$candidate" "$policy"; then
     [ ! -f "$policy" ] || cp -p "$policy" "$policy.bak"
     mv "$candidate" "$policy"
@@ -77,6 +77,7 @@ if module_enabled opencode; then
     fail "could not register AppenCode"
   fi
   mv "$config.tmp" "$config"
+  accepted
   log "AppenCode configured with $policy"
   exit 0
 fi
@@ -100,23 +101,22 @@ fi
 
 # The chart's policy replaces the root policy. It is checked in place,
 # beside the batteries its include list names; one that does not load
-# leaves the current policy serving.
+# leaves the current policy intact.
 policy="$HOME/.config/appa/appa.toml"
 if [ -s "$src" ] && [ -d "${policy%/*}" ] && ! cmp -s "$src" "$policy"; then
   candidate="${policy%/*}/.appa.toml.chart"
   cp "$src" "$candidate"
-  checking "$src"
   described="$(appa describe --config "$candidate" 2>/dev/null || true)"
   if grep -q '^Config: .* (loadable)$' <<<"$described"; then
     [ ! -f "$policy" ] || cp -p "$policy" "$policy.bak"
     mv "$candidate" "$policy"
-    accepted
     log "policy installed from modules.openappa.policy"
   else
     rm -f "$candidate"
     reject "modules.openappa.policy does not load; the last valid policy stays and Claude Code does not start"
   fi
 fi
+accepted
 
 # The appa-guide skill lands in the skills clone; keep it out of git status,
 # which gates switching the skills ref.

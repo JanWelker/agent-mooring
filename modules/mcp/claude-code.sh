@@ -27,15 +27,16 @@ mkdir -p "$HOME/.claude"
 [ -s "$state" ] || echo '{}' >"$state"
 prev=(--argjson prev '[[]]')
 [ ! -s "$record" ] || prev=(--slurpfile prev "$record")
-out="$(mktemp "$HOME/.claude/.mooring-mcp.XXXXXX")"
-trap 'rm -f "$out" "$state.tmp" "$record.tmp"' EXIT
+work="$(mktemp -d "$HOME/.claude/.mooring-mcp.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+out="$work/result"
 if ! jq "${servers[@]}" "${prev[@]}" -f "$MOORING_MODULES_DIR/mcp/claude-code.jq" \
   "$state" >"$out" ||
-  ! jq .record "$out" >"$record.tmp" || ! jq .state "$out" >"$state.tmp"; then
+  ! jq .record "$out" >"$work/record" || ! jq .state "$out" >"$work/state"; then
   fail "could not reconcile the chart's MCP servers; ~/.claude.json left unchanged"
 fi
-mv "$record.tmp" "$record"
-mv "$state.tmp" "$state"
+mv "$work/record" "$record"
+mv "$work/state" "$state"
 while IFS= read -r name; do
   log "MCP server $name: the chart's definition is used; the one in ~/.claude.json is kept aside and comes back when the chart drops it"
 done < <(jq -r '.shadowed[]' "$out")

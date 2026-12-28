@@ -53,32 +53,23 @@ will refuse sandboxed commands. There is no unsandboxed fallback. The
 Claude-specific `clappa` launcher and `/appa-guide` skill are not installed
 for OpenCode.
 
-## A rejected policy
-
-Both harnesses handle a `modules.openappa.policy` that does not load in the
-same way:
-
-- The policy on the volume is not replaced. The last valid policy stays,
-  and so does its `.bak`.
-- The module's status is `failed`, and `mooring-status` shows the reason.
-- The managed session does not start. The session pane explains why. Claude
-  Code starts neither `clappa` nor `claude`. OpenCode starts neither the
-  policy runtime nor the server.
-- SSH stays available, so you can inspect the policy. A `claude` or `appa`
-  that you start yourself uses the last valid policy.
-
-Fix the value and restart the pod. The next start checks the policy again.
-The decision is made on every start and kept in `/tmp/mooring/openappa.rejected`.
-Each start removes the file before it checks the policy. A check that does
-not finish within the configure timeout counts as rejected. When OpenCode
-has no chart policy, the same applies to the policy already on the volume.
-
 ## Values
 
 | Key | Meaning |
 | --- | --- |
 | `modules.openappa.enabled` | Turns the module on; needs `claude-code` or `opencode` |
 | `modules.openappa.policy` | Root policy (TOML) for the chosen adapter. Empty keeps its existing policy |
+
+## A rejected policy
+
+If `modules.openappa.policy` fails validation, the last valid policy and
+its `.bak` stay on the volume. Both harnesses keep SSH available and
+leave the managed session stopped. Run `mooring-status` to see why.
+
+Fix the value and restart the pod. Each start writes a fresh
+`/tmp/mooring/openappa.rejected` marker and clears it when configuration
+succeeds. A timeout leaves the marker in place. When OpenCode has no
+chart policy, it checks the policy already on the volume.
 
 ## Egress
 
