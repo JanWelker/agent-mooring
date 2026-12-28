@@ -29,9 +29,26 @@ implementation).
 | `fetch.manifest`, `fetch.signature`, `fetch.url`, `fetch.platform` | `gpg-manifest`: URL templates (`{version}`, `{platform}`) and the Docker-architecture-to-platform map |
 | `fetch.key`, `fetch.fingerprint`, `fetch.defaultVersion` | `gpg-manifest`: read by `install.sh` only |
 | `background.timeout` | Seconds, default 180 |
-| `url`, `arch`, `verify`, `extract`, `source`, `release` | Build-time download fields read by the module's own `install.sh` |
+| `url`, `arch`, `verify`, `extract`, `checksums` | Build-time download fields read by the module's own `install.sh`. For `rex`, `{digest}` in `url` and `checksums` is the pinned build commit |
+| `source`, `ref` | Plugins built by `plugin-source.sh`: the git URL and the ref template (`refs/tags/{version}` or `refs/heads/<branch>`) that must name or contain `digest` |
 
 `<NAME>` is the module name upper-cased with `-` replaced by `_`.
+
+### Plugin source (`plugin-source.sh <module.yaml> <work>`)
+
+Called by the `install.sh` of `egm`, `impeccable` and `tokeneconomizer`
+before they read any upstream file. It fails without writing `<work>/src`
+unless:
+
+- `digest` is a 40-character commit ID, and git can fetch that commit
+  (depth 1, with `transfer.fsckObjects`) from `source`;
+- `ref` with `{version}` expanded is a tag that names `digest`, or a branch
+  that contains it.
+
+It then writes the tree of `digest` (`git archive`, so `export-ignore`
+applies as in GitHub's archives) to `<work>/src`, with no `.git`. Git checks
+each object against its ID, so the tree does not depend on how the host
+packs it, and a rebuild of the same pin gets the same files.
 
 ### Files written by `install.sh` that the runtime reads
 

@@ -72,6 +72,10 @@ and the last output line go to `/tmp/mooring/status/<name>.json`, which
     A pinned upstream version is a `version:` line with
     `# renovate: datasource=... depName=...` directly above it, optionally
     followed by `digest:`. GitHub release pins have no leading `v`.
+    A plugin built from a GitHub repository also sets `source` (the git
+    URL) and `ref` (`refs/tags/{version}`, or `refs/heads/<branch>` for a
+    `git-refs` pin), and its `install.sh` calls `plugin-source.sh`
+    (see below).
 2.  Add the scripts you need, executable, with `#!/bin/bash`. Keep
     `configure.sh` offline; put network work in `background.sh`. `lib.sh`
     sets `PATH` to the system directories; call `user_bin_path` first when
@@ -83,3 +87,20 @@ and the last output line go to `/tmp/mooring/status/<name>.json`, which
 
 No Dockerfile or template change is needed. See [EGM.md](EGM.md) for the
 exact manifest and fragment format.
+
+## Review a pin update
+
+Renovate changes `version` and `digest` together. Upstream content becomes
+trusted at that review, so check both before you merge:
+
+- Plugins (`egm`, `impeccable`, `tokeneconomizer`): `digest` is a full commit
+  ID. Compare it with `git ls-remote <source> <ref>` (`^{}` gives the commit of
+  an annotated tag). For a branch pin, the commit must be on that branch.
+  Read the upstream diff between the two commits. The build fetches exactly
+  this commit with git and fails when the tag names another commit or the
+  branch does not contain it.
+- Rex: `digest` is the build commit that the
+  [stable release API](https://blob.superlogical.com/api/releases/rex/stable)
+  gives for `version`. The build reads the checksums from that commit's
+  `SHA256SUMS`, so an image of an older pin still builds after a newer
+  stable release. It fails when that file is gone.

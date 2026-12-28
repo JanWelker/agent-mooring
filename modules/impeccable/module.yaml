@@ -5,6 +5,7 @@ requires: [harness]
 # renovate: datasource=github-tags depName=pbakaus/impeccable
 version: skill-v4.13.22
 digest: 0e1a11e3f501388468b5d9949534f95a45dbb554
-source: https://github.com/pbakaus/impeccable/archive/refs/tags/{version}.tar.gz
+source: https://github.com/pbakaus/impeccable.git
+ref: refs/tags/{version}
 arch: {amd64: x64, arm64: arm64}
 url: https://github.com/pbakaus/impeccable/releases/download/engine-v{version}/impeccable-linux-{arch}

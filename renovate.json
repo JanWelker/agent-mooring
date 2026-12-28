@@ -113,7 +113,7 @@
     "rex": {
       "defaultRegistryUrlTemplate": "https://blob.superlogical.com/api/releases/rex/stable",
       "transformTemplates": [
-        "{\"releases\": [{\"version\": version, \"releaseTimestamp\": createdAt}], \"homepage\": \"https://www.superlogical.com/rex\"}"
+        "{\"releases\": [{\"version\": version, \"digest\": commit, \"releaseTimestamp\": createdAt}], \"homepage\": \"https://www.superlogical.com/rex\"}"
       ]
     }
   }
