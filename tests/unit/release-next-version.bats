@@ -2,22 +2,25 @@
 # scripts/release/next-version.sh in a temporary git repository (the real git
 # through the stub switch) and the git-cliff stub, whose output is the
 # "bumped version", the cosign stub (a tag is a release when `cosign verify` of
-# its image succeeds; exit 0 unless STUB_COSIGN_MAP says otherwise) and the
-# docker stub (`buildx imagetools inspect` of an image tag fails, so no image
-# tag exists, unless STUB_DOCKER_MAP says otherwise).
+# its image succeeds; exit 0 unless STUB_COSIGN_MAP says otherwise, and a
+# failure counts as "unsigned" only with cosign's "no signatures found") and
+# the docker stub (`buildx imagetools inspect` of an image tag fails with
+# "not found", so no image tag exists, unless STUB_DOCKER_MAP says otherwise).
 #
 #   push, no semver tag                          version=1.0.0, last= (empty)
 #   schedule, no semver tag                      version=skip
 #   schedule, tag 1.2.3                          version=1.2.4, last=1.2.3
 #   push, only docs, module tests, chart tests   version=skip
 #   push, a shipped path changed                 git-cliff's version (a leading v removed)
-#   git-cliff answers with the tag itself, garbage or nothing   next patch
+#   git-cliff answers with the tag itself, a lower version, garbage or nothing   next patch
 #   a shipped change that a later commit reverts still counts
 #   latest tag                                   the highest semver (1.10.0 over 1.9.0); chart-*, v* and 1.0.0-rc tags ignored
 #   shipped paths                                Dockerfile, rootfs/, modules/<m>/configure.sh, tools/, cmd/, go.mod, chart/agent-mooring/values.yaml
 #   not shipped                                  *.md, modules/<m>/test.sh, chart/agent-mooring/tests/*, docs/, .github/
 #   semver tag without a verified image            ignored as the last release, also by git-cliff
 #   version whose git tag or image tag exists     the next free patch, never that version
+#   tag whose image the registry reports missing  a stray tag
+#   cosign or the registry failing otherwise      exit 1, no version printed
 #   VERIFY_RELEASE_TAGS=0                          no cosign, no image lookup
 #   usage                                        no argument, unknown mode, extra argument: exit 2
 
@@ -31,6 +34,7 @@ setup() {
   repo="$BATS_TEST_TMPDIR/repo"
   new_repo "$repo"
   export STUB_DOCKER_EXIT_buildx_imagetools=1
+  export STUB_DOCKER_ERR="ERROR: ghcr.io/x/y:1: not found"
   cd "$repo"
 }
 
@@ -38,13 +42,16 @@ setup() {
 unsigned() {
   echo "mooring:$1|-|1" >>"$BATS_TEST_TMPDIR/cosign.map"
   export STUB_COSIGN_MAP="$BATS_TEST_TMPDIR/cosign.map"
+  export STUB_COSIGN_ERR="Error: no signatures found"
 }
 
 # image_exists <image-suffix>: `imagetools inspect` finds the image whose
 # reference contains it (mooring:1.4.1 is the agent image, proxy:1.4.1 the
 # tls-proxy image).
 image_exists() {
-  echo "$1|-|0" >>"$BATS_TEST_TMPDIR/docker.map"
+  local m="$BATS_TEST_TMPDIR/manifest.json"
+  printf '{"digest":"sha256:%064d"}\n' 1 >"$m"
+  echo "$1|$m|0" >>"$BATS_TEST_TMPDIR/docker.map"
   export STUB_DOCKER_MAP="$BATS_TEST_TMPDIR/docker.map"
 }
 
@@ -109,6 +116,22 @@ commit() {
   done
   STUB_GIT_CLIFF_EXIT=1 run "$nv" push
   [ "$output" = $'version=1.4.1\nlast=1.4.0' ]
+}
+
+@test "a well-formed git-cliff version below the last release becomes the next patch" {
+  rgit tag 1.4.0
+  commit Dockerfile
+  local out
+  for out in 1.3.9 0.9.0 1.3.10; do
+    STUB_GIT_CLIFF_OUT="$out" run "$nv" push
+    [ "$output" = $'version=1.4.1\nlast=1.4.0' ] || {
+      echo "git-cliff ${out}: ${output}" >&2
+      return 1
+    }
+  done
+  # Compared as numbers, not as strings.
+  STUB_GIT_CLIFF_OUT=1.10.0 run "$nv" push
+  [ "$output" = $'version=1.10.0\nlast=1.4.0' ]
 }
 
 @test "a shipped change reverted by a later commit still releases" {
@@ -229,4 +252,51 @@ commit() {
   VERIFY_RELEASE_TAGS=0 run --separate-stderr "$nv" schedule
   [ "$output" = $'version=1.4.1\nlast=1.4.0' ]
   not_logged_re '^(cosign|docker) '
+}
+
+@test "a tag whose image the registry reports missing is a stray tag" {
+  rgit tag 1.4.0
+  commit rootfs/a
+  rgit tag 1.5.0
+  echo "mooring:1.5.0|-|1" >"$BATS_TEST_TMPDIR/cosign.map"
+  export STUB_COSIGN_MAP="$BATS_TEST_TMPDIR/cosign.map"
+  export STUB_COSIGN_ERR="Error: GET https://ghcr.io/v2/x/manifests/1.5.0: MANIFEST_UNKNOWN: manifest unknown"
+  run --separate-stderr "$nv" schedule
+  [ "$status" -eq 0 ]
+  [ "$output" = $'version=1.4.1\nlast=1.4.0' ]
+}
+
+@test "a failed signature lookup stops instead of guessing" {
+  rgit tag 1.4.0
+  commit rootfs/a
+  rgit tag 1.5.0
+  echo "mooring:1.5.0|-|1" >"$BATS_TEST_TMPDIR/cosign.map"
+  export STUB_COSIGN_MAP="$BATS_TEST_TMPDIR/cosign.map"
+  export STUB_COSIGN_ERR="Error: Get https://ghcr.io/v2/: dial tcp: i/o timeout"
+  run --separate-stderr "$nv" push
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot tell whether "*":1.5.0 is a release"* ]]
+  [[ "$stderr" == *"i/o timeout"* ]]
+  # A verification error is no "unsigned" either.
+  export STUB_COSIGN_ERR="Error: verifying certificate chain: x509: certificate has expired"
+  run --separate-stderr "$nv" schedule
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
+@test "a failed image tag lookup stops instead of taking or skipping the version" {
+  rgit tag 1.4.0
+  commit Dockerfile
+  export STUB_DOCKER_ERR="ERROR: unexpected status from HEAD request: 429 Too Many Requests"
+  run --separate-stderr "$nv" push
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot tell whether "*":1.4.1 exists"* ]]
+  [[ "$stderr" == *"429 Too Many Requests"* ]]
+  # An image tag lookup that succeeds without a digest is no answer either.
+  echo "mooring:1.4.1|-|0" >"$BATS_TEST_TMPDIR/docker.map"
+  export STUB_DOCKER_MAP="$BATS_TEST_TMPDIR/docker.map"
+  run --separate-stderr "$nv" push
+  [ "$status" -eq 1 ]
 }

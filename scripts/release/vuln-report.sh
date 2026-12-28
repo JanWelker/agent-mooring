@@ -27,8 +27,12 @@
 #   GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_WORKFLOW_REF
 #                          recorded as the predicate's invocation when set
 #
-# Exit 2 on bad usage, 1 on an absent, malformed or mismatched report.
+# Exit 2 on bad usage, 1 on an absent, malformed or mismatched report,
+# 3 when verification failed for another reason.
 set -euo pipefail
+
+# shellcheck source=scripts/release/registry.sh
+. "$(dirname "${BASH_SOURCE[0]}")/registry.sh"
 
 CERT_IDENTITY_REGEXP="${CERT_IDENTITY_REGEXP:-^https://github.com/JanWelker/agent-mooring/.github/workflows/release.yml@refs/heads/main$}"
 CERT_OIDC_ISSUER="${CERT_OIDC_ISSUER:-https://token.actions.githubusercontent.com}"
@@ -111,10 +115,13 @@ predicate() {
 # line; empty when cosign verifies none. cosign prints one DSSE envelope per
 # line; newer bundles nest it.
 statements() {
-  local out
-  out="$(cosign verify-attestation --type vuln \
-    --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-    --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$1" 2>/dev/null)" || return 0
+  local out rc=0
+  out="$(signed "$1" vuln)" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 0 ;;
+    *) return 3 ;;
+  esac
   # A line that is no envelope counts as a malformed attestation.
   jq -R -r 'try (fromjson | .payload // .dsseEnvelope.payload // "") catch ""
     | if type == "string" then . else "" end' <<<"$out" |

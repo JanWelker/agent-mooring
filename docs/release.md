@@ -55,13 +55,17 @@ The last release is the highest semver git tag whose agent image
 workflow's identity. The publish job signs the image before it creates the
 git tag, so every real release passes. A semver tag without such an image, for
 example one pushed by mistake, is ignored, also when git-cliff computes the
-bump. A version is used only when neither a git tag nor an image tag of it
-exists; otherwise the next patch is tried, so a published version is never
-tagged again.
+bump. So is a tag whose image the registry reports as missing. A version is
+used only when neither a git tag nor an image tag of it exists; otherwise
+the next patch is tried, so a published version is never tagged again. When
+the registry or cosign fails in any other way (network, authentication, rate
+limit, a verification error), planning stops instead of guessing: re-run it
+once the registry answers.
 
 The version follows the conventional commit types since the last release: a
 `!` or a `BREAKING CHANGE` footer gives a major release, `feat` a minor one,
-and every other type a patch. The configuration is
+and every other type a patch. A version from git-cliff that is not above the
+last release becomes the next patch. The configuration is
 [`cliff.toml`](../cliff.toml). With no release tag yet, the version is
 `1.0.0`.
 
@@ -165,16 +169,30 @@ A failed run outside dry-run mode opens an issue titled `Release failed`,
 or comments on the one already open, with the run link, the trigger and
 the failed jobs.
 
-Re-run the failed jobs from the run page. Every publish step first checks
-whether its result exists (signature, attestation, image tag, chart version,
-chart signature, git tag, GitHub release) and skips it, so a re-run
-finishes a release that stopped halfway. The git tag and the GitHub release
-come last. A concurrency group runs one release at a time.
+Re-run the failed jobs from the run page, not the whole workflow: a
+re-run of the failed jobs keeps the planned version and the built digests.
+Every publish step ([`publish.sh`](../scripts/release/publish.sh)) first
+looks up its result (signature, attestation, image tag, chart version,
+chart signature, git tag, GitHub release):
+
+- Exists and matches this run: kept. An image tag must point at the run's
+  digest, the git tag at the run's commit, and an existing chart version
+  must hold the same files as the run's package (contents compared, tar
+  timestamps ignored), with this version and both image digests pinned. Only
+  then is the chart signed.
+- Confirmed absent: created, then looked up again and checked.
+- Exists with other content, or the lookup fails: the step stops and
+  changes nothing. A failed lookup is usually transient; re-run the failed
+  jobs again. A mismatch needs a person: the version is taken by other
+  content, and the next push releases the next free patch.
+
+The git tag and the GitHub release come last. A concurrency group runs one
+release at a time.
 
 If a run stopped after "Tag the images" and is not re-run (or the commit was
-superseded), the next push finds the image tag without a git tag. It does not
-fail on "exists as X, not Y": the version is taken, and the release goes to
-the next free patch. The abandoned version has images and perhaps a chart but
+superseded, or the whole workflow was re-run), the next plan finds the image
+tag without a git tag. It does not fail on "exists as X, not Y": the version
+is taken, and the release goes to the next free patch. The abandoned version has images and perhaps a chart but
 no git tag and no GitHub release.
 
 A semver git tag created by hand is ignored by the next run as long as its
