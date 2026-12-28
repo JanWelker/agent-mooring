@@ -72,12 +72,17 @@ else
   echo '[]' >"$exceptions"
 fi
 
+rc=0
 if [ -n "$report" ]; then
   audit="$(cat "$report")"
 else
-  audit="$(cd "$dir" && npm audit --package-lock-only --json --no-fund 2>/dev/null)" || true
+  # npm also returns 1 for a successful report with advisories.
+  audit="$(cd "$dir" && npm audit --package-lock-only --json --no-fund)" || rc=$?
 fi
-if ! jq -e '.vulnerabilities | type == "object"' >/dev/null 2>&1 <<<"$audit"; then
+if [ "$rc" -gt 1 ] || ! jq -e --argjson rc "$rc" '
+    .error == null and (.vulnerabilities | type == "object")
+    and ($rc == 0 or (.vulnerabilities | length > 0))
+  ' >/dev/null 2>&1 <<<"$audit"; then
   echo "check-sandbox-audit: npm audit did not return a report (registry unreachable or rate limited?); rerun the job" >&2
   jq -r '.error.summary // empty' <<<"$audit" >&2 2>/dev/null || true
   exit 1

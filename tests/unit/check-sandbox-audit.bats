@@ -138,6 +138,15 @@ run_check() { run "$chk" --report "$BATS_TEST_TMPDIR/audit.json" "$d"; }
   [[ "$(cat "$BATS_TEST_TMPDIR/npm.args")" == "audit --package-lock-only --json"* ]]
 }
 
+@test "an npm error cannot pass as a clean report" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '%s\n' '#!/bin/bash' 'echo "{\"vulnerabilities\": {}}"' 'exit 1' >"$BATS_TEST_TMPDIR/bin/npm"
+  chmod +x "$BATS_TEST_TMPDIR/bin/npm"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$chk" "$d"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"did not return a report"* ]]
+}
+
 @test "a malformed exceptions file is a usage error" {
   echo '{"vulnerabilities": {}}' >"$BATS_TEST_TMPDIR/audit.json"
   echo '[{"advisory": "GHSA-aaaa-bbbb-cccc", "package": "libfoo"}]' >"$d/audit-exceptions.json"
