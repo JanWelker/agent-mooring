@@ -51,15 +51,20 @@ HINT
 }
 
 # The watcher that tells mooring-busy whether an agent works (busy.sh). It
-# runs beside the server for as long as this script does.
-bash "${0%/*}/busy.sh" >/dev/null 2>&1 &
-watcher=$!
+# runs beside the server for as long as this script does, and only on a
+# worker: mooring-keepalive, started under the same condition, is the only
+# reader of the marker.
+watcher=""
+if [ -n "${MOORING_WORKER:-}" ] && [ -n "${MOORING_ACTIVATOR:-}" ]; then
+  bash "${0%/*}/busy.sh" >/dev/null 2>&1 &
+  watcher=$!
+fi
 runtime=""
 server=""
 plugin_dir="${MOORING_PLUGINS_DIR:-/opt/mooring/plugins}/openappa"
 sandbox_bin="$plugin_dir/sandbox/node_modules/.bin"
 cleanup() {
-  kill "$watcher" 2>/dev/null || true
+  [ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
   [ -z "$runtime" ] || kill "$runtime" 2>/dev/null || true
 }
