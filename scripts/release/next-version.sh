@@ -22,6 +22,12 @@
 # version behind, and the next release takes the next free patch instead of
 # retagging.
 #
+# A tag whose image the registry reports as missing, or whose image has no
+# signature of the workflow, is a stray tag. Any other failed lookup (network,
+# authentication, a verification error) stops with exit 1 instead of
+# guessing: a stray guess would release a version again, a taken guess would
+# skip one.
+#
 # Environment:
 #   IMAGE                  repository of the agent image
 #   TLS_IMAGE              repository of the tls-proxy image
@@ -31,8 +37,11 @@
 #                          (a local run without cosign or network)
 #
 # Runs in a full clone with tags (`fetch-depth: 0`) and needs cosign and
-# docker with buildx. Exit 2 on bad usage.
+# docker with buildx. Exit 2 on bad usage, 1 when a lookup fails.
 set -euo pipefail
+
+# shellcheck source=scripts/release/registry.sh
+. "$(dirname "${BASH_SOURCE[0]}")/registry.sh"
 
 INITIAL_VERSION=1.0.0
 SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -51,11 +60,21 @@ usage() {
   exit 2
 }
 
+die() {
+  echo "next-version: $*" >&2
+  exit 1
+}
+
 # Whether <tag> is a release: its agent image is signed by the workflow.
+# Stops when the lookup fails.
 verified() {
   [ "$VERIFY_RELEASE_TAGS" = 0 ] && return 0
-  cosign verify --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-    --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}:$1" >/dev/null 2>&1
+  local rc=0
+  signed "${IMAGE}:$1" || rc=$?
+  case "$rc" in
+    0 | 1) return "$rc" ;;
+    *) die "cannot tell whether ${IMAGE}:$1 is a release; re-run when the registry answers" ;;
+  esac
 }
 
 # Sets LAST to the highest semver tag that is a verified release (empty when
@@ -82,10 +101,15 @@ free() {
     return 1
   fi
   [ "$VERIFY_RELEASE_TAGS" = 0 ] && return 0
+  local rc
   for image in "$IMAGE" "$TLS_IMAGE"; do
-    if docker buildx imagetools inspect "${image}:${v}" >/dev/null 2>&1; then
-      return 1
-    fi
+    rc=0
+    image_digest "${image}:${v}" >/dev/null || rc=$?
+    case "$rc" in
+      0) return 1 ;;
+      1) ;;
+      *) die "cannot tell whether ${image}:${v} exists; re-run when the registry answers" ;;
+    esac
   done
 }
 
@@ -125,6 +149,20 @@ shipped_changed() {
   return 1
 }
 
+# Whether semver <a> is higher than semver <b>.
+version_gt() {
+  local a1 a2 a3 b1 b2 b3
+  IFS=. read -r a1 a2 a3 <<<"$1"
+  IFS=. read -r b1 b2 b3 <<<"$2"
+  if ((10#$a1 != 10#$b1)); then
+    ((10#$a1 > 10#$b1))
+  elif ((10#$a2 != 10#$b2)); then
+    ((10#$a2 > 10#$b2))
+  else
+    ((10#$a3 > 10#$b3))
+  fi
+}
+
 next_patch() {
   local major minor patch
   IFS=. read -r major minor patch <<<"$1"
@@ -132,7 +170,9 @@ next_patch() {
 }
 
 # git-cliff's version from the conventional commits, never below the next
-# patch: commits that git-cliff ignores (not conventional) still ship.
+# patch: commits that git-cliff ignores (not conventional) still ship. A
+# version that is not above <last> (the tag itself, or a lower one when
+# git-cliff bumped from another tag) becomes the next patch as well.
 bumped_version() {
   local last="$1" bumped
   local ignore=()
@@ -145,7 +185,7 @@ bumped_version() {
   fi
   bumped="$(git-cliff --bumped-version ${ignore[@]+"${ignore[@]}"} 2>/dev/null)"
   bumped="${bumped#v}"
-  if [[ ! "$bumped" =~ $SEMVER_RE ]] || [ "$bumped" = "$last" ]; then
+  if [[ ! "$bumped" =~ $SEMVER_RE ]] || ! version_gt "$bumped" "$last"; then
     next_patch "$last"
     return
   fi

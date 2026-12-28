@@ -250,9 +250,18 @@ attestations() {
 
 @test "verify without a verified attestation fails" {
   echo "img@sha256:abc|-|1" >"$STUB_COSIGN_MAP"
+  export STUB_COSIGN_ERR="Error: none of the attestations matched the predicate type: vuln, found: spdxjson"
   run --separate-stderr "$vr" verify img@sha256:abc
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"no verified vuln attestation on img@sha256:abc"* ]]
+}
+
+@test "a verification error is not evidence of an absent attestation" {
+  echo "img@sha256:abc|-|1" >"$STUB_COSIGN_MAP"
+  export STUB_COSIGN_ERR="Error: no matching attestations: certificate has expired"
+  run "$vr" verify img@sha256:abc
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"lookup failed"* ]]
 }
 
 @test "usage errors exit 2" {

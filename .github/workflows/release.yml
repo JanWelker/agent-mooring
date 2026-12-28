@@ -8,8 +8,9 @@
 # both images scanned the same day with one Trivy database.
 # Images are pushed by digest, tested and scanned; only then are they signed,
 # attested and tagged, the chart pushed, and the git tag and GitHub release
-# created, last. Every publish step skips what already exists, so re-running
-# a failed run finishes the release.
+# created, last. Every publish step (scripts/release/publish.sh) keeps what
+# already exists and matches this run, so re-running the failed jobs
+# finishes the release; a mismatch or a failed registry lookup stops it.
 #
 # Outside main, and with workflow_dispatch unless dry-run is unticked on
 # main, nothing is published.
@@ -448,7 +449,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.ref }}
           fetch-depth: 0
-      # vuln-report.sh of this workflow's commit, as in the scan job.
+      # Publication helpers from the workflow commit, including on rebuilds.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -480,48 +481,26 @@ jobs:
           name: trivy
           path: trivy
 
+      # scripts/release/publish.sh: each step keeps what exists and matches,
+      # creates what the registry confirms is absent and checks it, and stops
+      # on a mismatch or a failed lookup.
       - name: Sign the images
         run: |
-          verify() {
-            cosign verify --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-              --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$1" >/dev/null 2>&1
-          }
-          for ref in "${IMAGE}@${DIGEST}" "${TLS_IMAGE}@${TLS_DIGEST}"; do
-            if verify "$ref"; then
-              echo "skip: ${ref} is signed"
-            else
-              cosign sign --yes "$ref"
-            fi
-          done
+          release-scripts/scripts/release/publish.sh sign "${IMAGE}@${DIGEST}"
+          release-scripts/scripts/release/publish.sh sign "${TLS_IMAGE}@${TLS_DIGEST}"
 
       - name: Attest SBOM and vulnerability report
         run: |
-          vuln=release-scripts/scripts/release/vuln-report.sh
-          has() {
-            cosign verify-attestation --type "$2" --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-              --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$1" >/dev/null 2>&1
-          }
+          publish=release-scripts/scripts/release/publish.sh
           attest() {
             local ref="$1" name="$2"
-            if has "$ref" spdxjson; then
-              echo "skip: ${ref} has an spdxjson attestation"
-            else
-              # The SBOM is the amd64 image's, attested on the index: the
-              # attestation describes that platform only (docs/release.md).
-              docker buildx imagetools inspect "$ref" \
-                --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > "sbom-${name}.json"
-              jq -e '.spdxVersion' "sbom-${name}.json" >/dev/null
-              cosign attest --yes --type spdxjson --predicate "sbom-${name}.json" "$ref"
-            fi
-            # Reused only when it holds a Trivy report: an absent or
-            # malformed one gets a new attestation, which must then verify
-            # and round-trip to this run's report.
-            if "$vuln" verify "$ref"; then
-              echo "skip: ${ref} has a valid vuln attestation"
-            else
-              cosign attest --yes --type vuln --predicate "trivy/${name}.vuln.json" "$ref"
-              "$vuln" verify "$ref" "trivy/${name}.json"
-            fi
+            # The SBOM is the amd64 image's, attested on the index: the
+            # attestation describes that platform only (docs/release.md).
+            docker buildx imagetools inspect "$ref" \
+              --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > "sbom-${name}.json"
+            jq -e '.spdxVersion' "sbom-${name}.json" >/dev/null
+            "$publish" attest "$ref" spdxjson "sbom-${name}.json"
+            "$publish" attest "$ref" vuln "trivy/${name}.vuln.json" "trivy/${name}.json"
           }
           attest "${IMAGE}@${DIGEST}" agent
           attest "${TLS_IMAGE}@${TLS_DIGEST}" tls
@@ -538,55 +517,25 @@ jobs:
             echo "verified: ${ref}"
           done
 
+      # An existing tag must already point at this run's digest.
       - name: Tag the images
         run: |
-          tag() {
-            local image="$1" digest="$2" current
-            current="$(docker buildx imagetools inspect "${image}:${VERSION}" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest || true)"
-            if [ "$current" = "$digest" ]; then
-              echo "skip: ${image}:${VERSION} is ${digest}"
-              return
-            fi
-            if [ -n "$current" ]; then
-              echo "${image}:${VERSION} exists as ${current}, not ${digest}" >&2
-              exit 1
-            fi
-            docker buildx imagetools create -t "${image}:${VERSION}" "${image}@${digest}"
-          }
-          tag "$IMAGE" "$DIGEST"
-          tag "$TLS_IMAGE" "$TLS_DIGEST"
+          release-scripts/scripts/release/publish.sh tag-image "$IMAGE" "$VERSION" "$DIGEST"
+          release-scripts/scripts/release/publish.sh tag-image "$TLS_IMAGE" "$VERSION" "$TLS_DIGEST"
 
       # Packaged from a copy whose values pin both images by digest, so the
-      # digest, not the tag, decides what runs.
+      # digest, not the tag, decides what runs. An existing chart version is
+      # reused only when its contents equal this package; it is signed only
+      # then.
       - name: Package, push and sign the chart
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
           echo "$REGISTRY_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          chart="${CHART_REGISTRY}/agent-mooring"
-          if helm pull "$chart" --version "$VERSION" -d "$RUNNER_TEMP/pulled" > pull.txt 2>&1; then
-            echo "skip: ${chart} ${VERSION} exists"
-            chart_digest="$(awk '/^Digest:/ {print $2}' pull.txt)"
-          else
-            work="$RUNNER_TEMP/chart"
-            rm -rf "$work" && mkdir -p "$work" && cp -R chart/agent-mooring "$work/"
-            yq -i ".image.digest = \"${DIGEST}\" | .tls.image.digest = \"${TLS_DIGEST}\"" "$work/agent-mooring/values.yaml"
-            helm package "$work/agent-mooring" --version "$VERSION" --app-version "$VERSION" -d dist
-            helm push "dist/agent-mooring-${VERSION}.tgz" "$CHART_REGISTRY" 2>&1 | tee push.txt
-            chart_digest="$(awk '/^Digest:/ {print $2}' push.txt)"
-          fi
-          if [[ ! "$chart_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "no chart digest in the helm output" >&2
-            exit 1
-          fi
-          ref="${chart#oci://}@${chart_digest}"
-          if cosign verify --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null 2>&1; then
-            echo "skip: ${ref} is signed"
-          else
-            cosign sign --yes "$ref"
-          fi
+          chart_digest="$(release-scripts/scripts/release/publish.sh chart chart/agent-mooring "$VERSION" \
+            "$DIGEST" "$TLS_DIGEST" "$RUNNER_TEMP/chart")"
+          release-scripts/scripts/release/publish.sh sign "${CHART_REGISTRY#oci://}/agent-mooring@${chart_digest}"
           echo "CHART_DIGEST=${chart_digest}" >> "$GITHUB_ENV"
 
       - name: Write the release notes
@@ -621,20 +570,12 @@ jobs:
           } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
 
-      # Last: the tag ruleset makes a tag permanent.
+      # Last: the tag ruleset makes a tag permanent. An existing tag must
+      # point at the commit this run built.
       - name: Tag and release
         run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/${VERSION}" >/dev/null; then
-            echo "skip: tag ${VERSION} exists"
-          else
-            git tag "$VERSION" "${REF}^{commit}"
-            git push origin "refs/tags/${VERSION}"
-          fi
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "skip: release ${VERSION} exists"
-          else
-            gh release create "$VERSION" --title "$VERSION" --notes-file notes.md --verify-tag
-          fi
+          release-scripts/scripts/release/publish.sh git-tag "$VERSION" "$REF"
+          release-scripts/scripts/release/publish.sh gh-release "$VERSION" notes.md
 
   notify:
     needs: [plan, build, manifest, test, scan, publish]

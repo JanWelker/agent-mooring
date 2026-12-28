@@ -17,6 +17,8 @@ Each is bash with `set -euo pipefail` and documents its usage in its header.
 | `release/next-version.sh push\|schedule` | release workflow | Version to release or `skip`; the last release is the highest tag whose image `cosign verify` accepts [release/next-version.sh] |
 | `release/cve-improved.sh <image> <last>` | release workflow, weekly | Whether a rebuild has fewer fixable HIGH and CRITICAL findings than the published image, both scanned now [release/cve-improved.sh] |
 | `release/vuln-report.sh check\|count\|predicate <report>`, `verify <ref> [<report>]` | release workflow | Checks a Trivy JSON report, wraps it in Cosign's `vuln` predicate, verifies an attested one [release/vuln-report.sh] |
+| `release/publish.sh <step> ...` | release workflow, publish job | Signs, attests, tags the images, pushes the chart, pushes the git tag and creates the GitHub release, each keeping a matching existing result [release/publish.sh] |
+| `release/registry.sh` | sourced by next-version, vuln-report and publish | Lookups that distinguish confirmed absence (1) from a failed lookup (3) [release/registry.sh] |
 | `release/package-diff.sh <image> <last>` | release workflow | Package changes between SBOMs, for the notes [release/package-diff.sh] |
 | `release/open-issue.sh <url> <trigger> <jobs>` | release workflow | Opens or updates the "Release failed" issue [release/open-issue.sh] |
 | `release/delete-old-tags.sh [--apply]` | maintainer, once | Deletes the 0.x tags and releases [release/delete-old-tags.sh] |
@@ -45,6 +47,15 @@ Exit status: 0 on success, 1 on a finding or failure, 2 on a usage error.
 - `cve-improved.sh` compares two scans made with one Trivy database, one
   platform and the same filters, and never reads the attestation
   [release/cve-improved.sh:main].
+- Release lookups are tri-state: exists, confirmed absent (the registry's
+  "not found" or cosign's "no signatures found"), failed. `next-version.sh`
+  and `publish.sh` stop on a failed lookup; they never treat it as absent
+  [release/registry.sh].
+- `publish.sh` never moves an existing image tag, chart version or git tag:
+  each must already match the run's digest, package contents (ignoring tar
+  timestamps), version, image pins or commit [release/publish.sh].
+- `next-version.sh` prints a version above the last release
+  [release/next-version.sh:bumped_version].
 - `check-licenses.sh` counts packages without a license (`NOASSERTION`) but
   does not fail on them; `X WITH exception` counts as `X`
   [check-licenses.sh:satisfied].
