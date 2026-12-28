@@ -50,6 +50,12 @@ need = for p in $(1); do command -v "$$p" >/dev/null 2>&1 || { echo "$@: $$p is 
 
 all: lint unit modules chart go
 
+# Needs the npm registry. The sandbox-audit workflow runs it on pull
+# requests that touch the sandbox and weekly.
+.PHONY: sandbox-audit
+sandbox-audit:
+	scripts/check-sandbox-audit.sh
+
 # Shell files are found by extension (.sh, .bash, .bats), by a shell or bats
 # shebang, or by a `# shellcheck shell=` first line (profile.d snippets).
 lint:

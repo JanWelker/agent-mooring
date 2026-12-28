@@ -33,6 +33,7 @@ with `<target>: <program> is not on PATH` otherwise.
 | `make modules` | `scripts/check-modules.sh`, then regenerates the module tables and fails if they differ from git |
 | `make chart` | `helm lint --strict` and `helm template` through kubeconform for every values file in `chart/agent-mooring/ci/` and `examples/`, helm-unittest, and a check that `docs/values.md` is current |
 | `make go` | `gofmt`, `go vet`, `go test -race` and `govulncheck` (run with `go run`, so it needs the network) |
+| `make sandbox-audit` | `npm audit` of the OpenAPPA sandbox lockfile, against `audit-exceptions.json`. Needs the network and `npm`; not part of `make all`, run by the `Sandbox audit` workflow |
 | `make image` | Builds the images, scans both, runs the image tests and the license check. Needs Docker and a local registry |
 | `make e2e` | Builds both images and runs the kind end-to-end test |
 | `make docs` | Regenerates `docs/values.md`, the table in `docs/modules.md` and the table in `tools/README.md` |

@@ -53,6 +53,43 @@ will refuse sandboxed commands. There is no unsandboxed fallback. The
 Claude-specific `clappa` launcher and `/appa-guide` skill are not installed
 for OpenCode.
 
+## Sandbox advisories
+
+`sandbox/package-lock.json` pins the sandbox runtime and its dependencies for
+the image. The `Sandbox audit` workflow, or `make sandbox-audit` locally,
+runs `npm audit` on that lockfile and fails on every advisory without a
+matching entry in `sandbox/audit-exceptions.json`. It runs when the sandbox
+changes and every Monday, because advisories appear after a commit. A failure
+reads `FAIL: <GHSA> <package>@<version>`. Fix it in this order:
+
+1. Update within the ranges the runtime allows, in a copy first:
+   `npm update <package> --package-lock-only` in `modules/openappa/sandbox`,
+   then `make sandbox-audit`. Renovate normally proposes this.
+2. If no compatible release is fixed, add an exception to
+   `audit-exceptions.json`: the advisory id, package, exact locked version,
+   a reason that names the affected input paths, and an `expires` date no more
+   than a quarter away.
+3. An exception fails the check once its date passes, its version changes or
+   the advisory no longer applies. Delete the entry then; do not extend the
+   date without a new assessment. Retiring one needs no other change.
+
+The exception for [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+(zod, high) expires on 2027-03-31:
+
+- **Affected code.** The advisory is for Zod 4's array parser
+  (`handleArrayResult` in `zod/v4/core`), which collects an issue for every
+  failing element. The runtime imports only `zod/v3`, which has a different
+  array implementation. The published affected range includes 3.25.76.
+  The difference in code paths alone cannot rule out resource exhaustion.
+- **Input paths.** The runtime validates two inputs with Zod arrays: its
+  settings file (`loadConfig`) and messages from the external request
+  decider on a local socket. Keep both local and restrict who can supply
+  these inputs. Reassess the exception if either source changes.
+- **Update.** `@anthropic-ai/sandbox-runtime` 0.0.84 still requires `zod
+  ^3.25`. Test shell commands through the AppenCode adapter in the `test`
+  image before considering a major-version override.
+- **Retire** the entry when a compatible release resolves the advisory.
+
 ## Values
 
 | Key | Meaning |
