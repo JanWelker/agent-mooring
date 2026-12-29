@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # Manual check for the 1.0 design, not run in CI.
 #
-# (a) Do two plugins behind one CLAUDE_CODE_PLUGIN_DIRS parent directory load
-#     in a real Claude Code session, with their skills and agents, and does a
-#     skill run?
-# (b) What does `appa plugin install claude-code` write, and can the same
-#     result be restored without network from a bundle made beforehand?
+# Do two plugins behind one CLAUDE_CODE_PLUGIN_DIRS parent directory load
+# in a real Claude Code session, with their skills and agents, and does a
+# skill run?
 #
 # Usage: scripts/spikes/inline-plugins.sh
 #
-# Needs: claude, appa, git, jq. Part (a) makes one model call. With
+# Needs: claude, git, jq. Makes one model call. With
 # ANTHROPIC_API_KEY set it uses a throwaway Claude Code config directory;
 # without it, it uses the login of the current user, whose own plugins are
 # then loaded too (the check looks only at the two inline plugins).
@@ -46,7 +44,7 @@ check() {
   if "$@" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi
 }
 
-for tool in claude appa git jq; do
+for tool in claude git jq; do
   command -v "$tool" >/dev/null || {
     echo "missing: $tool" >&2
     exit 2
@@ -54,10 +52,7 @@ for tool in claude appa git jq; do
 done
 
 echo "claude: $(claude --version)"
-echo "appa:   $(appa --version)"
 echo
-
-# --- (a) inline plugins ------------------------------------------------------
 
 plugins="$work/plugins"
 mkdir -p "$plugins"
@@ -102,7 +97,7 @@ session_dir="$work/untrusted-project"
 mkdir -p "$session_dir"
 cd "$session_dir"
 
-echo "(a) two plugins behind CLAUDE_CODE_PLUGIN_DIRS=$plugins"
+echo "two plugins behind CLAUDE_CODE_PLUGIN_DIRS=$plugins"
 claude plugin list --json >"$work/plugin-list.json"
 check "plugin list has egm@inline" \
   jq -e 'any(.[]; .id == "egm@inline" and .enabled)' "$work/plugin-list.json"
@@ -128,51 +123,6 @@ check "session lists the test skill and agent" \
   jq -e 'any(.skills[]; . == "mooring-spike:token") and any(.agents[]; . == "mooring-spike:spike-agent")' "$init"
 check "the test skill runs in the untrusted directory" \
   jq -e --arg t "$TOKEN" 'select(.type == "result") | .result | contains($t)' "$work/session.jsonl"
-echo
-
-# --- (b) OpenAPPA ------------------------------------------------------------
-
-unset CLAUDE_CODE_PLUGIN_DIRS CLAUDE_CONFIG_DIR
-echo "(b) appa plugin install claude-code"
-home1="$work/home-online"
-home2="$work/home-offline"
-mkdir -p "$home1" "$home2"
-
-HOME="$home1" appa plugin install claude-code --no-agent-yell --json \
-  >"$work/appa-install.json" 2>"$work/appa-install.err" ||
-  fail "online install failed (see $work/appa-install.err)"
-
-echo "files written below HOME (store contents collapsed):"
-(cd "$home1" && find . \( -type f -o -type l \) | sed 's|^\./||' |
-  sed -E 's|^(\.config/appa/\.appa)/.*|\1/... (store)|; s|^(\.config/appa/batteries)/.*|\1/...|; s|^(\.local/share/appa/sandbox-runtime)/.*|\1/...|' |
-  sort -u | sed 's/^/  /')
-
-plugin_json="$(find "$home1" -name plugin.json -path '*.claude-plugin*')"
-if [[ -n "$plugin_json" ]]; then
-  pass "the install contains a Claude Code plugin directory"
-else
-  echo "NOTE  the install contains no Claude Code plugin directory (.claude-plugin/plugin.json)"
-fi
-check "hooks are written to ~/.claude/settings.json" \
-  jq -e '.hooks.PreToolUse | length > 0' "$home1/.claude/settings.json"
-check "the MCP server is written to ~/.claude.json" \
-  jq -e '.mcpServers.appa' "$home1/.claude.json"
-check "the clappa launcher is written to ~/.local/bin" test -x "$home1/.local/bin/clappa"
-
-HOME="$home1" appa bundle --output "$work/appa-bundle.tar.gz" --json >"$work/appa-bundle.json"
-sha="$(jq -r '.result.sha256' "$work/appa-bundle.json")"
-echo "bundle: $(du -h "$work/appa-bundle.tar.gz" | cut -f1), sha256 $sha"
-
-# Proxy variables that point nowhere stand in for "no network".
-HOME="$home2" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
-  ALL_PROXY=http://127.0.0.1:9 \
-  appa plugin install claude-code --from "$work/appa-bundle.tar.gz" --sha256 "$sha" --json \
-  >"$work/appa-offline.json" 2>"$work/appa-offline.err" ||
-  fail "offline install from the bundle failed (see $work/appa-offline.err)"
-check "offline install reports the plugin registered" \
-  jq -e '.status == "ok" and .result.state == "registered"' "$work/appa-offline.json"
-check "offline install writes hooks, MCP server and clappa" \
-  bash -c "jq -e '.hooks.PreToolUse | length > 0' '$home2/.claude/settings.json' && jq -e '.mcpServers.appa' '$home2/.claude.json' && test -x '$home2/.local/bin/clappa'"
 echo
 
 if ((failures > 0)); then

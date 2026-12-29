@@ -13,7 +13,6 @@ Each is bash with `set -euo pipefail` and documents its usage in its header.
 | --- | --- | --- |
 | `check-modules.sh [--docs]` | `make modules` | Checks every `modules/<name>/` against contracts C2 and C4; `--docs` rewrites the tables in `tools/README.md` and `docs/modules.md` [check-modules.sh] |
 | `check-licenses.sh <image>` | `make image` | Fails on an SBOM license outside `licenses-allowed.txt` and on `/opt/mooring/baked` in the image [check-licenses.sh] |
-| `check-sandbox-audit.sh [--report <json>] [<dir>]` | `make sandbox-audit`, `Sandbox audit` workflow | Fails on an `npm audit` advisory of `modules/openappa/sandbox/package-lock.json` that has no unexpired exception in `audit-exceptions.json`, on an expired exception and on one that matches nothing [check-sandbox-audit.sh] |
 | `licenses-allowed.txt` | `check-licenses.sh` | SPDX identifiers or exact `package version license` entries, one per line |
 | `fetch-release-asset.sh <repo> <tag> <asset> [<dir>]` | CI and release workflows | Downloads a GitHub release asset to `<dir>` (default `$RUNNER_TEMP`) and checks GitHub's recorded SHA-256 digest; prints the path [fetch-release-asset.sh] |
 | `release/dry-run.sh` | release workflow, `plan` and `notify` | `dry-run=false` only on `refs/heads/main` for push, schedule or a dispatch with input `false`; `dry-run=true` otherwise [release/dry-run.sh] |
@@ -39,9 +38,6 @@ error is printed) and, with `--docs`, a missing `tools/README.md` or
 
 ## Invariants
 
-- `check-sandbox-audit.sh` matches an exception by advisory ID, package and
-  exact locked version. A version bump, a past expiry date or a resolved
-  advisory fails the check [check-sandbox-audit.sh].
 - `check-modules.sh --docs` reproduces `tools/README.md` and
   `docs/modules.md` byte for byte when no pin or module changed; `make
   modules` fails on a difference [check-modules.sh:docs].

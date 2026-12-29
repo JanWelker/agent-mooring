@@ -19,8 +19,6 @@
 #   mcp secretEnv files                          exported to claude only, not written to the env file
 #   mcp secret rotated while claude runs         the restarted claude gets the new value
 #   hold file ~/.mooring-hold                    claude not started, message
-#   openappa enabled                             ~/.local/bin/clappa runs instead of claude; missing clappa: message, claude not started
-#   openappa rejected the policy (marker)        message with the reason, neither clappa nor claude started
 # statusline.sh:
 #   all data                                     `Model: Opus 5.5 | Context: 36% | Session: 17% (resets 00:00) | Week: 9% (resets Thu 00:00) | Cost: $3.22`
 #   missing parts                                left out; model `?`; cost always shown with two decimals
@@ -91,8 +89,8 @@ setup() {
 }
 
 @test "configure: enabled plugins for claude-code are linked, stale links go" {
-  enable claude-code egm openappa rex
-  mkdir -p "$MOORING_PLUGINS_DIR/egm/.claude-plugin" "$MOORING_PLUGINS_DIR/openappa" "$MOORING_PLUGINS_DIR/rex/.claude-plugin"
+  enable claude-code egm impeccable rex
+  mkdir -p "$MOORING_PLUGINS_DIR/egm/.claude-plugin" "$MOORING_PLUGINS_DIR/impeccable" "$MOORING_PLUGINS_DIR/rex/.claude-plugin"
   echo '{}' >"$MOORING_PLUGINS_DIR/egm/.claude-plugin/plugin.json"
   echo '{}' >"$MOORING_PLUGINS_DIR/rex/.claude-plugin/plugin.json"
   mkdir -p "$MOORING_PLUGIN_LINK_DIR"
@@ -100,7 +98,7 @@ setup() {
   run "$mod/configure.sh"
   [ "$status" -eq 0 ]
   [ "$(readlink "$MOORING_PLUGIN_LINK_DIR/egm")" = "$MOORING_PLUGINS_DIR/egm" ]
-  [ ! -e "$MOORING_PLUGIN_LINK_DIR/openappa" ]
+  [ ! -L "$MOORING_PLUGIN_LINK_DIR/impeccable" ]
   [ ! -e "$MOORING_PLUGIN_LINK_DIR/rex" ]
   [ ! -L "$MOORING_PLUGIN_LINK_DIR/stale" ]
   [[ "$output" == *"plugins: egm"* ]]
@@ -209,43 +207,6 @@ SH
   [ "$status" -eq 0 ]
   [ "$(call_count claude)" -eq 0 ]
   [[ "$output" == *"$HOME/.mooring-hold exists; not restarting Claude"* ]]
-}
-
-@test "session: with openappa clappa runs instead of claude" {
-  enable claude-code openappa
-  mkdir -p "$HOME/.local/bin"
-  printf '#!/usr/bin/env bash\necho "clappa $*" >>"%s"\ntouch "$HOME/.mooring-hold"\n' "$STUB_LOG" >"$HOME/.local/bin/clappa"
-  chmod +x "$HOME/.local/bin/clappa"
-  run "$mod/session.sh" </dev/null
-  [ "$status" -eq 0 ]
-  logged_re '^clappa --remote-control mooring-agent --name mooring-agent --continue$'
-  [ "$(call_count claude)" -eq 0 ]
-}
-
-@test "session: with openappa and no clappa Claude does not start unprotected" {
-  enable claude-code openappa
-  # The restart pause becomes the end of the loop: this sleep sets the hold file.
-  mkdir -p "$BATS_TEST_TMPDIR/fakebin"
-  printf '#!/bin/sh\ntouch "$HOME/.mooring-hold"\n' >"$BATS_TEST_TMPDIR/fakebin/sleep"
-  chmod +x "$BATS_TEST_TMPDIR/fakebin/sleep"
-  MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/fakebin:$MOORING_SYSTEM_PATH" run "$mod/session.sh" </dev/null
-  [[ "$output" == *"OpenAPPA is on but $HOME/.local/bin/clappa is missing"* ]]
-  [ "$(call_count claude)" -eq 0 ]
-}
-
-@test "session: a rejected OpenAPPA policy keeps Claude from starting" {
-  enable claude-code openappa
-  mkdir -p "$HOME/.local/bin" "$MOORING_RUN_DIR" "$BATS_TEST_TMPDIR/fakebin"
-  printf '#!/usr/bin/env bash\necho "clappa $*" >>"%s"\n' "$STUB_LOG" >"$HOME/.local/bin/clappa"
-  chmod +x "$HOME/.local/bin/clappa"
-  echo "modules.openappa.policy does not load" >"$MOORING_RUN_DIR/openappa.rejected"
-  printf '#!/bin/sh\ntouch "$HOME/.mooring-hold"\n' >"$BATS_TEST_TMPDIR/fakebin/sleep"
-  chmod +x "$BATS_TEST_TMPDIR/fakebin/sleep"
-  MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/fakebin:$MOORING_SYSTEM_PATH" run "$mod/session.sh" </dev/null
-  [[ "$output" == *"OpenAPPA rejected the policy: modules.openappa.policy does not load"* ]]
-  [[ "$output" == *"Fix modules.openappa.policy and restart the pod"* ]]
-  not_logged_re '^clappa '
-  [ "$(call_count claude)" -eq 0 ]
 }
 
 @test "statusline: all parts" {

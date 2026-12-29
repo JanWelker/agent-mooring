@@ -24,8 +24,8 @@ starts, how releases are made, and what the chart assumes about the cluster.
 
 ## The Problem
 
-**Every feature is spread across the whole repository.** Adding OpenAPPA, for
-example, took edits in nine places:
+**Every feature is spread across the whole repository.** Adding a single
+plugin took edits in nine places:
 - a Dockerfile build argument and the tools stage;
 - a block in the 314-line `entrypoint.sh`;
 - `values.yaml` and `values.schema.json`;
@@ -73,7 +73,7 @@ stable contract for chart values.
 
 **Tests cover the happy path only.** tls-proxy has Go tests, and CI runs an
 image smoke test and renders the chart. None of the following is tested:
-- the skills, OpenAPPA, EGM and MCP setup, including turning them off;
+- the skills, EGM and MCP setup, including turning them off;
 - repo clones;
 - upgrades from an older PVC;
 - network policy behaviour;
@@ -186,20 +186,6 @@ with no homelab defaults.
     trust dialog is covered by `configure.sh` trusting `$HOME` and the
     repository directories, as in 0.x. The check is repeated before the
     cut-over (Verification Plan).
-*   **OpenAPPA as an inline plugin** (answered by PR 1 with `appa` 0.48.0):
-    no. `appa plugin install claude-code` produces no Claude Code plugin
-    directory. It writes hooks with absolute paths into
-    `~/.claude/settings.json`, an MCP server into `~/.claude.json`, the
-    skill `~/.claude/skills/appa-guide/`, the launcher `~/.local/bin/clappa`,
-    the deployment and its store under `~/.config/appa/`, and the runtime
-    under `~/.local/share/appa/`. The second branch of the question
-    applies: the module keeps a phase-2 install step, but without network.
-    `appa bundle` exports the install as one archive (12 MB), and `appa
-    plugin install claude-code --from <archive> --sha256 <hash>` restores it
-    into an empty `HOME` with the network blocked. So `install.sh` creates
-    the bundle at image build time and `configure.sh` restores it; file
-    entry 36 is changed accordingly. OpenAPPA is still a module of kind
-    `plugin`, but it is not linked into `/run/mooring/plugins`.
 *   **Anthropic's terms**: a one-time check that a download triggered by the
     user's pod from Anthropic's URL is permitted.
 *   **More than one harness**: 1.0 allows at most one enabled harness module
@@ -431,7 +417,7 @@ Readiness and liveness check only that sshd answers.
 ### Modules
 
 A module is a directory for anything the chart can turn on. In 1.0 the
-modules are `claude-code`, `egm`, `openappa`, `mcp`, `skills`, `repos`,
+modules include `claude-code`, `egm`, `mcp`, `skills`, `repos`,
 `github`, `argocd` and `rex`.
 
 ```text
@@ -515,7 +501,7 @@ version (and Renovate comment), download URL template, and checksum method
 duplicated download blocks in today's Dockerfile, and installs every tool
 into `/usr/local/bin`. In 1.0: kubectl, helm, argocd (installed as
 `/usr/local/libexec/argocd` behind the token wrapper), cilium, bao, plus
-`yq` for the runtime scripts. `appa` moves into the `openappa` module.
+`yq` for the runtime scripts.
 Wolfi packages (gh, git, tmux, openssh, jq, ripgrep, rsync, python, nodejs,
 gnupg) stay in the base layer. CI runs `<tool> --version` for each and
 generates the docs table from the files.
@@ -570,7 +556,7 @@ binds a namespaced Role, never a ClusterRole. `examples/homelab-values.yaml`
 reproduces the maintainer's setup (Cilium, Gateway, cert-manager,
 ExternalSecrets with OpenBao, `rook-ceph-block`) and CI renders and
 validates it. The old top-level keys `repos`, `repo`, `skills`, `kubernetes`,
-`argocd`, `multiplexer`, `acp`, `appa`, `egm`, `mcpServers`, `settings`,
+`argocd`, `multiplexer`, `acp`, `egm`, `mcpServers`, `settings`,
 `claudeMd`, `secretStore` and `extraEgressFQDNs` are removed; their
 replacements are listed in the Detailed Implementation Plan.
 
@@ -1036,7 +1022,6 @@ single definition; a file entry that disagrees with them is wrong.
 | `modules.skills.repo`, `.ref`, `.path` | strings | `""`, `main`, `~/.claude/skills` | |
 | `modules.argocd.server` | string | `""` | Argo CD host |
 | `modules.argocd.backend` | `{namespace, podLabels}` | empty | Cilium rule to the Argo CD server pods |
-| `modules.openappa.policy` | string | `""` | OpenAPPA policy file |
 | `modules.egm.*`, `modules.rex.*` | `enabled` only | | |
 
 The Claude Code version is set only by `modules.claude-code.version`;
@@ -1071,7 +1056,7 @@ Egress per module (from `32f6d35:chart/agent-mooring/templates/ciliumnetworkpoli
 | `github`, `repos`, `skills` | `github.com` (443, 22), `api.github.com`, `*.githubusercontent.com`, `ghcr.io`, `pkg-containers.githubusercontent.com` |
 | `rex` | `blob.superlogical.com` |
 | `argocd` | `modules.argocd.server`, plus the backend pod rule and the `ingress` entity as today |
-| `egm`, `openappa` | none at run time (downloaded at build time; `openappa` restores its bundle offline in phase 2) |
+| `egm` | none at run time (downloaded at build time) |
 
 #### C3. Environment
 
@@ -1103,7 +1088,6 @@ of file names in the fetched directory that `mooring-fetch` links into
 | --- | --- | --- | --- | --- |
 | `claude-code` | harness | | `gpg-manifest`, `chartVersion: true`, `bin: [claude]`, `timeout: 600` | |
 | `egm` | plugin (`for: claude-code`) | `claude-code` | | |
-| `openappa` | plugin (`for: claude-code`) | `claude-code` | | |
 | `mcp` | integration | `claude-code` | | |
 | `skills` | integration | `github` | | 600 |
 | `repos` | integration | `github` | | 600 |
@@ -1136,9 +1120,7 @@ The renovate regex custom manager (both `modules/*/module.yaml` and
 
 ### PR 1: Plugin and session checks (no code shipped in the image)
 
-Answers the design's two open questions the rest depends on: (a) whether
-inline plugin directories work in a real Claude Code session, and
-(b) whether OpenAPPA can be installed as a plugin directory.
+Checks whether inline plugin directories work in a real Claude Code session.
 
 #### 1. `scripts/spikes/inline-plugins.sh` (Create)
 
@@ -1146,16 +1128,14 @@ inline plugin directories work in a real Claude Code session, and
 *   **Proposed Changes**: Builds a directory with two plugins (EGM and a
     minimal test plugin) behind `CLAUDE_CODE_PLUGIN_DIRS`, starts a real
     Claude Code session with `ANTHROPIC_API_KEY`, and checks that both
-    plugins' skills and agents are listed and that a skill runs. Runs
-    `appa plugin install claude-code` with a throwaway `HOME` and records
-    which files it writes. If either answer is no, PR 4 does not start:
-    the design's plugin section is reopened first.
+    plugins' skills and agents are listed and that a skill runs. If the
+    check fails, revisit the plugin design before PR 4.
 
 #### 2. `docs/designs/agent-mooring-1.0.md` (Modify)
 
 *   **Type / Scope**: Design record.
-*   **Proposed Changes**: Open Questions (a) and (b) are replaced with
-    PR 1's results and the Claude Code version they were measured on.
+*   **Proposed Changes**: Record PR 1's results and the Claude Code
+    version they were measured on under Open Questions.
 
 ### PR 2: CI, release workflow and rulesets
 
@@ -1584,8 +1564,7 @@ inline plugin directories work in a real Claude Code session, and
         export `CLAUDE_CODE_PLUGIN_DIRS` into the env file.
     *   `session.sh`: the loop of `32f6d35:rootfs/usr/local/bin/agent-claude`
         (Remote Control name `mooring-<session>`, renamed on purpose from
-        `claude-<session>`; hold file `~/.mooring-hold`; backoff;
-        `clappa` launcher when `openappa` is enabled).
+        `claude-<session>`; hold file `~/.mooring-hold`; backoff).
     *   `statusline.sh`: Claude Code's status line (model, context,
         session and week limits, cost), the managed-settings default
         `statusLine` set by the chart's fragment; it needs only `jq`.
@@ -1604,24 +1583,9 @@ inline plugin directories work in a real Claude Code session, and
     image): `claude --plugin-dir /opt/mooring/plugins/egm plugin list
     --json` lists `egm@inline`.
 
-#### 36. `modules/openappa/` (Create): `module.yaml`, `install.sh`, `configure.sh`, `test.sh`, `README.md`
+#### 36. Retired plugin module
 
-*   **Type / Scope**: Plugin module.
-*   **Proposed Changes**: `module.yaml` pins `appa` (`version`, URL with
-    `{arch}` map `{amd64: x86_64, arm64: aarch64}`, `verify: sha256-file`).
-    `install.sh` installs `appa` to `/usr/local/bin/appa`, runs `appa
-    plugin install claude-code --revision v<version> --no-agent-yell` in a
-    scratch `HOME`, and exports the result with `appa bundle` to
-    `/opt/mooring/plugins/openappa/bundle.tar.gz` with its hash in
-    `bundle.sha256` (PR 1 measured that OpenAPPA has no plugin directory
-    and that this bundle installs without network). `configure.sh` runs
-    `appa plugin install claude-code --from <bundle> --sha256 <hash>` when
-    the installed release differs from the image's, then applies the chart
-    policy (staged, `appa
-    describe` check, `.bak`, as `32f6d35:rootfs/usr/local/bin/entrypoint.sh`)
-    and adds `/appa-guide/` to the skills clone's `.git/info/exclude` when
-    `skills` is enabled. `test.sh`: `appa describe` on a sample policy;
-    after `configure.sh`, `clappa` exists and the hooks are registered.
+The original entry number is reserved so the other plan references stay stable.
 
 #### 37. `modules/mcp/` (Create): `module.yaml`, `configure.sh`, `test.sh`, `README.md`
 
@@ -1739,14 +1703,14 @@ inline plugin directories work in a real Claude Code session, and
     `docs/operations.md`: `repos` → `modules.repos.list`; `skills.*` →
     `modules.skills.*`; `kubernetes.access` → `rbac.access`; `argocd.*` →
     `modules.argocd.*`; `multiplexer: rex` → `modules.rex.enabled`;
-    `appa.*` → `modules.openappa.*`; `egm.*` → `modules.egm.*`;
+    `egm.*` → `modules.egm.*`;
     `settings`, `claudeMd` → `modules.claude-code.*`; `mcpServers` →
     `modules.mcp.servers`; `secretStore` →
     `secrets.externalSecrets.store`; `extraEgressFQDNs` → `extraEgress`;
     `ssh.gateway`, `ssh.domain` → `ingress.gateway.*`, `ingress.domain`;
     `tls.issuerRef` → `tls.certManager.issuerRef`; `repo`, `acp` removed.
 
-#### 49. `chart/agent-mooring/modules/claude-code.yaml`, `egm.yaml`, `openappa.yaml`, `mcp.yaml`, `skills.yaml`, `repos.yaml`, `github.yaml`, `argocd.yaml`, `rex.yaml` (Create)
+#### 49. `chart/agent-mooring/modules/claude-code.yaml`, `egm.yaml`, `mcp.yaml`, `skills.yaml`, `repos.yaml`, `github.yaml`, `argocd.yaml`, `rex.yaml` (Create)
 
 *   **Type / Scope**: Module fragments, format C2, egress per C2's table.
 
@@ -1892,7 +1856,7 @@ inline plugin directories work in a real Claude Code session, and
 *   **Proposed Changes**: Cilium, gateway mode with `apps-gateway`,
     cert-manager `letsencrypt-prod`, ExternalSecrets with the `openbao`
     store, `rook-ceph-block`, and the modules the maintainer's sessions
-    use: `claude-code`, `egm`, `openappa`, `mcp`, `skills`, `repos`,
+    use: `claude-code`, `egm`, `mcp`, `skills`, `repos`,
     `github`, `argocd`, `rex`.
 
 ### PR 6: Tests
@@ -1907,8 +1871,8 @@ inline plugin directories work in a real Claude Code session, and
     `tools-install.bats`, `check-modules.bats`, `check-licenses.bats`,
     `release-next-version.bats`, `release-package-diff.bats`,
     `release-cve-improved.bats`, `release-open-issue.bats`,
-    `delete-old-tags.bats`, and `module-<name>.bats` for each of the nine
-    modules. Required cases include: cache hit, sha256 mismatch, bad
+    `delete-old-tags.bats`, and `module-<name>.bats` for each module.
+    Required cases include: cache hit, sha256 mismatch, bad
     signature, wrong fingerprint, mirror, baked copy, prune (fetch); state
     version newer, older, missing, configure failure recorded and the loop
     continuing, `check` (entrypoint); missing ready marker (background);

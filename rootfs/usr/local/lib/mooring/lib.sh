@@ -46,8 +46,8 @@ PATH="$MOORING_SYSTEM_PATH"
 export PATH
 
 # user_bin_path: PATH is the system directories, then ~/.local/bin, where
-# mooring-fetch links the verified binaries (claude, rex) and the openappa
-# module installs clappa. A file there cannot shadow a system command.
+# mooring-fetch links the verified binaries (claude, opencode, rex).
+# A file there cannot shadow a system command.
 user_bin_path() {
   PATH="$MOORING_SYSTEM_PATH:$HOME/.local/bin"
   export PATH

@@ -46,7 +46,7 @@ offline configuration, then sshd. Phase 3 (`background` sidecar) is
 network-bound, best-effort work. See [Architecture](architecture.md#start-up-phases).
 
 **Plugin.** A module that extends a harness. For example, `egm` adds skills
-and `openappa` enforces a policy. The [module table](modules.md#the-modules)
+and reviewers. The [module table](modules.md#the-modules)
 lists the dependencies for each plugin. `harness` means either Claude Code
 or OpenCode.
 

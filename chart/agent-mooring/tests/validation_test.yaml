@@ -145,7 +145,7 @@ tests:
     asserts:
       - equal: {path: 'spec.template.metadata.labels["app.kubernetes.io/team"]', value: a}
       - equal: {path: 'spec.template.metadata.annotations["checksum/other"]', value: b}
-  # OpenCode port and the reserved appa MCP name.
+  # OpenCode port.
   - it: opencode may not listen on the tls sidecar's port
     template: statefulset.yaml
     set:
@@ -166,34 +166,6 @@ tests:
       modules.opencode: {enabled: true, port: 2223}
     asserts:
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: MOORING_OPENCODE_PORT, value: "2223"}}
-  - it: opencode may not listen where OpenAPPA does
-    template: statefulset.yaml
-    set:
-      modules.opencode: {enabled: true, port: 8789}
-      modules.openappa.enabled: true
-    asserts:
-      - failedTemplate: {errorPattern: "OpenAPPA uses loopback port 8789"}
-  - it: port 8789 is free without OpenAPPA
-    template: statefulset.yaml
-    set:
-      modules.opencode: {enabled: true, port: 8789}
-    asserts:
-      - isKind: {of: StatefulSet}
-  - it: the appa MCP name is reserved with OpenAPPA
-    template: statefulset.yaml
-    set:
-      modules.opencode.enabled: true
-      modules.openappa.enabled: true
-      modules.mcp: {enabled: true, servers: {appa: {command: x}}}
-    asserts:
-      - failedTemplate: {errorPattern: "modules.mcp.servers.appa"}
-  - it: the appa MCP name is free without OpenAPPA
-    template: statefulset.yaml
-    set:
-      modules.opencode.enabled: true
-      modules.mcp: {enabled: true, servers: {appa: {command: x}}}
-    asserts:
-      - isKind: {of: StatefulSet}
   # Gateway instructions.
   - it: NOTES verifies the hostname like docs/connect.md
     template: NOTES.txt

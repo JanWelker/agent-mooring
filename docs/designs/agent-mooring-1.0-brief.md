@@ -19,7 +19,7 @@ The goal is a 1.0 that anyone can install, while keeping the parts that work:
   sessions inside one pod is not.
 - **Everything open source ships in one signed image.** CLIs (kubectl, helm,
   bao, ...), open-source harnesses (OpenCode and Pi later), skills and plugins
-  (EGM, OpenAPPA) are baked in at build time. The chart only turns them on and
+  such as EGM are baked in at build time. The chart only turns them on and
   configures them.
 - **Software we may not redistribute follows the Rex pattern.** That covers the
   Claude Code binary, Rex and `@anthropic-ai/claude-agent-sdk`. The image
@@ -64,7 +64,6 @@ always accepts SSH, whatever any module does.
 
 1. **"Nothing installed at run time" is not true today.** Start-up currently
    installs or fetches:
-   - the OpenAPPA plugin (`appa plugin install`, up to 300 s);
    - the EGM plugin from GitHub (`claude plugin marketplace add`, up to
      2 x 180 s);
    - the skills repository (clone and pull);
@@ -84,7 +83,7 @@ always accepts SSH, whatever any module does.
    must never block SSH.
 
 2. **A "self-contained module" versus a feature spread over about eight
-   files.** OpenAPPA today touches: a Dockerfile `ARG` and the tools stage, a
+   files.** Adding a plugin can touch a Dockerfile `ARG` and the tools stage, a
    block in `entrypoint.sh`, `values.yaml`, the schema, an environment
    variable in the StatefulSet, a ConfigMap entry, a network policy egress
    rule, `agent-claude`, and a CI check. The fix is to make the module
@@ -93,7 +92,7 @@ always accepts SSH, whatever any module does.
 3. **"Empty pod" versus Claude being the session itself.** Today:
    - `entrypoint.sh` always runs `agent-session`;
    - `agent-shell` attaches to a tmux session named `main` on every login;
-   - `agent-claude` hard-codes `--remote-control`, `--continue` and `clappa`;
+   - `agent-claude` hard-codes `--remote-control` and `--continue`;
    - the `preStop` hook stops tmux and Rex;
    - CI checks for the `main` session;
    - the chart wires a Claude `SessionStart` hook into managed settings.
@@ -196,8 +195,8 @@ always accepts SSH, whatever any module does.
    - `@anthropic-ai/claude-agent-sdk`, which `claude-agent-acp` needs (its
      license says "SEE LICENSE IN README.md").
 
-   Everything else is MIT, Apache-2.0, ISC or BSD, including OpenAPPA (MIT)
-   and EGM (Apache-2.0). Decision: these three follow the Rex pattern and are
+   Everything else is MIT, Apache-2.0, ISC or BSD, including EGM
+   (Apache-2.0). Decision: these three follow the Rex pattern and are
    fetched by the user's pod from the official source, never shipped in the
    public image. Costs:
    - the first start and each version change need network access to the
@@ -227,14 +226,10 @@ always accepts SSH, whatever any module does.
    - where module state lives;
    - a conformance check that rejects incomplete modules.
 
-   OpenAPPA and EGM each hand-roll the same "desired version vs marker vs
-   uninstall" logic, which should become one shared helper.
 4. **PVC state survives "no migration".** Host keys, `~/.claude.json`, the MCP
-   state file, the EGM marker, OpenAPPA under `~/.local`, the Rex binary and
-   the skills clone all persist across upgrades. Concrete hazard: when
-   `AGENT_APPA` is unset and `clappa` exists, `entrypoint.sh` removes
-   OpenAPPA's registration. With "nothing enabled by default", every upgraded
-   session would silently lose it. Needed:
+   state file, the EGM marker, the Rex binary and the skills clone all
+   persist across upgrades. Disabling a module by default on upgrade
+   must not silently uninstall the user's files. Needed:
    - a state-version file on the PVC, with a warning or a refusal when the
      state is newer than the image knows;
    - a stated policy for state that no module owns any more;
@@ -255,7 +250,7 @@ always accepts SSH, whatever any module does.
 
    Not covered:
    - skills clone and switch;
-   - OpenAPPA and EGM install, removal and re-runs;
+   - EGM install, removal and re-runs;
    - the MCP merge;
    - repo clones;
    - disable paths;
@@ -284,11 +279,11 @@ always accepts SSH, whatever any module does.
 9. **Vocabulary.**
    - "Session" means four things: a Helm release, a tmux or Rex session, a
      Claude conversation, and a Remote Control name.
-   - "Plugin" means a Claude Code plugin, a module, or an OpenAPPA plugin.
+   - "Plugin" means a Claude Code plugin or a module.
    - "Enabled" behaves differently from key to key.
    - Resource names (`claude-<session>`), service accounts and `AGENT_*`
      variables hard-code one harness.
-   - Chart keys such as `appa.*`, `egm.*`, `settings`, `claudeMd` and
+   - Chart keys such as `egm.*`, `settings`, `claudeMd` and
      `mcpServers` are Claude concepts presented as pod-wide.
 
    Breaking changes are allowed, so 1.0 is the time to rename.
@@ -337,7 +332,7 @@ always accepts SSH, whatever any module does.
     turn on, with its own configuration and start-up behaviour. It holds a
     manifest, an install step, an optional fetch pin (phase 1), optional
     phase-2 and phase-3 steps, a test and a README. Claude Code, OpenCode,
-    Pi, OpenAPPA, EGM, MCP, skills and Rex are modules. Because Claude Code
+    Pi, EGM, MCP, skills and Rex are modules. Because Claude Code
     is a module, the empty pod really has no harness.
   - **Plain CLIs are a tools list, not modules.** kubectl, helm, argocd,
     cilium, bao and gh are one entry each in `tools/`: version, Renovate
@@ -357,8 +352,6 @@ always accepts SSH, whatever any module does.
       its README says how to remove it.
 
     It does not guarantee that the module's files are absent from the image.
-    That also removes the OpenAPPA hazard in risk 4: turning a module off no
-    longer runs its uninstall.
 - **Start-up in three phases (decided).**
 
   | Phase | Runs in | What | Failure means |
@@ -397,7 +390,7 @@ always accepts SSH, whatever any module does.
   - A lint check rejects phase-2 and phase-3 scripts that download software;
     only phase 1 fetches, and only the documented user-data clones run in
     phase 3.
-- **Baked plugin layer.** EGM and OpenAPPA are installed into
+- **Baked plugin layer.** Plugins such as EGM are installed into
   `/opt/mooring/...` during the image build, and start-up only registers them
   from that local path. A plugin update then needs an image release, which is
   intended. This depends on the read-only-path spike.
@@ -553,7 +546,7 @@ Decided during ideation:
    open an issue. One version for both images and the chart. Old git tags and
    releases are deleted; old GHCR images stay until sessions move.
 8. A module is a `modules/<name>/` directory for anything the chart turns on
-   (harnesses, OpenAPPA, EGM, MCP, skills, Rex, and the config parts of
+   (harnesses, EGM, MCP, skills, Rex, and the config parts of
    argocd and GitHub). Plain CLIs are a `tools/` list, always on `PATH`, with
    no switch. `enabled: false` means not fetched, configured, started or
    given egress; PVC state is kept; files may still be in the image.
@@ -563,10 +556,10 @@ Decided during ideation:
    `secrets.source` (default `existingSecret`). No homelab defaults; the
    author's setup is `examples/homelab-values.yaml`. kind with the defaults is
    the required test setup.
-10. **Plugin spike** is the first task of `/egm-draft`: install EGM and
-    OpenAPPA into `/opt/mooring/plugins` at build time and test whether
-    Claude Code loads them read-only. If not, phase 1 copies them to the PVC.
-11. **Scope of 1.0.** Modules: Claude Code, OpenAPPA, EGM, MCP, skills,
+10. **Plugin spike** is the first task of `/egm-draft`: install EGM into
+    `/opt/mooring/plugins` at build time and test whether Claude Code
+    loads it read-only. If not, phase 1 copies it to the PVC.
+11. **Scope of 1.0.** Modules: Claude Code, EGM, MCP, skills,
     `repos`, `github`, `argocd` and Rex. ACP (`claude-agent-acp` and the
     proprietary Claude Agent SDK) is dropped. The pre-0.2.0 `repo` alias is
     dropped. `settings`, `claudeMd` and `mcpServers` move under
@@ -642,8 +635,7 @@ Suggested build order:
 1. Run the plugin spike; settle the fetched-module contract.
 2. Delete the old tags and set up the release-on-merge workflow.
 3. Build the module contract, the `tools/` list and the three-phase start-up,
-   porting Claude Code, EGM and OpenAPPA first, with kubectl as the pilot
-   tool.
+   porting Claude Code and EGM first, with kubectl as the pilot tool.
 4. Rename resources and variables; add the chart portability switches and
    RBAC; add the PVC state-version file.
 5. Add the test tiers and restructure the release workflow.

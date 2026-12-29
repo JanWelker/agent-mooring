@@ -8,7 +8,7 @@ set -euo pipefail
 
 work="$(mktemp -d)"
 export HOME="$work/home" MOORING_RUN_DIR="$work/run" XDG_RUNTIME_DIR="$work/xdg"
-export MOORING_MODULES="opencode egm impeccable openappa tokeneconomizer" MOORING_OPENCODE_PORT=4196
+export MOORING_MODULES="opencode egm impeccable tokeneconomizer" MOORING_OPENCODE_PORT=4196
 export MOORING_ETC_DIR="$work/etc" OPENCODE_CONFIG="$MOORING_RUN_DIR/opencode.json"
 modules="${MOORING_MODULES_DIR:-/opt/mooring/modules}"
 # No network here: the model catalog is the one built into the binary.
@@ -44,7 +44,6 @@ printf '%s\n' --- 'name: team' 'description: Shared skill' --- 'Ready' >"$HOME/.
 printf '%s\n' --- 'name: shared' 'description: Shared skill' --- 'Ready' >"$HOME/.agents/skills/shared/SKILL.md"
 mooring-fetch
 bash "$modules/opencode/configure.sh"
-bash "$modules/openappa/configure.sh"
 oc="$HOME/.local/bin/opencode"
 state="$HOME/.config/opencode/service.json"
 pin="$(yq -r .version "$modules/opencode/module.yaml")"
@@ -84,17 +83,15 @@ idle() {
 check "the server lists its active sessions, none now" jq -e '.data == {}' <(api session/active)
 check "busy.sh reports an idle server as idle" idle
 
-# The server can answer /info before the location's plugins and MCP are ready.
+# The server can answer /info before the location's plugins are ready.
+plugins_active() {
+  api plugin | jq -e '[.data[] | select(.state.status == "active").id] | contains(["mooring-session-start","tokeneconomizer"])'
+}
 for _ in $(seq 30); do
-  if api mcp | jq -e 'any(.data[]; .name == "appa" and .status.status == "connected")' >/dev/null; then
-    break
-  fi
+  plugins_active >/dev/null && break
   sleep 1
 done
-check "AppenCode connected to the local runtime" \
-  jq -e 'any(.data[]; .name == "appa" and .status.status == "connected")' <(api mcp)
-check "session hook, TokenEconomizer and AppenCode active" \
-  jq -e '[.data[] | select(.state.status == "active").id] | contains(["mooring-session-start","tokeneconomizer","appa.appencode"])' <(api plugin)
+check "session hook and TokenEconomizer active" plugins_active
 check "shared and bundled skills discovered" \
   jq -e '[.data[].id] | contains(["team","shared","egm-review","impeccable"])' <(api skill)
 check "plugin commands discovered" \

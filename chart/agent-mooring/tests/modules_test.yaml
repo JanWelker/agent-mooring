@@ -90,25 +90,6 @@ tests:
         template: statefulset.yaml
       - lengthEqual: {path: spec.egress, count: 2}
         template: ciliumnetworkpolicy.yaml
-  - it: openappa writes the policy file and adds no egress
-    set:
-      modules.claude-code.enabled: true
-      modules.openappa: {enabled: true, policy: "[policy]\nversion = 2\n"}
-    asserts:
-      - equal: {path: 'data["openappa.policy.toml"]', value: "[policy]\nversion = 2\n"}
-        template: configmap.yaml
-      - contains:
-          path: spec.template.spec.volumes[3].configMap.items
-          content: {key: openappa.policy.toml, path: openappa/policy.toml, mode: 420}
-        template: statefulset.yaml
-      - lengthEqual: {path: spec.egress, count: 2}
-        template: ciliumnetworkpolicy.yaml
-  - it: openappa requires a harness
-    set:
-      modules.openappa.enabled: true
-    asserts:
-      - failedTemplate: {errorPattern: "modules.openappa requires a harness"}
-        template: statefulset.yaml
   - it: mcp writes servers.json and opens npm
     set:
       modules.claude-code.enabled: true
@@ -299,12 +280,11 @@ tests:
       modules.egm.enabled: true
       modules.impeccable.enabled: true
       modules.tokeneconomizer.enabled: true
-      modules.openappa.enabled: true
       modules.mcp: {enabled: true, secretEnv: [DOCS_AUTH]}
     asserts:
       - contains:
           path: "spec.template.spec.containers[0].env"
-          content: {name: MOORING_MODULES, value: opencode egm impeccable mcp openappa tokeneconomizer}
+          content: {name: MOORING_MODULES, value: opencode egm impeccable mcp tokeneconomizer}
         template: statefulset.yaml
       - contains:
           path: "spec.template.spec.containers[0].volumeMounts"
@@ -325,13 +305,6 @@ tests:
       - contains:
           path: "spec.template.spec.containers[0].env"
           content: {name: MOORING_MODULES, value: claude-code impeccable tokeneconomizer}
-        template: statefulset.yaml
-  - it: opencode cannot bind the port the enabled OpenAPPA runtime needs
-    set:
-      modules.opencode: {enabled: true, port: 8789}
-      modules.openappa.enabled: true
-    asserts:
-      - failedTemplate: {errorPattern: "OpenAPPA uses loopback port 8789"}
         template: statefulset.yaml
 
   - it: opencode keeps the tls sidecar on SSH only by default

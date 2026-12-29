@@ -72,7 +72,7 @@ check_manifest() {
   for k in $(yq -r 'keys | .[]' "$f"); do
     case "$k" in
       name | description | kind | version | digest | requires | fetch | background) ;;
-      # Module-specific keys of the build-time pin (openappa, plugins, rex).
+      # Module-specific keys of the build-time pin.
       url | arch | verify | extract | source | ref | checksums) ;;
       *) err "$name: unknown key '$k' in module.yaml" ;;
     esac

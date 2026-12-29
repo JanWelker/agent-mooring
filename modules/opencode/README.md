@@ -8,7 +8,7 @@ an SSH port forward or, when you turn it on, at an HTTPS URL.
 
 OpenCode is the harness in place of `claude-code`: at most one harness may be
 enabled. [Shared modules](../../docs/modules.md#modules-and-the-harness)
-provide EGM, Impeccable, TokenEconomizer, OpenAPPA, MCP servers and skills.
+provide EGM, Impeccable, TokenEconomizer, MCP servers and skills.
 
 ## What it does
 
@@ -29,8 +29,8 @@ URL.
 ## Connect
 
 `modules.opencode.port` cannot be 2222 (sshd, or the `tls` sidecar in
-`gateway` mode) or 2223 (sshd in `gateway` mode), and with OpenAPPA it cannot
-be 8789. The render fails on these ports.
+`gateway` mode) or 2223 (sshd in `gateway` mode). The render fails on these
+ports.
 
 The pane of session `main` prints these commands with your host and port
 filled in. In `gateway` mode the host is `<session>.<ingress.domain>` and the
@@ -126,7 +126,7 @@ ConfigMap and in the Helm release.
 | `modules.opencode.config` | Mounted as `/etc/mooring/opencode/opencode.json` with `update: disable` by default |
 
 At startup the chart settings override plugin defaults. The `plugins` and
-`skills` arrays are combined. MCP and OpenAPPA then add their entries.
+`skills` arrays are combined. The MCP module then adds its servers.
 `OPENCODE_CONFIG` points to the result in `/tmp/mooring/opencode.json`,
 rebuilt on every boot. Your own JSON and JSONC files stay untouched. A
 server plugin runs `mooring-session-start` at the first prompt of each
@@ -239,5 +239,5 @@ in the pane. Remove the file and run
 `/opt/mooring/modules/opencode/session.sh` to start the server again.
 To restart the managed service, use `opencode service stop` and let the
 pane bring it back. `opencode service restart` in a shell starts a separate
-server outside the pane, without the MCP credentials or the managed sandbox
-environment. The pane waits until that server ends.
+server outside the pane without the mounted MCP credentials. The pane
+waits until that server ends.

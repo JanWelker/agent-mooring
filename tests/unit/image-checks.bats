@@ -6,7 +6,7 @@
 #
 #   clean listing                                no hits in any class
 #   one product's file                           a hit in that class only
-#   the sandbox runtime's namespace              exempt; other @anthropic-ai paths are not
+#   @anthropic-ai packages inside a plugin       reported even when nested
 #   modules/opencode and its files               no hit (a module is not the binary)
 #   empty or missing listing                     status 2, not a clean result
 #   env file with a token variable or a secret   named, value never printed
@@ -21,8 +21,7 @@ setup() {
   list="$BATS_TEST_TMPDIR/files.txt"
   printf '%s\n' usr/bin/bash usr/local/bin/mooring-fetch opt/mooring/modules/opencode/ \
     opt/mooring/modules/opencode/session.sh opt/mooring/modules/mcp/opencode.jq \
-    opt/mooring/modules/claude-code/module.yaml \
-    opt/mooring/plugins/openappa/sandbox/node_modules/@anthropic-ai/sandbox-runtime/package.json >"$list"
+    opt/mooring/modules/claude-code/module.yaml >"$list"
 }
 
 # hits_of <class>: the hits of the fixture listing.
@@ -76,13 +75,12 @@ baked|opt/mooring/baked/x/notes.txt
 FIXTURES
 }
 
-@test "only the sandbox runtime namespace is exempt" {
-  echo opt/mooring/plugins/openappa/sandbox/node_modules/@anthropic-ai/claude-agent-sdk/index.js >>"$list"
-  echo opt/mooring/plugins/openappa/sandbox/node_modules/@anthropic-ai/sandbox-runtime/node_modules/@anthropic-ai/other/x.js >>"$list"
+@test "the SDK check covers every @anthropic-ai package in a plugin" {
+  echo opt/mooring/plugins/example/node_modules/@anthropic-ai/ >>"$list"
+  echo opt/mooring/plugins/example/node_modules/tool/node_modules/@anthropic-ai/other/x.js >>"$list"
   run hits_of sdk
   [ "$status" -eq 0 ]
   [ "$(wc -l <<<"$output")" -eq 2 ]
-  [[ "$output" != *"sandbox-runtime/package.json"* ]]
 }
 
 @test "an unreadable, empty or unknown listing is no verified absence" {

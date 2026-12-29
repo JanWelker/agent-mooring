@@ -58,8 +58,6 @@ packs it, and a rebuild of the same pin gets the same files.
 | `/opt/mooring/modules/<name>/key.asc`, `fingerprint`, `default-version` | `gpg-manifest` modules (`claude-code`) | `mooring-fetch` |
 | `/opt/mooring/plugins/<name>/.claude-plugin/plugin.json` | `egm`, `impeccable`, `tokeneconomizer` | `claude-code/configure.sh` links the directory into `/run/mooring/plugins/` |
 | `/opt/mooring/plugins/<name>/opencode.json` | `egm`, `impeccable`, `tokeneconomizer` | `opencode/configure.sh` loads these defaults before the chart settings. The `plugins` and `skills` arrays are concatenated |
-| `/opt/mooring/plugins/openappa/bundle.tar.gz`, `bundle.sha256`, `release`, `marketplace/` | `openappa` | `openappa/configure.sh` and `opencode/session.sh` |
-| `/usr/local/bin/appa` | `openappa` | `openappa/configure.sh`, users |
 
 ### Chart fragment (`chart/agent-mooring/modules/<name>.yaml`, C2)
 
@@ -110,8 +108,8 @@ available; a mismatch is never modified or moved
 `PATH`: sourcing `lib.sh` sets it to the system directories
 (`MOORING_SYSTEM_PATH`, overridden only by tests), so nothing on the
 agent-writable home volume is looked up; `user_bin_path` appends
-`~/.local/bin`, for scripts that run a fetched binary (`claude-code`'s and
-`opencode`'s `session.sh`, `rex` and `openappa`'s `configure.sh`).
+`~/.local/bin`, for scripts that run a fetched binary (the harnesses'
+`session.sh` and `rex/configure.sh`).
 
 Tokens: `mooring-token <module>` prints `$MOORING_TOKEN_DIR/<module>/token`;
 scripts never write a token to the PVC or the env file.
@@ -126,17 +124,11 @@ scripts never write a token to the PVC or the env file.
   record per phase under `phases`; the top-level keys are a running phase,
   else the latest failed one, else the latest one, so a later phase never
   hides an earlier failure. A retry of the same phase replaces its record.
-- `install.sh` writes only below `$DESTDIR/opt/mooring/` and, for
-  `openappa`, `$DESTDIR/usr/local/bin/appa`; `/opt/mooring` is read-only at
-  run time.
+- `install.sh` writes only below `$DESTDIR/opt/mooring/`; `/opt/mooring`
+  is read-only at run time.
 - Only enabled plugins with a `.claude-plugin/plugin.json` are linked into
   `/run/mooring/plugins/`. OpenCode starts from a new `/tmp/mooring/opencode.json`
-  each boot. MCP and OpenAPPA add their registrations there in phase 2.
-- `openappa/configure.sh` never installs a policy that does not load. It
-  removes `$MOORING_RUN_DIR/openappa.rejected` first on every run and writes
-  it before each check, removing it only when the policy loads. While the
-  file exists, the harness's `session.sh` (`claude-code`, `opencode`) does
-  not start the managed session. sshd is unaffected.
+  each boot. The MCP module adds its servers there in phase 2.
 - The chart's MCP servers for Claude Code live in `~/.claude.json` and are
   reconciled by `mcp/claude-code.sh` with the record
   `~/.claude/mooring-mcp-servers.json` (`{managed: [names], shadowed: {name:

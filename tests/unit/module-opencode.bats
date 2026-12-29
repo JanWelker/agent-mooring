@@ -15,6 +15,7 @@
 #   no MOORING_SSH_DOMAIN                        the hint names -p 2222 agent@<address>
 #   MOORING_OPENCODE_HTTPS=true and a host       the hint names https://<host>, no port forward; without a host: the port forward
 #   hold file ~/.mooring-hold                    opencode not started, message
+#   TERM while the server runs                  the managed service stops
 #   MOORING_WORKER and MOORING_ACTIVATOR set     busy.sh runs beside the server; with either unset it does not
 # busy.sh --once (the server's answers from the curl stub, the real mooring-busy):
 #   an active session that waits for nothing     exit 0, marker `opencode`, mooring-busy check 0; the password is not an argument
@@ -106,60 +107,19 @@ SH
   [ ! -e "$MOORING_RUN_DIR/env" ] || ! grep -q Bearer "$MOORING_RUN_DIR/env"
 }
 
-@test "session: no OpenCode without the selected OpenAPPA adapter or its runtime" {
-  enable opencode openappa
-  export STUB_OPENCODE_TOUCH="$HOME/.mooring-hold"
-  "$mod/configure.sh"
-  run "$mod/session.sh" </dev/null
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"AppenCode is missing"* ]]
-  not_logged_re '^opencode serve'
-  jq -n --arg dir "$MOORING_PLUGINS_DIR/openappa/marketplace/plugins/opencode" \
-    '{plugins:[$dir], mcp:{servers:{appa:{url:"http://127.0.0.1:8789/mcp"}}}}' >"$config"
-  export STUB_APPA_EXIT_runtime=1
-  run "$mod/session.sh" </dev/null
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"OpenAPPA could not start"* ]]
-  logged_re '^appa runtime --adapter opencode .*--listen 127.0.0.1:8789'
-  not_logged_re '^opencode serve'
-}
-
-@test "session: a rejected OpenAPPA policy keeps OpenCode and the runtime from starting" {
-  enable opencode openappa
-  mkdir -p "$MOORING_RUN_DIR"
-  jq -n --arg dir "$MOORING_PLUGINS_DIR/openappa/marketplace/plugins/opencode" \
-    '{plugins:[$dir], mcp:{servers:{appa:{url:"http://127.0.0.1:8789/mcp"}}}}' >"$config"
-  echo "OpenCode policy does not load" >"$MOORING_RUN_DIR/openappa.rejected"
-  run "$mod/session.sh" </dev/null
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"OpenAPPA rejected the policy: OpenCode policy does not load"* ]]
-  not_logged_re '^appa runtime'
-  not_logged_re '^opencode serve'
-}
-
-@test "session: if the policy runtime exits, the managed OpenCode service stops too" {
-  enable opencode openappa
-  mkdir -p "$MOORING_RUN_DIR" "$BATS_TEST_TMPDIR/bin"
-  export MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/bin:$MOORING_SYSTEM_PATH"
-  jq -n --arg dir "$MOORING_PLUGINS_DIR/openappa/marketplace/plugins/opencode" \
-    '{plugins:[$dir], mcp:{servers:{appa:{url:"http://127.0.0.1:8789/mcp"}}}}' >"$config"
-  cat >"$BATS_TEST_TMPDIR/bin/appa" <<'SH'
-#!/bin/bash
-echo http://127.0.0.1:8789
-until [ -s "$HOME/server" ]; do sleep 0.05; done
-exit 1
-SH
+@test "session: terminating the session stops its OpenCode service" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
   cat >"$BATS_TEST_TMPDIR/bin/opencode" <<'SH'
 #!/bin/bash
+[ "$1" = serve ] || exit 0
 trap 'touch "$HOME/stopped"; exit 0' TERM
-echo "$PATH" >"$HOME/server"
-while true; do sleep 0.05; done
+# Signal the session only once this server is ready to receive TERM.
+kill -TERM "$PPID"
+for _ in {1..40}; do sleep 0.05; done
 SH
-  chmod +x "$BATS_TEST_TMPDIR/bin/"*
-  run timeout 8 "$mod/session.sh" </dev/null
+  chmod +x "$BATS_TEST_TMPDIR/bin/opencode"
+  MOORING_SYSTEM_PATH="$BATS_TEST_TMPDIR/bin:$MOORING_SYSTEM_PATH" run timeout 8 "$mod/session.sh" </dev/null
   [ "$status" -eq 1 ]
-  [[ "$output" == *"OpenAPPA stopped"* ]]
-  grep -qF "$MOORING_PLUGINS_DIR/openappa/sandbox/node_modules/.bin:" "$HOME/server"
   [ -e "$HOME/stopped" ]
 }
 

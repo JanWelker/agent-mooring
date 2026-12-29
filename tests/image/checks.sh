@@ -26,17 +26,14 @@ proprietary_pattern() {
 }
 
 # proprietary_hits <class> <file list>: the paths of the list (one per
-# line, as `tar -t` prints them) that belong to the class. Only the
-# Apache-2.0 sandbox runtime's namespace prefix is exempt; the rest of such a
-# path is still checked for nested packages or binaries. Exit 0 when the
-# listing was read, whether or not it has hits; 2 for an unknown class or an
-# unreadable or empty listing, which is no verified absence.
+# line, as `tar -t` prints them) that belong to the class. Exit 0 when the
+# listing was read, whether or not it has hits; 2 for an unknown class or
+# an unreadable or empty listing, which is no verified absence.
 proprietary_hits() {
   local class="$1" list="$2" pat
   pat="$(proprietary_pattern "$class")" || return 2
   [ -s "$list" ] || return 2
-  sed -E 's#^opt/mooring/plugins/openappa/sandbox/node_modules/@anthropic-ai/($|sandbox-runtime/)#sandbox-runtime/#' "$list" |
-    { grep -E -e "$pat" || [ "$?" -eq 1 ]; }
+  grep -E -e "$pat" "$list" || [ "$?" -eq 1 ] || return 2
 }
 
 # env_credential_hits <env file> <secret value>...: the names of the

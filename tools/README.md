@@ -5,7 +5,7 @@ Plain command-line tools in the agent image are not modules. Each is one file
 them in the `tools` stage of the Dockerfile. `yq` is not listed: it comes from
 Wolfi's `yq` package and is used by `tools/install.sh` and by the runtime
 scripts. The development tools `shfmt`, `bats`, `make`, `actionlint`,
-`helm-docs` and `column` are Wolfi packages too. `appa` is installed by the `openappa` module.
+`helm-docs` and `column` are Wolfi packages too.
 
 ## Installed tools
 

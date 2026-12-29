@@ -17,10 +17,10 @@ ARG WOLFI_REFRESH
 RUN sed -i 's/[=~<>].*//' /etc/apk/world \
  && apk upgrade --no-cache \
  && apk add --no-cache \
-      actionlint bash bats bubblewrap ca-certificates-bundle coreutils curl gh git gpg gpg-agent \
+      actionlint bash bats ca-certificates-bundle coreutils curl gh git gpg gpg-agent \
       helm-docs jq less make nodejs-24 npm \
       openssh-client openssh-keygen openssh-server openssh-sftp-server openssl procps \
-      python-3.14 ripgrep rsync shadow shfmt socat tini tmux tzdata util-linux-misc yq \
+      python-3.14 ripgrep rsync shadow shfmt tini tmux tzdata util-linux-misc yq \
  && rm -f /etc/ssh/ssh_host_* \
  && install -d -m 0755 /run/sshd \
  && groupadd -g 1000 agent \
@@ -38,9 +38,8 @@ COPY tools/ /tools/
 RUN DESTDIR=/out /tools/install.sh
 
 # Modules: each modules/<name>/install.sh that exists runs here, in name
-# order. It writes to /opt/mooring/modules/<name>/, /opt/mooring/plugins/<name>/
-# and, for openappa, /usr/local/bin/appa. /export holds what the final image
-# takes from this stage: /opt/mooring and /usr/local/bin/appa when present.
+# order. The final image takes only /opt/mooring, with the modules and
+# their installed plugins.
 FROM base AS modules
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG TARGETARCH
@@ -51,10 +50,7 @@ RUN rm -f /opt/mooring/modules/.gitkeep \
       [ -e "$script" ] || continue; \
       echo "install: $script"; \
       bash "$script" || exit 1; \
-    done \
- && mkdir -p /opt/mooring/modules /opt/mooring/plugins /export/opt /export/usr/local/bin \
- && cp -a /opt/mooring /export/opt/ \
- && if [ -e /usr/local/bin/appa ]; then cp -a /usr/local/bin/appa /export/usr/local/bin/appa; fi
+    done
 
 # The fetch code of the init container (rootfs/) on top of the modules, and
 # mooring-bake, the one implementation behind the bake and bake-test stages.
@@ -160,11 +156,6 @@ ENTRYPOINT ["/tls-proxy"]
 FROM base AS image
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# AppenCode needs the sandbox even on a pod with no registry access.
-COPY modules/openappa/sandbox/ /opt/mooring/plugins/openappa/sandbox/
-RUN npm ci --prefix /opt/mooring/plugins/openappa/sandbox --ignore-scripts --no-audit --no-fund \
- && npm cache clean --force
-
 ARG VERSION
 LABEL org.opencontainers.image.source="https://github.com/JanWelker/agent-mooring" \
       org.opencontainers.image.description="A long-running coding agent behind sshd, configured by modules" \
@@ -174,7 +165,7 @@ LABEL org.opencontainers.image.source="https://github.com/JanWelker/agent-moorin
 # The tools, with argocd at /usr/local/libexec/argocd behind the token wrapper
 # of rootfs/, then the modules and plugins, then the runtime scripts.
 COPY --from=tools /out/ /
-COPY --from=modules /export/ /
+COPY --from=modules /opt/mooring/ /opt/mooring/
 COPY rootfs/ /
 
 # Interactive non-login shells (tmux panes) read bash.bashrc, not profile.d.
