@@ -59,9 +59,17 @@ if [ -n "${MOORING_WORKER:-}" ] && [ -n "${MOORING_ACTIVATOR:-}" ]; then
   bash "${0%/*}/busy.sh" >/dev/null 2>&1 &
   watcher=$!
 fi
+# Run one exporter across server restarts, including on workers. A failed
+# scrape or listener must never stop OpenCode.
+usage=""
+if [ "${MOORING_OPENCODE_USAGE_METRICS:-}" = true ] && [ -f "${0%/*}/usage.py" ]; then
+  python3 -I "${0%/*}/usage.py" serve >/dev/null 2>&1 &
+  usage=$!
+fi
 server=""
 cleanup() {
   [ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true
+  [ -z "$usage" ] || kill "$usage" 2>/dev/null || true
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
 }
 trap cleanup EXIT

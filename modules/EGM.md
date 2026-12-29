@@ -74,7 +74,10 @@ gets the credentials it uses and no other), `exportEnv` (names the module
 exports to the harness at run time, checked like `env`), `settings` (merged into Claude
 Code's managed settings), `http` (`{port}`: in gateway mode the `tls` sidecar
 passes HTTPS for the pod's host on to this loopback port; one module at
-most). `scripts/check-modules.sh` renders every fragment with Helm against
+most), `containerPorts` (`[{name, port}]`: named TCP ports of the `agent`
+container only, no Service, route or network policy; the render fails on a
+name or port that two modules or sshd (`ssh`, 2222, 2223) use).
+`scripts/check-modules.sh` renders every fragment with Helm against
 the chart's values and helpers, as the chart does, and compares `kind`,
 `requires`, `fetch` and `background` with the module; a fragment whose
 template fails is a finding.

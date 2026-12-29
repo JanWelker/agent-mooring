@@ -13,7 +13,7 @@ pinned as `env:` values in [`.github/workflows/ci.yml`](.github/workflows/ci.yml
 | --- | --- |
 | Everything | `bash`, `make`, `git`, `jq`, `yq` (mikefarah, v4) |
 | `make lint` | `shellcheck`, `shfmt`, `hadolint`, `node` and `npm` (for the Mermaid check, which also downloads a headless Chrome) |
-| `make unit` | `bats`, `helm` (the `check-modules.sh` tests render fragments) |
+| `make unit` | `bats`, `helm` (the `check-modules.sh` tests render fragments), Python 3.11+ with SQLite JSON functions (OpenCode usage fixtures) |
 | `make modules` | `helm` (the module fragments are rendered with it) |
 | `make chart` | `helm` with the `unittest` plugin, `helm-docs`, `kubeconform` |
 | `make go` | `go` (the version in `go.mod`) |

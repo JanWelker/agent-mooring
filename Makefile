@@ -100,7 +100,7 @@ lint:
 	done
 
 unit:
-	@$(call need,bats git jq yq)
+	@$(call need,bats git jq yq python3)
 	bats --recursive tests/unit
 
 modules:

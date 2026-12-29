@@ -51,6 +51,18 @@ tests:
         documentIndex: 2
       - equal: {path: spec.serviceName, value: mooring-gw-magni}
         documentIndex: 1
+  - it: OpenCode usage metrics are on each pod and never on a Service
+    set:
+      modules.opencode: {enabled: true, usageMetrics: {enabled: true}}
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value: [{name: usage-metrics, containerPort: 9464, protocol: TCP}]
+        template: statefulset.yaml
+      - equal:
+          path: spec.ports
+          value: [{name: ssh, port: 2222, targetPort: 2222, protocol: TCP}]
+        template: service.yaml
   - it: a worker has its own labels, selector and home volume
     template: statefulset.yaml
     asserts:

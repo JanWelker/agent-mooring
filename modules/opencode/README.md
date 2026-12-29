@@ -29,8 +29,8 @@ URL.
 ## Connect
 
 `modules.opencode.port` cannot be 2222 (sshd, or the `tls` sidecar in
-`gateway` mode) or 2223 (sshd in `gateway` mode). The render fails on these
-ports.
+`gateway` mode) or 2223 (sshd in `gateway` mode). Enabling
+[usage metrics](#usage-metrics) also reserves 9464.
 
 The pane of session `main` prints these commands with your host and port
 filled in. In `gateway` mode the host is `<session>.<ingress.domain>` and the
@@ -123,6 +123,7 @@ ConfigMap and in the Helm release.
 | `modules.opencode.enabled` | Turns the module on |
 | `modules.opencode.port` | Loopback TCP port of the server, default `4096` |
 | `modules.opencode.https.enabled` | Serves the server at `https://<session>.<ingress.domain>` through the `tls` sidecar. Needs `ingress.mode: gateway`. Default `false` |
+| `modules.opencode.usageMetrics.enabled` | Serves [usage metrics](#usage-metrics) on the pod. Default `false` |
 | `modules.opencode.config` | Mounted as `/etc/mooring/opencode/opencode.json` with `update: disable` by default |
 
 At startup the chart settings override plugin defaults. The `plugins` and
@@ -143,6 +144,54 @@ free. A file or link of your own always wins. This global guide takes
 precedence over OpenCode's `~/.claude/CLAUDE.md` fallback on a reused volume.
 Set `agentsMd: ""` to remove the managed link and restore normal discovery.
 Project `AGENTS.md` files still apply.
+
+## Usage metrics
+
+With `modules.opencode.usageMetrics.enabled: true`, `session.sh` starts a
+separate HTTP listener on each running pod, workers included. Scrape
+`GET /metrics` on the named `usage-metrics` port (TCP 9464) once a minute.
+The chart adds no Service, route or ingress permission. **Restrict ingress
+before enabling it:** anyone who can reach this port can read the metrics
+without a password. Readers of the Prometheus datasource can see them too.
+
+The exporter opens `~/.local/share/opencode/opencode.db` read-only. It
+contacts no provider and exports no prompts, paths, session IDs, account
+identifiers or credentials. To inspect a snapshot without opening the port:
+
+```bash
+python3 -I /opt/mooring/modules/opencode/usage.py show
+```
+
+All series are gauges. A missing reading differs from zero use.
+
+| Metric | Meaning |
+| --- | --- |
+| `mooring_opencode_read_success` | 1 if the OpenCode query worked, 0 for a missing, locked or incompatible database |
+| `mooring_opencode_model_steps`, `mooring_opencode_model_output_tokens` | Per `provider`, `model` and trailing `period` (`1h`, `5h`, `24h`, `7d`): assistant messages and the sum of reported output tokens. Like OpenCode, counts tool steps, subagents and attempts without token reports; excludes copied fork history. Sum across running pods |
+| `mooring_subscription_observed_timestamp_seconds` | Latest report per `provider` and `window` (`5h`, `7d`), with `source` and `outlook`. Zero means no current report. For pods sharing an account, select the pod with the latest report for each window |
+| `mooring_subscription_used_ratio`, `mooring_subscription_elapsed_ratio` | Fractions of allowance used and window elapsed at that report |
+| `mooring_subscription_reset_timestamp_seconds`, `mooring_subscription_forecast_timestamp_seconds` | Unix seconds at reset and, when projected before reset, at exhaustion |
+
+Claude (`claude-agent`) supplies account readings on some replies. Activity
+elsewhere can change the balance between reports. OpenAI (`openai`) token
+sharing provides model counts here without a quota reading. If the provider
+shows a matching window, record its **percentage used** and exact reset
+time with UTC offset on the main pod. For example, replace both figures:
+
+```bash
+python3 -I /opt/mooring/modules/opencode/usage.py record openai 5h 37 2027-01-01T14:00:00+01:00
+```
+
+Use `claude` or `openai` and `5h` or `7d`. The newest valid report wins.
+At reset the exporter stops using it. Each manual entry replaces one private
+file; remove the file to withdraw it. Prometheus keeps earlier samples
+according to its own retention policy.
+
+The forecast divides the time elapsed at the report by the fraction used
+and adds that duration to the window start (reset minus window length).
+It assumes a steady pace. It waits five minutes after the start and drops
+the estimate when it passes or the report ages beyond one hour for `5h`
+or one day for `7d`. It never converts model token counts to quota.
 
 ## Security
 
@@ -226,6 +275,7 @@ what it sees now: exit 0 for working. Limits:
 | `~/.config/opencode/AGENTS.md` | Link to the chart guide unless disabled or supplied by the user |
 | `~/.config/opencode/service.json` | The server's address and password |
 | `~/.config/opencode/`, `~/.local/share/opencode/`, `~/.local/state/opencode/`, `~/.cache/opencode/` | OpenCode's own state: provider credentials, conversations, logs |
+| `~/.mooring/usage/<provider>-<window>.json` | Optional manual reading: fraction used, observation time and reset time |
 | `~/.mooring-hold` | Created by you: `session.sh` stops restarting the server and leaves a shell |
 
 To remove the module's state, delete

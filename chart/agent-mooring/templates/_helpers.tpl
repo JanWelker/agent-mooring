@@ -221,10 +221,13 @@ returns JSON with
               sidecar mounts, from each fragment's backgroundSecrets
   settings    deep-merged Claude Code managed settings (name order, later wins)
   http        {module, port} of the one module with an http key, else absent
+  containerPorts  list of {module, name, port}: ports of the agent container,
+              from each fragment's containerPorts
   ciliumEgress  raw Cilium egress rules
 It fails on an unknown kind, a missing required module, two harnesses, two
 modules with an http key, an env name set by two modules or by a module
-and the chart, and a backgroundSecrets entry in a fragment without
+and the chart, a containerPorts entry whose name or port another module or
+sshd (2222, 2223) already uses, and a backgroundSecrets entry in a fragment without
 background: true or naming a module that is not enabled.
 */}}
 {{/*
@@ -261,7 +264,7 @@ best and a changed selector or checksum at worst.
 {{- $reserved := include "mooring.reservedEnv" . | fromJsonArray -}}
 {{- $harnesses := list -}}
 {{- $envOwner := dict -}}
-{{- $out := dict "fetch" false "background" false "env" dict "egress" list "files" list "secrets" list "backgroundSecrets" list "settings" dict "ciliumEgress" list -}}
+{{- $out := dict "fetch" false "background" false "env" dict "egress" list "files" list "secrets" list "backgroundSecrets" list "settings" dict "ciliumEgress" list "containerPorts" list -}}
 {{- range $name := $names -}}
 {{- $f := index $frags $name -}}
 {{- if not (has ($f.kind | default "") $kinds) -}}
@@ -315,6 +318,17 @@ best and a changed selector or checksum at worst.
 {{- end -}}
 {{- range $r := $f.ciliumEgress | default list -}}
 {{- $_ := set $out "ciliumEgress" (append $out.ciliumEgress $r) -}}
+{{- end -}}
+{{- range $p := $f.containerPorts | default list -}}
+{{- if or (has (int $p.port) (list 2222 2223)) (eq $p.name "ssh") -}}
+{{- fail (printf "modules.%s: containerPorts %s %d is used by sshd or the tls sidecar" $name $p.name (int $p.port)) -}}
+{{- end -}}
+{{- range $o := $out.containerPorts -}}
+{{- if or (eq $o.name $p.name) (eq (int $o.port) (int $p.port)) -}}
+{{- fail (printf "modules.%s and modules.%s both open container port %s %d" $o.module $name $p.name (int $p.port)) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $out "containerPorts" (append $out.containerPorts (dict "module" $name "name" $p.name "port" (int $p.port))) -}}
 {{- end -}}
 {{- with $f.http -}}
 {{- if hasKey $out "http" -}}
