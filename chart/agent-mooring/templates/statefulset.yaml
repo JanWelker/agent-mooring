@@ -155,11 +155,19 @@ spec:
         - name: agent
           image: {{ include "mooring.image" (list . .Values.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- if not $gateway }}
+          {{- if or (not $gateway) $m.containerPorts }}
           ports:
+            {{- if not $gateway }}
             - name: ssh
               containerPort: 2222
               protocol: TCP
+            {{- end }}
+            {{- /* Ports modules name in containerPorts; no Service or route uses them. */}}
+            {{- range $m.containerPorts }}
+            - name: {{ .name }}
+              containerPort: {{ .port }}
+              protocol: TCP
+            {{- end }}
           {{- end }}
           env:
             {{- include "mooring.env" (list . $m $worker) | nindent 12 }}

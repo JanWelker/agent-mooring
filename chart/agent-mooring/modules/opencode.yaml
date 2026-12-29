@@ -11,8 +11,18 @@ Harness: the OpenCode server. Rendered by mooring.modules with .Name, .Module
 {{- if has (printf "%d" (int .Module.port)) $busy }}
 {{- fail (printf "modules.opencode.port %d is used by sshd or the tls sidecar; choose another port" (int .Module.port)) }}
 {{- end }}
+{{- $usage := (.Module.usageMetrics | default dict).enabled -}}
+{{- if and $usage (eq (int .Module.port) 9464) }}
+{{- fail "modules.opencode.port 9464 is used by usageMetrics; choose another port" }}
+{{- end }}
 kind: harness
 fetch: true
+{{- if $usage }}
+# Prometheus scrapes the pod directly; no Service or route exposes it.
+containerPorts:
+  - name: usage-metrics
+    port: 9464
+{{- end }}
 {{- if $https }}
 # The tls sidecar passes HTTPS for the session's host on to the server.
 http:
@@ -21,6 +31,7 @@ http:
 env:
   MOORING_OPENCODE_PORT: {{ .Module.port | quote }}
   MOORING_OPENCODE_HTTPS: {{ ternary "true" "false" (eq $https true) | quote }}
+  MOORING_OPENCODE_USAGE_METRICS: {{ ternary "true" "false" (eq $usage true) | quote }}
   # Read by the server and by every `opencode` in a shell of the pod.
   OPENCODE_CONFIG: /tmp/mooring/opencode.json
 # The release the fetch init container downloads (github.com redirects to

@@ -17,6 +17,7 @@
 #   hold file ~/.mooring-hold                    opencode not started, message
 #   TERM while the server runs                  the managed service stops
 #   MOORING_WORKER and MOORING_ACTIVATOR set     busy.sh runs beside the server; with either unset it does not
+#   MOORING_OPENCODE_USAGE_METRICS=true          `python3 -I usage.py serve` runs once beside the server, also without a worker; unset or false: not; its exit changes nothing
 # busy.sh --once (the server's answers from the curl stub, the real mooring-busy):
 #   an active session that waits for nothing     exit 0, marker `opencode`, mooring-busy check 0; the password is not an argument
 #   no active session                            exit 1, marker removed
@@ -311,6 +312,48 @@ EOF
   MOORING_WORKER=magni MOORING_ACTIVATOR=mooring-demo-activator run "$session" </dev/null
   [ "$status" -eq 0 ]
   [ -e "$watched" ]
+}
+
+@test "usage: local OpenCode aggregates, window forecasts and manual readings" {
+  python3 -IB "$BATS_TEST_DIRNAME/opencode_usage.py"
+}
+
+# usage_setup: session.sh in a copy of the module whose usage.py leaves its
+# arguments in $usage_ran and ends at once (exit 1), beside an opencode that
+# waits up to $1 seconds for that file and then sets the hold file.
+usage_setup() {
+  local copy="$BATS_TEST_TMPDIR/module" fake="$BATS_TEST_TMPDIR/fake"
+  usage_ran="$BATS_TEST_TMPDIR/usage-ran"
+  mkdir -p "$copy" "$fake"
+  cp "$mod/session.sh" "$copy/"
+  printf 'import sys\nopen(%s, "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(1)\n' "'$usage_ran'" >"$copy/usage.py"
+  cat >"$fake/opencode" <<EOF
+#!/bin/bash
+[ "\$1" = serve ] || exit 0
+for _ in \$(seq $(($1 * 20))); do
+  [ -e "$usage_ran" ] && break
+  sleep 0.05
+done
+: >"$HOME/.mooring-hold"
+EOF
+  chmod +x "$fake/opencode"
+  export STUB_OPENCODE_REAL=1 STUB_REAL_PATH="$fake:$STUB_REAL_PATH"
+  session="$copy/session.sh"
+}
+
+@test "session: the usage exporter runs once beside the server only when switched on" {
+  usage_setup 1
+  run "$session" </dev/null
+  [ "$status" -eq 0 ]
+  [ ! -e "$usage_ran" ]
+  rm "$HOME/.mooring-hold"
+  MOORING_OPENCODE_USAGE_METRICS=false run "$session" </dev/null
+  [ ! -e "$usage_ran" ]
+  rm "$HOME/.mooring-hold"
+  usage_setup 5
+  MOORING_OPENCODE_USAGE_METRICS=true run "$session" </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(cat "$usage_ran")" = serve ]
 }
 
 @test "session: the hold file keeps OpenCode from starting" {

@@ -387,6 +387,13 @@
                 "enabled": { "type": "boolean" }
               }
             },
+            "usageMetrics": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" }
+              }
+            },
             "config": { "type": "object" }
           }
         },

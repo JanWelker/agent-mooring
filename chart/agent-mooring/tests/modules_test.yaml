@@ -307,6 +307,63 @@ tests:
           content: {name: MOORING_MODULES, value: claude-code impeccable tokeneconomizer}
         template: statefulset.yaml
 
+  - it: opencode usageMetrics is off by default and opens no port
+    set:
+      modules.opencode.enabled: true
+      ingress: {mode: gateway, domain: ssh.example.com, gateway: {name: gw}}
+      tls: {source: existingSecret, existingSecret: wildcard}
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: MOORING_OPENCODE_USAGE_METRICS, value: "false"}
+        template: statefulset.yaml
+      - notExists: {path: "spec.template.spec.containers[0].ports"}
+        template: statefulset.yaml
+
+  - it: opencode usageMetrics names the container port usage-metrics on the agent only in gateway mode
+    set:
+      modules.opencode: {enabled: true, usageMetrics: {enabled: true}}
+      ingress: {mode: gateway, domain: ssh.example.com, gateway: {name: gw}}
+      tls: {source: existingSecret, existingSecret: wildcard}
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: MOORING_OPENCODE_USAGE_METRICS, value: "true"}
+        template: statefulset.yaml
+      - equal:
+          path: "spec.template.spec.containers[0].ports"
+          value: [{name: usage-metrics, containerPort: 9464, protocol: TCP}]
+        template: statefulset.yaml
+      - equal:
+          path: "spec.template.spec.initContainers[1].ports"
+          value: [{name: ssh, containerPort: 2222, protocol: TCP}]
+        template: statefulset.yaml
+
+  - it: opencode usageMetrics keeps the ssh port outside gateway mode
+    set:
+      modules.opencode: {enabled: true, usageMetrics: {enabled: true}}
+    asserts:
+      - equal:
+          path: "spec.template.spec.containers[0].ports"
+          value:
+            - {name: ssh, containerPort: 2222, protocol: TCP}
+            - {name: usage-metrics, containerPort: 9464, protocol: TCP}
+        template: statefulset.yaml
+
+  - it: opencode cannot use the usage metrics port as its own
+    set:
+      modules.opencode: {enabled: true, port: 9464, usageMetrics: {enabled: true}}
+    asserts:
+      - failedTemplate: {errorPattern: "port 9464 is used by usageMetrics"}
+        template: statefulset.yaml
+
+  - it: opencode usageMetrics rejects a non-boolean
+    set:
+      modules.opencode: {enabled: true, usageMetrics: {enabled: "yes"}}
+    asserts:
+      - failedTemplate: {}
+        template: statefulset.yaml
+
   - it: opencode keeps the tls sidecar on SSH only by default
     set:
       ingress: {mode: gateway, domain: ssh.example.com, gateway: {name: gw}}

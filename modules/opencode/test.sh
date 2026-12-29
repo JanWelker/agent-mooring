@@ -82,6 +82,8 @@ idle() {
 }
 check "the server lists its active sessions, none now" jq -e '.data == {}' <(api session/active)
 check "busy.sh reports an idle server as idle" idle
+check "the usage query works with this OpenCode release" \
+  grep -qxF "mooring_opencode_read_success 1" <(python3 -I "$modules/opencode/usage.py" show)
 
 # The server can answer /info before the location's plugins are ready.
 plugins_active() {
