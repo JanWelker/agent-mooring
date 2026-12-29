@@ -59,57 +59,14 @@ if [ -n "${MOORING_WORKER:-}" ] && [ -n "${MOORING_ACTIVATOR:-}" ]; then
   bash "${0%/*}/busy.sh" >/dev/null 2>&1 &
   watcher=$!
 fi
-runtime=""
 server=""
-plugin_dir="${MOORING_PLUGINS_DIR:-/opt/mooring/plugins}/openappa"
-sandbox_bin="$plugin_dir/sandbox/node_modules/.bin"
 cleanup() {
   [ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
-  [ -z "$runtime" ] || kill "$runtime" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'echo; cleanup; exec bash -l' INT
 trap 'exit 1' HUP TERM
-
-# The adapter checks tools against a local runtime. Do not start the
-# service if the policy or adapter failed to configure. Never expose this
-# listener through the chart's Service or tls-proxy.
-start_appa() {
-  local market="$plugin_dir/marketplace"
-  local deployment="$HOME/.config/appa/opencode"
-  local origin
-  # configure.sh of this boot rejected the policy; the last valid one stays.
-  if [ -e "$MOORING_RUN_DIR/openappa.rejected" ]; then
-    fail "OpenAPPA rejected the policy: $(cat "$MOORING_RUN_DIR/openappa.rejected" 2>/dev/null); fix modules.openappa.policy and restart the pod"
-  fi
-  if ! jq -e --arg plugin "$market/plugins/opencode" \
-    '(.plugins | index($plugin) != null) and .mcp.servers.appa.url == "http://127.0.0.1:8789/mcp"' \
-    "$MOORING_RUN_DIR/opencode.json" >/dev/null; then
-    fail "OpenAPPA is enabled but AppenCode is missing; see mooring-status"
-  fi
-  # Match the origin printed by this process, even on a container restart
-  # where an old emptyDir file or another listener might still be present.
-  origin="$(mktemp "$MOORING_RUN_DIR/appa.XXXXXX")" || fail "could not create runtime status file"
-  PATH="$sandbox_bin:$PATH" appa runtime --adapter opencode --config "$deployment/appa.toml" \
-    --db "$deployment/appa.db" --batteries-dir "$market/batteries" --listen 127.0.0.1:8789 >"$origin" &
-  runtime=$!
-  for _ in {1..50}; do
-    kill -0 "$runtime" 2>/dev/null || break
-    if grep -qxF http://127.0.0.1:8789 "$origin" &&
-      curl -fsS --noproxy '*' --max-time 1 http://127.0.0.1:8789/health >/dev/null 2>&1; then
-      rm -f "$origin"
-      return 0
-    fi
-    sleep 0.1
-  done
-  rm -f "$origin"
-  fail "OpenAPPA could not start on 127.0.0.1:8789"
-}
-
-if [ ! -e "$hold" ] && module_enabled openappa; then
-  start_appa
-fi
 
 # service_url: the address of a running service, or nothing.
 service_url() {
@@ -121,10 +78,6 @@ service_url() {
 }
 
 while [ ! -e "$hold" ]; do
-  # Also catch a runtime that exited during the restart backoff.
-  if [ -n "$runtime" ] && ! kill -0 "$runtime" 2>/dev/null; then
-    fail "OpenAPPA stopped; refusing to restart OpenCode"
-  fi
   start=$SECONDS
   hint
   # --service: the server registers itself, so `opencode` and `opencode pair`
@@ -132,19 +85,10 @@ while [ ! -e "$hold" ]; do
   (
     export_mcp_secrets
     export OPENCODE_CONFIG="$MOORING_RUN_DIR/opencode.json"
-    if [ -n "$runtime" ]; then
-      # The adapter and appa file-tracker both resolve srt on PATH.
-      export PATH="$sandbox_bin:$PATH" APPA_OPENCODE_RUNTIME_URL=http://127.0.0.1:8789
-    fi
     exec opencode serve --service
   ) &
   server=$!
-  if [ -n "$runtime" ]; then
-    wait -n "$runtime" "$server"
-    kill -0 "$runtime" 2>/dev/null || fail "OpenAPPA stopped; stopping OpenCode"
-  else
-    wait "$server"
-  fi
+  wait "$server"
   server=""
   # It also returns at once when a service runs already, for example after
   # `opencode service restart` in a shell. Wait for it without starting a

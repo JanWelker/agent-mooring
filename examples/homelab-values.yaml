@@ -55,18 +55,6 @@ modules:
     enabled: true
   egm:
     enabled: true
-  openappa:
-    enabled: true
-    # The live ~/.config/appa/appa.toml, copied into the values so it
-    # survives a new PVC.
-    policy: |
-      include = ["batteries/claude-code/appa.toml", "batteries/github/appa.toml"]
-
-      [policy]
-      version = 2
-
-      [reporting]
-      agent_yell = false
   mcp:
     enabled: true
     servers:

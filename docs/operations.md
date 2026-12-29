@@ -135,8 +135,17 @@ harness again:
 ## Upgrades and the state version
 
 Read the [release notes](https://github.com/JanWelker/agent-mooring/releases)
-and [take a snapshot](#volume-snapshots) before upgrading. Use the Helm
-release name for `helm upgrade` and the `session` value for `kubectl`:
+and [take a snapshot](#volume-snapshots) before upgrading.
+
+If a module has been retired, read `modules/<name>/README.md` at the Git
+tag for your **current release** for removal instructions. An image upgrade
+can leave Claude Code hooks in `~/.claude/settings.json` and MCP registrations
+in `~/.claude.json` on each home volume. Review those entries and replace
+any security controls you rely on before restarting the harness. Remove the
+entire module entry from your values file. The schema rejects unknown module
+names even with `enabled: false`.
+
+Use the Helm release name for `helm upgrade` and the `session` value for `kubectl`:
 
 ```bash
 helm upgrade <release> oci://ghcr.io/janwelker/charts/agent-mooring \
@@ -238,8 +247,8 @@ Snapshot the home claim, `mooring-<session>` by default or the claim named
 in `persistence.existingClaim`. Each worker has a separate claim. **Protect
 snapshots like credentials.** They can contain SSH host keys, Claude Code's
 login, OpenCode's server password and provider credentials, as well as
-clones, conversations, plugin data and OpenAPPA policies. Back up the chart
-values and module Secrets separately.
+clones, conversations and plugin data. Back up the chart values and module
+Secrets separately.
 
 With a CSI driver that supports snapshots, save this as `snapshot.yaml`.
 Replace `my-snapshot-class` with a class from `kubectl get volumesnapshotclass`.
@@ -493,7 +502,7 @@ line. Time stamps in status files stay in UTC.
 ## Moving a 0.x values file to 1.0
 
 1.0 is a rewrite of the chart's keys. Values files and volumes from 0.x are
-not converted. The table maps each 0.x key. Resources are now named
+not converted. The table maps the main 0.x keys. Resources are now named
 `mooring-<session>` instead of `claude-<session>`, and the environment
 variables are `MOORING_*` instead of `AGENT_*`.
 
@@ -513,7 +522,6 @@ variables are `MOORING_*` instead of `AGENT_*`.
 | `argocd.backend.namespace`, `.labels` | `modules.argocd.backend.namespace`, `.podLabels` (the port is fixed at 8080) |
 | `argocd.gateway` | Removed. The Cilium rule for the `ingress` entity is always part of the module |
 | `multiplexer: rex` | `modules.rex.enabled: true` |
-| `appa.enabled`, `appa.policy` | `modules.openappa.enabled`, `modules.openappa.policy` |
 | `egm.enabled` | `modules.egm.enabled` |
 | `settings` | `modules.claude-code.settings` |
 | `claudeMd` | `modules.claude-code.claudeMd` |

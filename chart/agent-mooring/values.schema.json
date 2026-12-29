@@ -393,14 +393,6 @@
         "egm": { "$ref": "#/definitions/switch" },
         "impeccable": { "$ref": "#/definitions/switch" },
         "tokeneconomizer": { "$ref": "#/definitions/switch" },
-        "openappa": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "policy": { "type": "string" }
-          }
-        },
         "mcp": {
           "type": "object",
           "additionalProperties": false,

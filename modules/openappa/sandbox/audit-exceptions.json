@@ -1,9 +1,0 @@
-[
-  {
-    "advisory": "GHSA-mrhx-c7xc-m3w5",
-    "package": "zod",
-    "version": "3.25.76",
-    "reason": "The sandbox runtime uses zod/v3 for local settings and local decider socket messages. The advisory describes the v4 parser but its affected range includes this version. No compatible update is available as of sandbox-runtime 0.0.84. Reassess on input changes or a compatible fix.",
-    "expires": "2027-03-31"
-  }
-]

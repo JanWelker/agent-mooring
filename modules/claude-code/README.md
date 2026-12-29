@@ -12,7 +12,7 @@ whenever it exits.
 | 1, fetch | `mooring-fetch` | Downloads `manifest.json` and its signature for `modules.claude-code.version`, checks that the signature's primary key is the pinned fingerprint, then checks the binary against the manifest's sha256. On later starts it checks the stored manifest's signature and the cached binary again, and downloads again when either fails |
 | 2, configure | `configure.sh` | Links `~/.local/bin/claude`, marks `$HOME` and every repository directory trusted in `~/.claude.json`, writes `~/.claude/CLAUDE.md` from `claudeMd`, links the enabled plugin modules into `/run/mooring/plugins/` and sets `CLAUDE_CODE_PLUGIN_DIRS`. With `mcp` off, removes the MCP servers that module registered earlier (see [mcp](../mcp/README.md#names-in-use-and-turning-the-module-off)) |
 | session | `statusline.sh` | Claude Code's status line (the chart's managed-settings default `statusLine`) |
-| session | `session.sh` | `claude --remote-control mooring-<session> --continue` in a restart loop with backoff (5 s doubling to 5 min); under `clappa` when `openappa` is enabled; not at all when OpenAPPA rejected the policy on this start (see [openappa](../openappa/README.md#a-rejected-policy)) |
+| session | `session.sh` | `claude --remote-control mooring-<session> --continue` in a restart loop with backoff (5 s doubling to 5 min) |
 
 Claude Code is not part of the image, because its license does not allow
 redistribution. The binary lives on the PVC; a restart with the same version

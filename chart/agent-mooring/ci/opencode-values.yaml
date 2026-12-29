@@ -32,8 +32,6 @@ modules:
     enabled: true
   tokeneconomizer:
     enabled: true
-  openappa:
-    enabled: true
   mcp:
     enabled: true
     servers:

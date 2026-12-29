@@ -12,7 +12,6 @@ names to the containers in `MOORING_MODULES`.
 | [`egm`](egm/README.md) | plugin | The Elephant-Goldfish Model plugin |
 | [`impeccable`](impeccable/README.md) | plugin | Frontend design skill and engine |
 | [`tokeneconomizer`](tokeneconomizer/README.md) | plugin | Token usage and failure-loop detection |
-| [`openappa`](openappa/README.md) | plugin | OpenAPPA policy enforcement |
 | [`mcp`](mcp/README.md) | integration | MCP servers from the chart |
 | [`skills`](skills/README.md) | integration | A shared skills repository |
 | [`repos`](repos/README.md) | integration | Work repositories, cloned once |
@@ -39,7 +38,7 @@ chart/agent-mooring/modules/<name>.yaml   the Kubernetes side
 
 | Script | When | Runs as | Limits |
 | --- | --- | --- | --- |
-| `install.sh` | Image build, `modules` stage, in name order, under `bash` | root, network | Writes only below `/opt/mooring/` (and `/usr/local/bin/appa`). `DESTDIR` prefixes every path for local runs. `TARGETARCH` is set. The tools of `tools/` are not there |
+| `install.sh` | Image build, `modules` stage, in name order, under `bash` | root, network | Writes only below `/opt/mooring/`. `DESTDIR` prefixes every path for local runs. `TARGETARCH` is set. The tools of `tools/` are not there |
 | `fetch` section | Pod start, `fetch` init container (`mooring-fetch`) | uid 1000, network | `fetch.timeout`, default 300 s; a failure keeps the pod in `Init` |
 | `configure.sh` | Pod start, `agent` container (`mooring-entrypoint`), in the order of `MOORING_MODULES` | uid 1000, offline | 30 s; only files, links and `env_set`; no network command (CI checks) |
 | `background.sh` | `background` sidecar (`mooring-background`), all in parallel, after phase 2 | uid 1000, network | `background.timeout`, default 180 s; not retried before the next pod start |

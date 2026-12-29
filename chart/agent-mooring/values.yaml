@@ -324,14 +324,6 @@ modules:
     # -- TokenEconomizer session analysis and loop guard. May make additional
     # model calls through your account. Requires a harness.
     enabled: false
-  openappa:
-    # -- OpenAPPA guardrails. Requires a harness. On OpenCode, reserves
-    # loopback port 8789 and restricts tools to the AppenCode policy.
-    enabled: false
-    # -- Root OpenAPPA policy for the selected adapter. Installed when valid
-    # under `~/.config/appa/` (Claude Code) or `~/.config/appa/opencode/`
-    # (OpenCode). Empty keeps an existing policy.
-    policy: ""
   mcp:
     # -- MCP servers for the selected harness. Requires a harness.
     enabled: false

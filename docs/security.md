@@ -138,12 +138,6 @@ OpenCode: set its `permissions` rules in `modules.opencode.config`, and
 protect your branches. Details are in the
 [module's README](../modules/opencode/README.md#security).
 
-With [OpenAPPA](../modules/openappa/README.md#opencode) enabled, AppenCode
-checks tools against a separate policy runtime on `127.0.0.1:8789`. Keep
-that port private: the runtime trusts local callers. Its default policy
-blocks skill loading, and its shell sandbox requires unprivileged user
-namespaces.
-
 ## Tokens
 
 The `github` and `argocd` modules mount a Secret at
@@ -343,7 +337,7 @@ These checks depend on the vendor's release infrastructure. The build
 fetches EGM, Impeccable and TokenEconomizer with git at pinned commit IDs
 and checks that the pinned tag names the commit or the pinned branch
 contains it. It verifies Impeccable's engine against the checksum in that
-skill release and OpenAPPA against its release's `SHA256SUMS`.
+skill release.
 
 **Fetched binaries.** The pod downloads what the image may not contain, and
 OpenCode, which is too large for it:
@@ -373,8 +367,8 @@ image's `PATH` holds only the system directories. The start-up scripts
 scripts they run, `mooring-session-start`) start with `#!/bin/bash`, set
 `PATH` to the system directories and start sshd by its path, and the probes
 run `/bin/bash`. Login shells, tmux and Rex panes and the harness session
-add `~/.local/bin` after the system directories: `claude`, `opencode`, `rex`,
-`clappa` and what you install there still run, but a file there cannot replace a
+add `~/.local/bin` after the system directories: `claude`, `opencode`, `rex`
+and what you install there still run, but a file there cannot replace a
 system command such as `bash`, `gpg` or `sshd`. Files the programs read
 from the home directory, such as `~/.bashrc` in login shells and panes, are
 not covered by this.

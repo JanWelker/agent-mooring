@@ -303,7 +303,7 @@ check_empty_pod() {
       return 1
     fi
     echo "ssh login: the CLIs are on PATH and claude, opencode and rex are not"
-    ssh_run "$port" 'set -e; for t in kubectl helm argocd cilium bao appa gh git jq yq tmux; do command -v "$t"; done; ! command -v claude; ! command -v opencode; ! command -v rex'
+    ssh_run "$port" 'set -e; for t in kubectl helm argocd cilium bao gh git jq yq tmux; do command -v "$t"; done; ! command -v claude; ! command -v opencode; ! command -v rex'
   else
     echo "no ssh client on this machine; the banner check stands in for the login"
   fi
@@ -358,11 +358,10 @@ phase2() {
   docker rm -f "$c" >/dev/null 2>&1 || true
 }
 
-# assert_phase2 <label> <modules> <expected failures>: entrypoint check
-# passed, every module with configure.sh has an ok status (or failed, when
-# expected, with the expected message), and nothing timed out.
+# assert_phase2 <label> <modules>: entrypoint check passed, every module
+# with configure.sh has an ok status, and nothing timed out.
 assert_phase2() {
-  local label="$1" modules="$2" expected="$3" m line state msg phase bad=0
+  local label="$1" modules="$2" m line state msg phase bad=0
   local out="$work/phase2-$label.out"
   grep -qx 'ENTRYPOINT_EXIT=0' "$out" || {
     echo "mooring-entrypoint check failed (sshd -t or phase 2)"
@@ -388,13 +387,6 @@ assert_phase2() {
     if [[ "$msg" == *"timed out"* ]]; then
       echo "$m: $phase timed out without network: $msg"
       bad=1
-    elif [[ " $expected " == *" $m "* ]]; then
-      if [ "$state" != failed ]; then
-        echo "$m: expected to fail in this image (see the comment at the call), but is $state"
-        bad=1
-      else
-        echo "$m: $phase failed as expected: $msg"
-      fi
     elif [ "$state" != ok ]; then
       echo "$m: $phase is $state: $msg"
       bad=1
@@ -422,14 +414,9 @@ check_phase2_public() {
   local all
   all="$(all_with claude-code)"
   phase2 "$PUBLIC" public no "$all"
-  # openappa registers with Claude Code, which the public image does not
-  # have and which phase 1 cannot fetch without network.
-  assert_phase2 public "$all" "openappa"
+  assert_phase2 public "$all"
+  assert_mcp public claude-code
   assert_env_isolated public
-  if ! grep -q 'claude is not installed' "$work/phase2-public.out"; then
-    echo "openappa failed for another reason than the missing claude"
-    return 1
-  fi
 }
 
 # config_json <label> <file name>: the JSON phase2 printed for the file.
@@ -466,12 +453,12 @@ check_phase2_test() {
   local all
   all="$(all_with claude-code)"
   phase2 "$TEST" test yes "$all"
-  assert_phase2 test "$all" ""
+  assert_phase2 test "$all"
   assert_mcp test claude-code
   assert_env_isolated test
   all="$(all_with opencode)"
   phase2 "$TEST" opencode yes "$all"
-  assert_phase2 opencode "$all" ""
+  assert_phase2 opencode "$all"
   assert_mcp opencode opencode
   assert_env_isolated opencode
 }
@@ -486,16 +473,15 @@ check_client_switch() {
   export PHASE2_VOLUME="$vol"
   all="$(all_with claude-code)"
   phase2 "$TEST" switch-a yes "$all"
-  assert_phase2 switch-a "$all" ""
+  assert_phase2 switch-a "$all"
   assert_mcp switch-a claude-code
   assert_env_isolated switch-a
-  # OpenAPPA registers its own server in addition to the chart's example.
-  # Compare the actual definitions on each restart, including the run when
-  # OpenCode owns the session and should leave Claude Code's file alone.
-  servers="$(config_json switch-a .claude.json | jq -ceS '.mcpServers | select(.appa and .example)')"
+  # A fresh home should have exactly the chart's example server. Compare
+  # the full definition across both switches.
+  servers="$(config_json switch-a .claude.json | jq -ceS '.mcpServers | select(keys == ["example"])')"
   all="$(all_with opencode)"
   phase2 "$TEST" switch-b yes "$all"
-  assert_phase2 switch-b "$all" ""
+  assert_phase2 switch-b "$all"
   assert_mcp switch-b opencode
   assert_env_isolated switch-b
   [ "$(config_json switch-b .claude.json | jq -cS .mcpServers)" = "$servers" ] || {
@@ -504,7 +490,7 @@ check_client_switch() {
   }
   all="$(all_with claude-code)"
   phase2 "$TEST" switch-c yes "$all"
-  assert_phase2 switch-c "$all" ""
+  assert_phase2 switch-c "$all"
   assert_mcp switch-c claude-code
   [ "$(config_json switch-c .claude.json | jq -cS .mcpServers)" = "$servers" ] || {
     echo "switch-c: Claude Code's MCP servers changed across the switch"
@@ -513,8 +499,7 @@ check_client_switch() {
   assert_env_isolated switch-c
 }
 
-# Every tools/*.yaml tool reports its pinned version; appa (openappa module)
-# too; the Wolfi CLIs run.
+# Every tools/*.yaml tool reports its pinned version and the Wolfi CLIs run.
 check_tools() {
   local f name version path list=""
   for f in "$root"/tools/*.yaml; do
@@ -523,11 +508,6 @@ check_tools() {
     path="$(sed -n 's/^install:[[:space:]]*\(.*\)$/\1/p' "$f" | head -n 1)"
     list+="$name|${path:-/usr/local/bin/$name}|$version"$'\n'
   done
-  f="$root/modules/openappa/module.yaml"
-  if [ -f "$f" ]; then
-    version="$(sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"[:space:]]*\).*/\1/p' "$f" | head -n 1)"
-    list+="appa|/usr/local/bin/appa|$version"$'\n'
-  fi
   printf '%s' "$list" | docker run -i --rm --network none --read-only --tmpfs /tmp:rw,exec,mode=1777 \
     --entrypoint bash "$PUBLIC" -c '
       set -uo pipefail

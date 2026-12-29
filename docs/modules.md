@@ -21,7 +21,6 @@ flowchart TB
   egm --> harness["claude-code or opencode"]
   impeccable --> harness
   tokeneconomizer --> harness
-  openappa --> harness
   mcp --> harness
   repos --> github
   skills --> github
@@ -98,7 +97,6 @@ connections and files left on the volume.
 | `github` | integration | - | configure, background | GitHub token for gh and git over HTTPS, read on every call, and the git identity of its user |
 | `impeccable` | plugin | `harness` | build | Impeccable design skill with its matching local detection engine |
 | `mcp` | integration | `harness` | configure | Local and remote MCP servers from the chart for either harness |
-| `openappa` | plugin | `harness` | build, configure | OpenAPPA policy enforcement using the selected harness's adapter |
 | `opencode` | harness | - | build, fetch, configure, session | OpenCode server in session main for remote OpenCode clients, fetched at start-up and checked against the release's checksums |
 | `repos` | integration | `github` | background | Work repositories cloned once into the PVC; never pulled or reset |
 | `rex` | runtime | - | build, fetch, configure | Rex session multiplexer; runs the harness session when enabled, with tmux as fallback |
@@ -133,11 +131,6 @@ Both harnesses accept the same local and Streamable HTTP
 [MCP server definitions](../modules/mcp/README.md) and `${NAME}` secret
 references. [Rex](../modules/rex/README.md) sets up its skill for the
 selected harness and keeps your session naming preference.
-
-[OpenAPPA](../modules/openappa/README.md) uses separate policies. Claude
-Code runs under `clappa`, which activates its hooks. OpenCode uses AppenCode
-and a local policy runtime. Check the policy and sandbox requirements before
-switching: AppenCode's default policy blocks loading skills.
 
 `claude-code` sets a status line in the managed settings. It shows the model,
 context use, the session and week limits and the cost. To use another command,

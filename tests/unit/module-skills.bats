@@ -121,23 +121,17 @@ upstream() {
   [ "$(cat "$aside/mine")" = mine ]
 }
 
-@test "background: an initial shared clone keeps the harness skills installed by phase 2" {
+@test "background: an initial clone keeps the Rex skill installed by phase 2 for each harness" {
   local target harness
   for harness in claude-code opencode; do
-    enable "$harness" github openappa rex skills
+    enable "$harness" github rex skills
     target="$HOME/.claude/skills"
     if [ "$harness" = opencode ]; then target="$HOME/.agents/skills"; fi
     export MOORING_SKILLS_PATH="$target"
-    mkdir -p "$target/rex" "$target/appa-guide"
+    mkdir -p "$target/rex"
     echo rex >"$target/rex/SKILL.md"
-    echo appa >"$target/appa-guide/SKILL.md"
     "$mod/background.sh"
-    [ -e "$target/rex/SKILL.md" ]
-    if [ "$harness" = claude-code ]; then
-      [ -e "$target/appa-guide/SKILL.md" ]
-    else
-      [ ! -e "$target/appa-guide" ]
-    fi
+    [ "$(cat "$target/rex/SKILL.md")" = rex ]
     [ -z "$(rgit -C "$target" status --porcelain)" ]
   done
 }

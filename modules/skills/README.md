@@ -11,10 +11,9 @@ with a `name` and `description` in YAML front matter.
 | session start | `session-start.sh` | `git pull --ff-only` within 10 s at Claude Code's `SessionStart` or on the first prompt of an OpenCode conversation |
 
 Clones use the `gh` wrapper and need the `github` module's token.
-The first clone keeps the Rex skill and Claude Code's OpenAPPA guide if
-they were installed in that directory and the repository does not supply
-them. Their directories go in `.git/info/exclude` so they do not block
-a ref switch.
+The first clone keeps the Rex skill if the harness installed it in that
+directory and the repository does not supply it. Its directory goes in
+`.git/info/exclude` so it does not block a ref switch.
 
 ## Values
 
@@ -32,10 +31,11 @@ there is no checkout in `~/.agents/skills`. OpenCode reads both locations.
 An existing checkout is always reused instead of cloning a second one: if
 Claude Code is enabled and only `~/.agents/skills` holds a checkout, that
 checkout stays the managed one and its skills are linked into
-`~/.claude/skills` (only missing names; your own and the Rex and OpenAPPA
-skills are never replaced). No migration is needed. An explicit path always wins; set it to keep using
-a particular checkout when switching clients. OpenCode registers a custom
-checkout as a skill source and reloads skills after the session update.
+`~/.claude/skills` (only missing names; your skills and the Rex skill are
+never replaced). No migration is needed. An explicit path always wins; set
+it to keep using a particular checkout when switching clients. OpenCode
+registers a custom checkout as a skill source and reloads skills after the
+session update.
 
 ## Checkout identity
 

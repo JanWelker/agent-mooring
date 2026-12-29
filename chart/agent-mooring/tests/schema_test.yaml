@@ -90,6 +90,12 @@ tests:
       modules.no-such-module.enabled: true
     asserts:
       - failedTemplate: {errorPattern: "additional properties 'no-such-module' not allowed"}
+  - it: rejects stale values for a retired module even when disabled
+    template: statefulset.yaml
+    set:
+      modules.retired.enabled: false
+    asserts:
+      - failedTemplate: {errorPattern: "additional properties 'retired' not allowed"}
   - it: rejects argocd without a server
     template: statefulset.yaml
     set:
