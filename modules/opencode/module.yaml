@@ -4,7 +4,7 @@ kind: harness
 # The release tag is v<version>; install.sh pins the archives' sha256 sums of
 # that release in the image.
 # renovate: datasource=github-releases depName=anomalyco/opencode
-version: 2.6.7
+version: 2.7.0
 url: https://github.com/anomalyco/opencode/releases/download/v{version}/opencode-linux-{arch}.tar.gz
 # Wolfi is glibc, so not the -musl builds.
 arch: {amd64: x64, arm64: arm64}
